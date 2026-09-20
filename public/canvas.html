@@ -20,15 +20,40 @@
 
       <section class="tiles" id="tiles"></section>
 
+      <section class="insights">
+        <div class="panel chart">
+          <div class="section-head">
+            <h2>Throughput</h2>
+            <span class="caption" id="rate-caption">last 2 min</span>
+          </div>
+          <div class="rate" id="rate"></div>
+        </div>
+        <div class="panel chart">
+          <div class="section-head">
+            <h2>Stage latency</h2>
+            <span class="caption">last 20 runs · each row scaled to its own max</span>
+          </div>
+          <div class="heat" id="heat"></div>
+        </div>
+      </section>
+
       <section>
-        <h2>Runs</h2>
+        <div class="section-head">
+          <h2>Runs</h2>
+          <div class="filters" id="filters">
+            <button type="button" data-filter="all" class="on">All</button>
+            <button type="button" data-filter="deterministic">Deterministic</button>
+            <button type="button" data-filter="simulated">Simulated</button>
+            <button type="button" data-filter="failed">Failed</button>
+          </div>
+        </div>
         <div class="runs" id="runs">
           <div class="empty">No events yet. Send one above, or POST to <code>/ingest</code>.</div>
         </div>
       </section>
 
-      <section class="panel">
-        <h2>What this canvas cannot show</h2>
+      <details class="panel limits">
+        <summary>What this canvas cannot show</summary>
         <ul>
           <li>Whether a model's answer was <em>correct</em>. Validation checks shape and citations, never content.</li>
           <li>
@@ -41,7 +66,7 @@
           <li>Whether a routing tier was the <em>right</em> one. The router is advisory and its weights have never been graded against an outcome.</li>
           <li>Runs from before this page connected, beyond the server's buffer. The full history is in the stage log.</li>
         </ul>
-      </section>
+      </details>
     </main>
 
     <script src="/canvas.js" type="module"></script>

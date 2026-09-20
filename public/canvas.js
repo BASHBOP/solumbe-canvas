@@ -19,6 +19,13 @@ const connEl = document.getElementById("conn");
 const repoEl = document.getElementById("repo");
 const formEl = document.getElementById("ask");
 const inputEl = document.getElementById("request");
+const rateEl = document.getElementById("rate");
+const rateCaptionEl = document.getElementById("rate-caption");
+const heatEl = document.getElementById("heat");
+
+const RATE_BUCKETS = 30;
+const RATE_BUCKET_MS = 4000;
+const HEAT_RUNS = 20;
 
 const el = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -50,7 +57,10 @@ function ensureRun(event) {
 function apply(event) {
   const run = ensureRun(event);
   run.source = event.source ?? run.source;
-  if (event.stage === "received") run.request = event.data?.request ?? run.request;
+  if (event.stage === "received") {
+    run.request = event.data?.request ?? run.request;
+    run.receivedAt = Date.parse(event.ts);
+  }
   if (event.stage === "route") {
     run.tier = event.data?.tier ?? null;
     run.routeSource = event.data?.source ?? null;
@@ -110,6 +120,136 @@ function kindClass(event) {
   return event.kind;
 }
 
+/** Eight segments, one per pipeline stage, coloured by what produced it. */
+function pipelineStrip(run) {
+  const strip = el("span", "strip");
+  for (const stage of STAGES) {
+    const event =
+      run.stages.get(stage) ??
+      (stage === "execute" ? run.stages.get(`execute:${[...run.stages.keys()].filter((k) => k.startsWith("execute:")).length}`) : undefined);
+    const seg = el("i", event ? kindClass(event) : "pending");
+    seg.title = `${stage}${event ? ` · ${event.status === "ok" ? event.kind : event.status}` : " · pending"}`;
+    strip.append(seg);
+  }
+  return strip;
+}
+
+/** A stage's bar sits where it really ran (t is measured at stage end). No latency, no bar. */
+function waterfall(event, span) {
+  const cell = el("span", "wf");
+  if (!event || typeof event.latencyMs !== "number" || span <= 0) return cell;
+  const start = Math.max(0, (event.t ?? 0) - event.latencyMs);
+  const bar = el("i", kindClass(event));
+  bar.style.left = `${(start / span) * 100}%`;
+  bar.style.width = `max(2px, ${(event.latencyMs / span) * 100}%)`;
+  cell.append(bar);
+  return cell;
+}
+
+/** Proportional bar for a count breakdown: [{label, count, cls}] */
+function splitBar(parts) {
+  const total = parts.reduce((sum, part) => sum + part.count, 0);
+  const bar = el("div", "split");
+  if (!total) return bar;
+  for (const part of parts.filter((p) => p.count)) {
+    const seg = el("i", part.cls);
+    seg.style.flex = String(part.count);
+    seg.title = `${part.label}: ${part.count}`;
+    bar.append(seg);
+  }
+  return bar;
+}
+
+/** Sparkline of measured values only; runs with no measurement leave a gap, not a zero. */
+function sparkline(values) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 100 24");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("class", "spark");
+  const nums = values.filter((v) => typeof v === "number");
+  if (nums.length < 2) return svg;
+  const max = Math.max(...nums);
+  const min = Math.min(...nums);
+  const range = max - min || 1;
+  const step = 100 / (values.length - 1);
+  const d = values
+    .map((v, i) => (typeof v === "number" ? `${i ? "L" : "M"}${(i * step).toFixed(1)} ${(22 - ((v - min) / range) * 20).toFixed(1)}` : null))
+    .filter(Boolean)
+    .join(" ");
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", d);
+  svg.append(path);
+  return svg;
+}
+
+/** Runs received per 4s bucket over the last two minutes. Counts only, so nothing here is estimated. */
+function renderRate() {
+  const now = Date.now();
+  const counts = new Array(RATE_BUCKETS).fill(0);
+  let total = 0;
+  for (const run of runs.values()) {
+    if (!Number.isFinite(run.receivedAt)) continue;
+    const index = RATE_BUCKETS - 1 - Math.floor((now - run.receivedAt) / RATE_BUCKET_MS);
+    if (index >= 0 && index < RATE_BUCKETS) {
+      counts[index] += 1;
+      total += 1;
+    }
+  }
+  const peak = Math.max(...counts, 1);
+  rateEl.replaceChildren();
+  counts.forEach((count, i) => {
+    const bar = el("i", count ? "on" : "");
+    bar.style.height = count ? `${Math.max(8, (count / peak) * 100)}%` : "2px";
+    bar.title = `${count} run${count === 1 ? "" : "s"} · ${(RATE_BUCKETS - 1 - i) * (RATE_BUCKET_MS / 1000)}s ago`;
+    rateEl.append(bar);
+  });
+  rateCaptionEl.textContent = `${total} run${total === 1 ? "" : "s"} in the last 2 min · peak ${peak > 1 || counts.some(Boolean) ? peak : 0} per ${RATE_BUCKET_MS / 1000}s`;
+}
+
+/** Stages down, recent runs across. An unmeasured cell is hatched, never the coolest colour. */
+function renderHeat() {
+  const recent = [...runs.values()].slice(-HEAT_RUNS);
+  heatEl.replaceChildren();
+  if (!recent.length) {
+    heatEl.append(el("div", "empty", "No runs yet."));
+    return;
+  }
+  for (const stage of STAGES) {
+    const cells = recent.map((run) => {
+      if (stage !== "execute") return run.stages.get(stage);
+      const attempts = [...run.stages.keys()].filter((key) => key.startsWith("execute:")).sort();
+      return attempts.length ? run.stages.get(attempts[attempts.length - 1]) : undefined;
+    });
+    const values = cells.map((event) => event?.latencyMs).filter((value) => typeof value === "number");
+    const max = Math.max(...values, 0);
+    const row = el("div", "heat-row");
+    row.append(el("span", "heat-label", stage));
+    const strip = el("div", "heat-cells");
+    cells.forEach((event, i) => {
+      const cell = el("i");
+      if (event && typeof event.latencyMs === "number") {
+        const share = max > 0 ? event.latencyMs / max : 0;
+        cell.style.background = event.status === "error" ? "var(--error)" : `color-mix(in srgb, var(--accent) ${Math.round(12 + share * 88)}%, var(--line))`;
+        cell.title = `${stage} · ${ms(event.latencyMs)} · ${recent[i].request}`;
+      } else {
+        cell.className = "na";
+        cell.title = `${stage} · not measured`;
+      }
+      strip.append(cell);
+    });
+    row.append(strip, el("span", "heat-max", max > 0 ? ms(max) : "—"));
+    heatEl.append(row);
+  }
+}
+
+let filter = "all";
+const matches = (run) =>
+  filter === "all" ||
+  (filter === "failed" && run.failed) ||
+  (filter === "simulated" && run.simulated) ||
+  (filter === "deterministic" && run.lane === "deterministic");
+
 function render(run) {
   let node = nodes.get(run.id);
   if (!node) {
@@ -122,10 +262,12 @@ function render(run) {
     runsEl.prepend(node);
   }
   node.classList.toggle("failed", Boolean(run.failed));
+  node.hidden = !matches(run);
 
   const summary = node.querySelector("summary");
   summary.replaceChildren();
   summary.append(el("span", "request", run.request));
+  summary.append(pipelineStrip(run));
   if (run.tier) summary.append(el("span", "badge tier", `tier ${run.tier}`));
   if (run.lane) {
     const kind = run.simulated ? "simulated" : (run.kind ?? "deterministic");
@@ -143,6 +285,7 @@ function render(run) {
 
   const track = node.querySelector(".track");
   track.replaceChildren();
+  const span = Math.max(...[...run.stages.values()].map((event) => event.t ?? 0), 0);
   const keys = [...run.stages.keys()];
   const ordered = STAGES.flatMap((stage) =>
     stage === "execute" ? keys.filter((key) => key.startsWith("execute:")).sort() : keys.includes(stage) ? [stage] : [stage],
@@ -154,6 +297,7 @@ function render(run) {
     row.append(el("span", "name", key.startsWith("execute:") ? `execute #${key.split(":")[1]}` : key));
     row.append(el("span", `badge ${event ? kindClass(event) : "tier"}`, event ? (event.status === "ok" ? event.kind : event.status) : "pending"));
     row.append(el("span", "detail", event ? detailFor(event) : "waiting"));
+    row.append(waterfall(event, span));
     row.append(el("span", "ms", event ? ms(event.latencyMs) : ""));
     track.append(row);
   }
@@ -178,8 +322,22 @@ function renderTiles() {
 
   const tiles = [
     { label: "Runs", value: String(all.length), sub: `${done.length} complete` },
-    { label: "p50 latency", value: ms(percentile(durations, 50)), sub: `p95 ${ms(percentile(durations, 95))}` },
-    { label: "Deterministic", value: `${deterministic}/${done.length || 0}`, sub: "answered with no model" },
+    {
+      label: "p50 latency",
+      value: ms(percentile(durations, 50)),
+      sub: `p95 ${ms(percentile(durations, 95))}`,
+      extra: sparkline(done.slice(-30).map((run) => run.totalMs)),
+    },
+    {
+      label: "Deterministic",
+      value: `${deterministic}/${done.length || 0}`,
+      sub: "answered with no model",
+      extra: splitBar([
+        { label: "deterministic", count: deterministic, cls: "deterministic" },
+        { label: "model", count: done.filter((run) => run.lane && run.lane !== "deterministic" && !run.simulated).length, cls: "model" },
+        { label: "simulated", count: simulated, cls: "simulated" },
+      ]),
+    },
     { label: "Simulated", value: String(simulated), sub: simulated ? "no model was called" : "none" },
     { label: "Tokens", node: measured(tokens.length ? tokens.reduce((a, b) => a + b, 0) : null), sub: tokens.length ? "billed" : "none billed" },
     {
@@ -190,11 +348,13 @@ function renderTiles() {
     { label: "Errors", value: String(failed), sub: failed ? "see failed runs" : "none" },
     {
       label: "Tier mix",
+      small: true,
       value:
         Object.entries(tiers)
           .map(([tier, count]) => `${tier}:${count}`)
           .join(" ") || "—",
       sub: "advisory",
+      extra: splitBar(Object.entries(tiers).map(([tier, count], i) => ({ label: `tier ${tier}`, count, cls: `t${i % 4}` }))),
     },
   ];
 
@@ -202,10 +362,11 @@ function renderTiles() {
   for (const tile of tiles) {
     const node = el("div", "tile");
     node.append(el("div", "label", tile.label));
-    const value = el("div", "value");
+    const value = el("div", tile.small ? "value small" : "value");
     if (tile.node) value.append(tile.node);
     else value.textContent = tile.value;
     node.append(value, el("div", "sub", tile.sub));
+    if (tile.extra) node.append(tile.extra);
     tilesEl.append(node);
   }
 }
@@ -230,8 +391,18 @@ function connect() {
     }
     render(apply(event));
     renderTiles();
+    renderRate();
+    renderHeat();
   };
 }
+
+document.getElementById("filters").addEventListener("click", (clickEvent) => {
+  const chip = clickEvent.target.closest("button[data-filter]");
+  if (!chip) return;
+  filter = chip.dataset.filter;
+  for (const other of document.querySelectorAll("#filters button")) other.classList.toggle("on", other === chip);
+  for (const run of runs.values()) render(run);
+});
 
 formEl.addEventListener("submit", async (submitEvent) => {
   submitEvent.preventDefault();
@@ -257,4 +428,7 @@ fetch("/health")
   });
 
 renderTiles();
+renderRate();
+renderHeat();
+window.setInterval(renderRate, 2000);
 connect();
