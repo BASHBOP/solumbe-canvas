@@ -11,6 +11,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.js"],
+  "include": ["src/**/*.js", "types/**/*.d.ts"],
   "exclude": ["node_modules", "public", "fixtures", "tests"]
 }

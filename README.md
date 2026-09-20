@@ -17,7 +17,7 @@ So the canvas is an **observer, not a participant**. It imports otito's librarie
 ## Quick start
 
 ```bash
-npm install                 # resolves @bashbop/otito from ../otito
+npm install                 # pulls @bashbop/otito from npm
 node src/cli.js serve --repo /path/to/a/repo --log .otito/canvas.jsonl --demo
 ```
 
@@ -121,7 +121,7 @@ Run the pieces on their own with `npm test`, `npm run lint`, `npm run typecheck`
 
 This package imports otito's library files directly (`@bashbop/otito/src/lib/*.js`). otito publishes no `exports` map and no `main`, so those are **internals, not a supported API** — a rename or a moved file would break the canvas silently, at runtime, in a repository whose own CI never runs these tests.
 
-[`tests/otito-contract.test.js`](tests/otito-contract.test.js) is the tripwire. It asserts the imports resolve, the functions exist, and — the part that matters — that what they _return_ still has the shape the adapter reads. When it breaks, otito moved: read the diff on otito's side and update [`src/adapters/otito.js`](src/adapters/otito.js), which is the single file every one of those imports goes through. Do not relax the assertion.
+[`types/otito.d.ts`](types/otito.d.ts) declares what this package expects of otito, narrowly — only the functions the adapter calls. That is the static half. [`tests/otito-contract.test.js`](tests/otito-contract.test.js) is the runtime half, and the tripwire. It asserts the imports resolve, the functions exist, and — the part that matters — that what they _return_ still has the shape the adapter reads. When it breaks, otito moved: read the diff on otito's side and update [`src/adapters/otito.js`](src/adapters/otito.js), which is the single file every one of those imports goes through. Do not relax the assertion.
 
 One test in there is not about otito at all. `generateRoute` calls Jev whenever `TYPESAFE_API_KEY` is set and `offline` is not explicitly true, so every entry point in this package has to pass `offline` deliberately. If one ever stops, that test fails loudly rather than quietly spending money on every run.
 
