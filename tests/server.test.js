@@ -51,7 +51,15 @@ function openSocket(port) {
     const socket = net.connect(port, "127.0.0.1", () => {
       const key = crypto.randomBytes(16).toString("base64");
       socket.write(
-        [`GET /ws HTTP/1.1`, `Host: 127.0.0.1:${port}`, "Upgrade: websocket", "Connection: Upgrade", `Sec-WebSocket-Key: ${key}`, "Sec-WebSocket-Version: 13", "\r\n"].join("\r\n"),
+        [
+          `GET /ws HTTP/1.1`,
+          `Host: 127.0.0.1:${port}`,
+          "Upgrade: websocket",
+          "Connection: Upgrade",
+          `Sec-WebSocket-Key: ${key}`,
+          "Sec-WebSocket-Version: 13",
+          "\r\n",
+        ].join("\r\n"),
       );
     });
 
@@ -150,7 +158,13 @@ test("an ingested request runs the pipeline and streams every stage", async () =
     // Give the stream a moment to attach before the run starts.
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    const accepted = await (await fetch(`${url}/ingest`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request: "explain how the auth middleware reads a session" }) })).json();
+    const accepted = await (
+      await fetch(`${url}/ingest`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ request: "explain how the auth middleware reads a session" }),
+      })
+    ).json();
     assert.equal(accepted.ok, true);
     assert.match(accepted.id, /^run_/);
 
@@ -179,7 +193,11 @@ test("an ingested event cannot choose which repository otito reads", async () =>
 
 test("an empty request is refused with a reason", async () => {
   await withServer(async ({ url }) => {
-    const response = await fetch(`${url}/ingest`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request: "   " }) });
+    const response = await fetch(`${url}/ingest`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ request: "   " }),
+    });
     assert.equal(response.status, 400);
     assert.match((await response.json()).reason, /non-empty/);
   });
@@ -245,7 +263,17 @@ test("an unknown upgrade path is refused", async () => {
       const socket = net.connect(port, "127.0.0.1");
       await new Promise((resolve, reject) => {
         socket.on("connect", () => {
-          socket.write(["GET /nope HTTP/1.1", `Host: 127.0.0.1:${port}`, "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: abc", "Sec-WebSocket-Version: 13", "\r\n"].join("\r\n"));
+          socket.write(
+            [
+              "GET /nope HTTP/1.1",
+              `Host: 127.0.0.1:${port}`,
+              "Upgrade: websocket",
+              "Connection: Upgrade",
+              "Sec-WebSocket-Key: abc",
+              "Sec-WebSocket-Version: 13",
+              "\r\n",
+            ].join("\r\n"),
+          );
         });
         socket.on("data", (chunk) => {
           const head = chunk.toString();

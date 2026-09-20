@@ -92,9 +92,7 @@ const deterministicExecutor = async ({ request, context, options }) => {
       commands: (data.commands ?? []).slice(0, 3),
       // An ESTIMATE, and it travels with the method that produced it so the
       // canvas can label it rather than printing it beside a billed number.
-      contextTokensEstimated: data.tokenEstimate
-        ? { total: data.tokenEstimate.total, method: data.tokenEstimate.method }
-        : null,
+      contextTokensEstimated: data.tokenEstimate ? { total: data.tokenEstimate.total, method: data.tokenEstimate.method } : null,
     },
   };
 };
@@ -117,24 +115,26 @@ const searchFallback = (/** @type {string} */ request, /** @type {any} */ option
  * @param {string} lane
  * @returns {Executor}
  */
-const simulatedExecutor = (lane) => async ({ request, intent, context, routing }) => ({
-  kind: "simulated",
-  lane,
-  engine: `simulated-${lane}`,
-  tokens: null,
-  costUsd: null,
-  output: {
-    simulated: true,
-    note: "No model was called. Register a live executor to spend real tokens here.",
-    wouldSend: {
-      request,
-      intent: intent.action,
-      tier: routing.tier,
-      hostModel: routing.hostModel ?? null,
-      files: (context.summary.topFiles ?? []).map((/** @type {any} */ file) => file.path),
+const simulatedExecutor =
+  (lane) =>
+  async ({ request, intent, context, routing }) => ({
+    kind: "simulated",
+    lane,
+    engine: `simulated-${lane}`,
+    tokens: null,
+    costUsd: null,
+    output: {
+      simulated: true,
+      note: "No model was called. Register a live executor to spend real tokens here.",
+      wouldSend: {
+        request,
+        intent: intent.action,
+        tier: routing.tier,
+        hostModel: routing.hostModel ?? null,
+        files: (context.summary.topFiles ?? []).map((/** @type {any} */ file) => file.path),
+      },
     },
-  },
-});
+  });
 
 /**
  * Whether a lane is simulated is recorded here, not inferred from the function.

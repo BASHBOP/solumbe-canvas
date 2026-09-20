@@ -30,7 +30,10 @@ test("a replay re-emits every recorded stage, marked as a replay", async () => {
   const outcome = await replayLog(file, { bus, speed: 0 });
 
   assert.equal(outcome.replayed, 3);
-  assert.deepEqual(seen.map((event) => event.stage), ["received", "route", "result"]);
+  assert.deepEqual(
+    seen.map((event) => event.stage),
+    ["received", "route", "result"],
+  );
   assert.ok(
     seen.every((event) => event.source.startsWith("replay:")),
     "a replayed event must never be mistaken for a live one",
@@ -43,7 +46,10 @@ test("replayed events keep their original timings and ids", async () => {
   const bus = new EventBus();
   const outcome = await replayLog(file, { bus, speed: 0 });
   assert.equal(outcome.replayed, 3);
-  assert.deepEqual(bus.recent.map((event) => event.t), [0, 12, 40]);
+  assert.deepEqual(
+    bus.recent.map((event) => event.t),
+    [0, 12, 40],
+  );
   assert.equal(new Set(bus.recent.map((event) => event.id)).size, 1);
 });
 
@@ -70,7 +76,10 @@ test("otito's usage log maps onto runs, and says what it cannot know", () => {
 
   const mapped = fromUsageLog(file);
   assert.equal(mapped.runs, 2);
-  assert.deepEqual(mapped.events.map((event) => event.stage), ["received", "result", "received", "result"]);
+  assert.deepEqual(
+    mapped.events.map((event) => event.stage),
+    ["received", "result", "received", "result"],
+  );
 
   const [, firstResult, , secondResult] = mapped.events;
   assert.equal(firstResult.latencyMs, 812);

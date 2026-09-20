@@ -104,9 +104,13 @@ test("an executor that never succeeds still terminates in a result", async () =>
 });
 
 test("measured tokens and cost reach the result; unmeasured ones stay null", async () => {
-  registerExecutor("reasoning", async () => ({ kind: "model", lane: "reasoning", engine: "test-model", tokens: 300, costUsd: 0.00126, output: { text: "done" } }), {
-    simulated: false,
-  });
+  registerExecutor(
+    "reasoning",
+    async () => ({ kind: "model", lane: "reasoning", engine: "test-model", tokens: 300, costUsd: 0.00126, output: { text: "done" } }),
+    {
+      simulated: false,
+    },
+  );
   const bus = new EventBus();
   const result = await runPipeline("fix the session cookie in auth middleware", { bus, repo });
   const final = result.events.at(-1);
@@ -119,10 +123,16 @@ test("measured tokens and cost reach the result; unmeasured ones stay null", asy
 });
 
 test("validation checks citations against the real repository", async () => {
-  const good = await validateExecution({ kind: "deterministic", lane: "deterministic", tokens: null, output: { primaryFiles: ["src/auth/session.js"] } }, { repo });
+  const good = await validateExecution(
+    { kind: "deterministic", lane: "deterministic", tokens: null, output: { primaryFiles: ["src/auth/session.js"] } },
+    { repo },
+  );
   assert.equal(good.ok, true);
 
-  const bad = await validateExecution({ kind: "deterministic", lane: "deterministic", tokens: null, output: { primaryFiles: ["src/auth/ghost.js"] } }, { repo });
+  const bad = await validateExecution(
+    { kind: "deterministic", lane: "deterministic", tokens: null, output: { primaryFiles: ["src/auth/ghost.js"] } },
+    { repo },
+  );
   assert.equal(bad.ok, false);
   assert.match(String(bad.checks.find((check) => check.name === "cited files exist")?.detail), /missing/);
 });

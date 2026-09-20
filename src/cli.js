@@ -92,7 +92,7 @@ async function main() {
     const canvas = createCanvasServer({ repo, logPath, offline: flags.online !== true });
     const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
     process.stdout.write(`otito canvas on ${url}\n  repo: ${repo}\n  log:  ${logPath ?? "(not writing a stage log; pass --log <file>)"}\n`);
-    process.stdout.write("  ingest: POST /ingest {\"request\":\"…\"}  ·  ws://…/ws  ·  stream: GET /events\n");
+    process.stdout.write('  ingest: POST /ingest {"request":"…"}  ·  ws://…/ws  ·  stream: GET /events\n');
     if (flags.demo) {
       for (const request of DEMO_REQUESTS) canvas.submit(request, "demo");
       process.stdout.write(`  seeded ${DEMO_REQUESTS.length} demo requests\n`);
@@ -154,7 +154,7 @@ async function main() {
       "otito-canvas — an observable surface for otito's own decisions",
       "",
       "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo]",
-      "  emit    \"<request>\" [--repo .] [--log file] [--json]",
+      '  emit    "<request>" [--repo .] [--log file] [--json]',
       "  demo    [--repo .] [--log file]          run the built-in request corpus",
       "  replay  <log.jsonl> [--speed 1] [--serve]",
       "  usage   [--file ~/.otito/usage.jsonl] [--limit 200] [--serve]",

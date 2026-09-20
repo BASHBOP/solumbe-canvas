@@ -26,14 +26,11 @@ test("an unknown tier reasons rather than guessing cheap", () => {
 
 test("the shipped model lanes declare themselves simulated", () => {
   const described = describeExecutors();
-  assert.deepEqual(
-    described,
-    [
-      { lane: "deterministic", simulated: false },
-      { lane: "fast", simulated: true },
-      { lane: "reasoning", simulated: true },
-    ],
-  );
+  assert.deepEqual(described, [
+    { lane: "deterministic", simulated: false },
+    { lane: "fast", simulated: true },
+    { lane: "reasoning", simulated: true },
+  ]);
 });
 
 test("a registered live executor is not simulated, and replaces the stand-in", async () => {

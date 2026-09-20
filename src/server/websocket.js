@@ -24,10 +24,7 @@ export const OPCODES = { continuation: 0x0, text: 0x1, binary: 0x2, close: 0x8, 
  * @returns {string} the Sec-WebSocket-Accept value
  */
 export function acceptKey(key) {
-  return crypto
-    .createHash("sha1")
-    .update(`${key}${GUID}`)
-    .digest("base64");
+  return crypto.createHash("sha1").update(`${key}${GUID}`).digest("base64");
 }
 
 /**

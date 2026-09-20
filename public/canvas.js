@@ -133,13 +133,20 @@ function render(run) {
   }
   if (run.failed) summary.append(el("span", "badge error", "failed"));
   const meta = el("span", "meta");
-  meta.append(document.createTextNode(`${ms(run.totalMs)} · `), measured(run.tokens, (v) => `${v} tok`), document.createTextNode(" · "), measured(run.costUsd, (v) => `$${v.toFixed(6)}`));
+  meta.append(
+    document.createTextNode(`${ms(run.totalMs)} · `),
+    measured(run.tokens, (v) => `${v} tok`),
+    document.createTextNode(" · "),
+    measured(run.costUsd, (v) => `$${v.toFixed(6)}`),
+  );
   summary.append(meta);
 
   const track = node.querySelector(".track");
   track.replaceChildren();
   const keys = [...run.stages.keys()];
-  const ordered = STAGES.flatMap((stage) => (stage === "execute" ? keys.filter((key) => key.startsWith("execute:")).sort() : keys.includes(stage) ? [stage] : [stage]));
+  const ordered = STAGES.flatMap((stage) =>
+    stage === "execute" ? keys.filter((key) => key.startsWith("execute:")).sort() : keys.includes(stage) ? [stage] : [stage],
+  );
 
   for (const key of [...new Set(ordered)]) {
     const event = run.stages.get(key);
@@ -175,9 +182,20 @@ function renderTiles() {
     { label: "Deterministic", value: `${deterministic}/${done.length || 0}`, sub: "answered with no model" },
     { label: "Simulated", value: String(simulated), sub: simulated ? "no model was called" : "none" },
     { label: "Tokens", node: measured(tokens.length ? tokens.reduce((a, b) => a + b, 0) : null), sub: tokens.length ? "billed" : "none billed" },
-    { label: "Cost", node: measured(costs.length ? costs.reduce((a, b) => a + b, 0) : null, (v) => `$${v.toFixed(4)}`), sub: costs.length ? "measured" : "nothing spent" },
+    {
+      label: "Cost",
+      node: measured(costs.length ? costs.reduce((a, b) => a + b, 0) : null, (v) => `$${v.toFixed(4)}`),
+      sub: costs.length ? "measured" : "nothing spent",
+    },
     { label: "Errors", value: String(failed), sub: failed ? "see failed runs" : "none" },
-    { label: "Tier mix", value: Object.entries(tiers).map(([tier, count]) => `${tier}:${count}`).join(" ") || "—", sub: "advisory" },
+    {
+      label: "Tier mix",
+      value:
+        Object.entries(tiers)
+          .map(([tier, count]) => `${tier}:${count}`)
+          .join(" ") || "—",
+      sub: "advisory",
+    },
   ];
 
   tilesEl.replaceChildren();

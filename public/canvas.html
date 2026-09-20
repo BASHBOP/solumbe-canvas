@@ -14,7 +14,7 @@
 
     <main>
       <form class="ask" id="ask">
-        <input id="request" name="request" autocomplete="off" placeholder="Describe a change, e.g. &quot;fix the session cookie in auth middleware&quot;" />
+        <input id="request" name="request" autocomplete="off" placeholder='Describe a change, e.g. "fix the session cookie in auth middleware"' />
         <button type="submit">Send event</button>
       </form>
 
@@ -22,15 +22,22 @@
 
       <section>
         <h2>Runs</h2>
-        <div class="runs" id="runs"><div class="empty">No events yet. Send one above, or POST to <code>/ingest</code>.</div></div>
+        <div class="runs" id="runs">
+          <div class="empty">No events yet. Send one above, or POST to <code>/ingest</code>.</div>
+        </div>
       </section>
 
       <section class="panel">
         <h2>What this canvas cannot show</h2>
         <ul>
           <li>Whether a model's answer was <em>correct</em>. Validation checks shape and citations, never content.</li>
-          <li>Anything about a <strong>simulated</strong> lane beyond the fact that it was reached — no model was called, so there is no latency, token count or cost to report.</li>
-          <li>Token counts and cost for a stage no provider billed. Those render as <span class="unmeasured">—</span>, which means "not measured", never zero.</li>
+          <li>
+            Anything about a <strong>simulated</strong> lane beyond the fact that it was reached — no model was called, so there is no latency, token count or
+            cost to report.
+          </li>
+          <li>
+            Token counts and cost for a stage no provider billed. Those render as <span class="unmeasured">—</span>, which means "not measured", never zero.
+          </li>
           <li>Whether a routing tier was the <em>right</em> one. The router is advisory and its weights have never been graded against an outcome.</li>
           <li>Runs from before this page connected, beyond the server's buffer. The full history is in the stage log.</li>
         </ul>

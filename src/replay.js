@@ -74,7 +74,8 @@ export function fromUsageLog(file = usageLogPath(), options = {}) {
     raw = fs.readFileSync(file, "utf8");
   } catch (error) {
     throw new Error(
-      `no otito usage log at ${file}: ${/** @type {any} */ (error)?.message ?? error}\n` + "Enable capture with `otito telemetry on`, run a few commands, then retry.",
+      `no otito usage log at ${file}: ${/** @type {any} */ (error)?.message ?? error}\n` +
+        "Enable capture with `otito telemetry on`, run a few commands, then retry.",
     );
   }
 

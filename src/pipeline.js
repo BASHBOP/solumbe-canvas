@@ -91,33 +91,49 @@ export async function runPipeline(request, options) {
   try {
     const otito = await loadOtito();
 
-    const intent = await stage({ stage: "classify", kind: "deterministic" }, () => classifyRequest(request, otito), (value) => ({
-      action: value.action,
-      why: value.why,
-      topics: value.topics,
-    }));
+    const intent = await stage(
+      { stage: "classify", kind: "deterministic" },
+      () => classifyRequest(request, otito),
+      (value) => ({
+        action: value.action,
+        why: value.why,
+        topics: value.topics,
+      }),
+    );
 
-    const context = await stage({ stage: "context", kind: "deterministic" }, () => inspectContext(request, { repo, top: options.top }), (value) => value.summary);
+    const context = await stage(
+      { stage: "context", kind: "deterministic" },
+      () => inspectContext(request, { repo, top: options.top }),
+      (value) => value.summary,
+    );
 
-    const capability = await stage({ stage: "capability", kind: "deterministic" }, () => selectCapability(intent, context, otito), (value) => value);
+    const capability = await stage(
+      { stage: "capability", kind: "deterministic" },
+      () => selectCapability(intent, context, otito),
+      (value) => value,
+    );
 
     // The routing stage is the only one whose kind is not fixed in advance:
     // offline it is a deterministic heuristic, and with a key and a reachable
     // API it is a real model answer. The event reports which one happened
     // rather than which one was hoped for.
-    const routing = await stage({ stage: "route", kind: "deterministic" }, () => routeRequest(request, { repo, top: options.top, offline: options.offline, apiKey: options.apiKey }), (value) => ({
-      tier: value.tier,
-      baseTier: value.scoring.baseTier,
-      score: value.scoring.route,
-      bumped: value.tier !== value.scoring.baseTier,
-      bumps: value.scoring.bumps.filter((/** @type {any} */ bump) => bump.fired).map((/** @type {any} */ bump) => bump.name),
-      steps: value.scoring.steps,
-      advisory: value.advisory,
-      source: value.model.source,
-      model: value.model.model,
-      confidence: value.scoring.confidence,
-      fallbackReason: value.model.fallbackReason ?? null,
-    }));
+    const routing = await stage(
+      { stage: "route", kind: "deterministic" },
+      () => routeRequest(request, { repo, top: options.top, offline: options.offline, apiKey: options.apiKey }),
+      (value) => ({
+        tier: value.tier,
+        baseTier: value.scoring.baseTier,
+        score: value.scoring.route,
+        bumped: value.tier !== value.scoring.baseTier,
+        bumps: value.scoring.bumps.filter((/** @type {any} */ bump) => bump.fired).map((/** @type {any} */ bump) => bump.name),
+        steps: value.scoring.steps,
+        advisory: value.advisory,
+        source: value.model.source,
+        model: value.model.model,
+        confidence: value.scoring.confidence,
+        fallbackReason: value.model.fallbackReason ?? null,
+      }),
+    );
 
     // Correct the routing stage's kind after the fact is NOT an option: the
     // event is already out. Instead the canvas reads `data.source`, which says
@@ -163,7 +179,11 @@ export async function runPipeline(request, options) {
 
     if (!execution) throw lastError ?? new Error("execution produced no result");
 
-    const validation = await stage({ stage: "validate", kind: "deterministic" }, () => validateExecution(execution, { repo }), (value) => value);
+    const validation = await stage(
+      { stage: "validate", kind: "deterministic" },
+      () => validateExecution(execution, { repo }),
+      (value) => value,
+    );
 
     const totals = summarise(emitted);
     emit({
@@ -229,10 +249,9 @@ export async function validateExecution(execution, options) {
   });
 
   // Only a real, non-simulated answer can be checked against the repository.
-  const cited = [
-    ...(execution?.output?.primaryFiles ?? []),
-    ...((execution?.output?.topFiles ?? []).map((/** @type {any} */ file) => file.path ?? file)),
-  ].filter((value) => typeof value === "string");
+  const cited = [...(execution?.output?.primaryFiles ?? []), ...(execution?.output?.topFiles ?? []).map((/** @type {any} */ file) => file.path ?? file)].filter(
+    (value) => typeof value === "string",
+  );
 
   if (execution?.kind === "simulated") {
     checks.push({ name: "cited files exist", ok: null, detail: "skipped: a simulated lane cites no files it actually read" });
