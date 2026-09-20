@@ -69,7 +69,13 @@ export function anthropicExecutor(lane, { apiKey, fetchImpl = fetch }) {
     if (!response.ok) {
       // The body of an API error is the reason; the request headers (and so the key) never appear in it.
       const body = await response.text().catch(() => "");
-      throw new Error(`Anthropic API ${response.status}: ${body.slice(0, 300) || response.statusText}`);
+      const failure = /** @type {Error & { retryable?: boolean, status?: number }} */ (
+        new Error(`Anthropic API ${response.status}: ${body.slice(0, 300) || response.statusText}`)
+      );
+      failure.status = response.status;
+      // A 4xx other than "slow down" or "timed out" means the request itself is wrong (bad key, bad body); repeating it cannot help.
+      failure.retryable = !(response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429);
+      throw failure;
     }
 
     const payload = /** @type {any} */ (await response.json());

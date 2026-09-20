@@ -76,3 +76,13 @@ test("enabling live lanes marks both model lanes as not simulated", () => {
   assert.equal(getExecutor("reasoning").simulated, false);
   assert.equal(getExecutor("deterministic").simulated, false);
 });
+
+test("only non-retryable client errors are marked so", async () => {
+  const failWith = (/** @type {number} */ status) =>
+    anthropicExecutor("fast", { apiKey: "k", fetchImpl: /** @type {any} */ (async () => ({ ok: false, status, statusText: "x", text: async () => "" })) })(
+      input,
+    ).catch((error) => error);
+  assert.equal((await failWith(401)).retryable, false, "a bad key will not fix itself");
+  assert.equal((await failWith(429)).retryable, true, "rate limits are worth retrying");
+  assert.equal((await failWith(529)).retryable, true, "overload is worth retrying");
+});
