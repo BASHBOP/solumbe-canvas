@@ -1,0 +1,50 @@
+name: Quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # The contract test is the reason this runs on a schedule. otito is a
+    # separate repository on its own release cadence, and a change there can
+    # break this package's deep imports without anything here changing. A daily
+    # run against the published package is the only thing that notices.
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Quality gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # `npm ci` on a schedule would reinstall the pinned otito from the
+      # lockfile and prove nothing about the current release, so the scheduled
+      # run deliberately resolves the dependency fresh.
+      - name: Install (pinned)
+        if: github.event_name != 'schedule'
+        run: npm ci
+
+      - name: Install (latest otito in range)
+        if: github.event_name == 'schedule'
+        run: |
+          rm -f package-lock.json
+          npm install
+          node -e "console.log('otito', require('./node_modules/@bashbop/otito/package.json').version)"
+
+      - name: Quality gate
+        run: npm run quality
+        env:
+          # The suite asserts that nothing reaches a vendor unless explicitly
+          # asked to. Leaving this unset would make that assertion vacuous, so
+          # it is set to a value that would fail if anything actually used it.
+          TYPESAFE_API_KEY: ci-must-not-be-used

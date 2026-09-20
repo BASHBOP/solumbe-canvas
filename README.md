@@ -1,6 +1,6 @@
 # Otito Realtime Canvas
 
-**An observable surface for otito's own decisions.** A request arrives, and you watch it become an intent, a context, a capability, a model tier, an execution and a verdict — live, stage by stage, with the evidence each decision was made on and the time each one took.
+**An observable surface for otito's own decisions.** A request arrives, and you watch it become an intent, a context, a capability, a model tier, an execution and a verdict, live, stage by stage, with the evidence each decision was made on and the time each one took.
 
 ```
 received → classify → context → capability → route → execute → validate → result
@@ -29,7 +29,7 @@ node src/cli.js emit "fix the session cookie in auth middleware" --repo fixtures
 
 ## Two rules the whole package inherits
 
-**A number is either measured or it is `null`.** There is no estimated latency, no assumed token count, no cost derived from a price list standing in for a billed one. `null` renders on the canvas as an em dash meaning _not measured_, never as a zero. Where an estimate is genuinely useful — the context pack's token count, for instance — it travels with the method that produced it (`ceil(characters / 4)`) and is never placed beside a billed figure.
+**A number is either measured or it is `null`.** There is no estimated latency, no assumed token count, no cost derived from a price list standing in for a billed one. `null` renders on the canvas as a dash meaning _not measured_, never as a zero. Where an estimate is genuinely useful, such as the context pack's token count, it travels with the method that produced it (`ceil(characters / 4)`) and is never placed beside a billed figure.
 
 **Every stage says what produced it.** `deterministic` came out of otito and is replayable from repository state. `model` came from a vendor call that really happened. `simulated` came from a stand-in that made no call at all. The three are styled differently on the canvas because collapsing the last two is how a demo starts lying about what it proved.
 
@@ -43,12 +43,12 @@ node src/cli.js emit "fix the session cookie in auth middleware" --repo fixtures
 | `capability` | deterministic            | which otito capability answers it, checked against the real MCP tool catalog                           |
 | `route`      | deterministic _or_ model | the tier, from `otito route`. Offline it is a labelled heuristic; with a key it is a calibrated answer |
 | `execute`    | any                      | the chosen lane runs                                                                                   |
-| `validate`   | deterministic            | shape and citations — never content                                                                    |
+| `validate`   | deterministic            | shape and citations, never content                                                                     |
 | `result`     | inherits                 | terminal record, with measured totals                                                                  |
 
 ### The three lanes
 
-`deterministic` answers with otito alone: no model, no key, no network, nothing billed. A read-only capability over an _explain_ or _review_ request always lands here, **even at the premium tier** — the answer is repository state, and asking a model to restate it would spend tokens to add uncertainty.
+`deterministic` answers with otito alone: no model, no key, no network, nothing billed. A read-only capability over an _explain_ or _review_ request always lands here, **even at the premium tier**, because the answer is repository state, and asking a model to restate it would spend tokens to add uncertainty.
 
 `fast` and `reasoning` are the model lanes, and they ship as **simulated** stand-ins. Register a real one to spend real tokens:
 
@@ -106,22 +106,22 @@ Replaying otito's `~/.otito/usage.jsonl` is lossy and the mapping says so: that 
 - Anything about a **simulated** lane beyond the fact that it was reached.
 - Whether a routing **tier was the right one**. The router is advisory, and its weights have never been graded against an outcome.
 
-That last one is the open question, and it is deliberately _not_ solved here. The roadmap item it belongs to — "otito uses its own telemetry to improve routing" — would have otito tuning a heuristic on its own ungraded output. It needs the treatment `otito calibrate` gives the gate: replay history, join to outcomes, measure **regret**, and change a weight as a reviewed code change. The canvas's job is to produce the evidence that backtest will need, not to close the loop on its own.
+That last one is the open question, and it is deliberately _not_ solved here. The roadmap item it belongs to, "otito uses its own telemetry to improve routing", would have otito tuning a heuristic on its own ungraded output. It needs the treatment `otito calibrate` gives the gate: replay history, join to outcomes, measure **regret**, and change a weight as a reviewed code change. The canvas's job is to produce the evidence that backtest will need, not to close the loop on its own.
 
 ## Tests
 
 ```bash
 npm install
-npm run quality   # format:check, lint, typecheck, 64 tests — the whole gate
+npm run quality   # format:check, lint, typecheck, 65 tests, the whole gate
 ```
 
 Run the pieces on their own with `npm test`, `npm run lint`, `npm run typecheck` and `npm run format` while working.
 
 ### The contract with otito
 
-This package imports otito's library files directly (`@bashbop/otito/src/lib/*.js`). otito publishes no `exports` map and no `main`, so those are **internals, not a supported API** — a rename or a moved file would break the canvas silently, at runtime, in a repository whose own CI never runs these tests.
+This package imports otito's library files directly (`@bashbop/otito/src/lib/*.js`). otito publishes no `exports` map and no `main`, so those are **internals, not a supported API**: a rename or a moved file would break the canvas silently, at runtime, in a repository whose own CI never runs these tests.
 
-[`types/otito.d.ts`](types/otito.d.ts) declares what this package expects of otito, narrowly — only the functions the adapter calls. That is the static half. [`tests/otito-contract.test.js`](tests/otito-contract.test.js) is the runtime half, and the tripwire. It asserts the imports resolve, the functions exist, and — the part that matters — that what they _return_ still has the shape the adapter reads. When it breaks, otito moved: read the diff on otito's side and update [`src/adapters/otito.js`](src/adapters/otito.js), which is the single file every one of those imports goes through. Do not relax the assertion.
+[`types/otito.d.ts`](types/otito.d.ts) declares what this package expects of otito, narrowly, covering only the functions the adapter calls. That is the static half. [`tests/otito-contract.test.js`](tests/otito-contract.test.js) is the runtime half, and the tripwire. It asserts the imports resolve, the functions exist, and, the part that matters, that what they _return_ still has the shape the adapter reads. When it breaks, otito moved: read the diff on otito's side and update [`src/adapters/otito.js`](src/adapters/otito.js), which is the single file every one of those imports goes through. Do not relax the assertion.
 
 One test in there is not about otito at all. `generateRoute` calls Jev whenever `TYPESAFE_API_KEY` is set and `offline` is not explicitly true, so every entry point in this package has to pass `offline` deliberately. If one ever stops, that test fails loudly rather than quietly spending money on every run.
 
