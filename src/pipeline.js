@@ -86,6 +86,9 @@ export async function runPipeline(request, options) {
     }
   };
 
+  /** @type {"deterministic"|"model"|"simulated"} */
+  let executionKind = "deterministic";
+
   emit({ stage: "received", kind: "deterministic", latencyMs: 0, data: { request, repo, source } });
 
   try {
@@ -140,6 +143,10 @@ export async function runPipeline(request, options) {
     // "offline" or "jev", and badges the stage from that.
     const { lane, why } = laneFor(intent, capability, routing.tier);
     const { executor, simulated } = getExecutor(lane);
+    // What a failure on this lane should be labelled. A live model lane that
+    // errors is still a model lane; calling it deterministic would hide that a
+    // vendor call was attempted.
+    executionKind = simulated ? "simulated" : lane === "deterministic" ? "deterministic" : "model";
 
     const maxAttempts = 1 + (options.retries ?? DEFAULT_RETRIES);
     /** @type {any} */
@@ -160,20 +167,23 @@ export async function runPipeline(request, options) {
           latencyMs: performance.now() - attemptStarted,
           tokens: result.tokens ?? null,
           costUsd: result.costUsd ?? null,
-          data: { lane: result.lane, laneWhy: why, engine: result.engine, simulated, output: result.output },
+          data: { lane: result.lane, laneWhy: why, engine: result.engine, requestedModel: result.requestedModel ?? null, simulated, output: result.output },
         });
         break;
       } catch (error) {
         lastError = /** @type {Error} */ (error);
-        const final = attempt === maxAttempts;
+        // An error that says retrying cannot help (a bad key, a malformed
+        // request) ends the loop now instead of spending the remaining attempts.
+        const final = attempt === maxAttempts || /** @type {any} */ (error)?.retryable === false;
         emit({
           stage: "execute",
-          kind: simulated ? "simulated" : "deterministic",
+          kind: executionKind,
           status: final ? "error" : "retry",
           attempt,
           latencyMs: performance.now() - attemptStarted,
           data: { lane, laneWhy: why, error: String(lastError?.message ?? lastError), willRetry: !final },
         });
+        if (final) break;
       }
     }
 
@@ -210,7 +220,7 @@ export async function runPipeline(request, options) {
     const message = String(/** @type {any} */ (error)?.message ?? error);
     emit({
       stage: "result",
-      kind: "deterministic",
+      kind: executionKind,
       status: "error",
       latencyMs: performance.now() - started,
       data: { error: message, totalMs: Number((performance.now() - started).toFixed(3)) },

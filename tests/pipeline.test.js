@@ -103,6 +103,52 @@ test("an executor that never succeeds still terminates in a result", async () =>
   assert.match(String(last?.data.error), /still down/);
 });
 
+test("the execute event carries both the requested model and the one that answered", async () => {
+  registerExecutor(
+    "reasoning",
+    async () => ({ kind: "model", lane: "reasoning", engine: "model-b", requestedModel: "model-a", tokens: 5, costUsd: null, output: { text: "ok" } }),
+    { simulated: false },
+  );
+  const result = await runPipeline("fix the session cookie in auth middleware", { bus: new EventBus(), repo });
+  const execute = result.events.find((event) => event.stage === "execute");
+  assert.equal(execute?.data.engine, "model-b");
+  assert.equal(execute?.data.requestedModel, "model-a");
+});
+
+test("a non-retryable error stops after one attempt instead of spending the rest", async () => {
+  let calls = 0;
+  registerExecutor(
+    "reasoning",
+    async () => {
+      calls += 1;
+      throw Object.assign(new Error("401 invalid key"), { retryable: false });
+    },
+    { simulated: false },
+  );
+  const bus = new EventBus();
+  const result = await runPipeline("fix the session cookie in auth middleware", { bus, repo, retries: 3 });
+  assert.equal(calls, 1);
+  const attempts = result.events.filter((event) => event.stage === "execute");
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].status, "error");
+  assert.equal(attempts[0].data.willRetry, false);
+});
+
+test("a failed live model lane is labelled model on execute and result, not deterministic", async () => {
+  registerExecutor(
+    "reasoning",
+    async () => {
+      throw new Error("upstream down");
+    },
+    { simulated: false },
+  );
+  const bus = new EventBus();
+  const result = await runPipeline("fix the session cookie in auth middleware", { bus, repo, retries: 0 });
+  const execute = result.events.filter((event) => event.stage === "execute");
+  assert.equal(execute[0].kind, "model");
+  assert.equal(result.events.at(-1)?.kind, "model");
+});
+
 test("measured tokens and cost reach the result; unmeasured ones stay null", async () => {
   registerExecutor(
     "reasoning",

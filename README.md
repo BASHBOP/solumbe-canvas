@@ -72,6 +72,14 @@ registerExecutor(
 );
 ```
 
+### Live lanes (`--live`)
+
+```bash
+ANTHROPIC_API_KEY=… node src/cli.js serve --live --demo
+```
+
+Opt-in, and it refuses to start without a key rather than falling back to a simulation. The router's tier picks the model (cheap → Haiku 4.5, mid → Sonnet 5, premium → Opus 5). Tokens are what the API reports; cost stays "not measured" because the API returns no price. Only the request text, intent, relevant file **paths** and risk flags are sent, never file contents. Any client that can reach the loopback port can trigger a call, so keep it on `127.0.0.1`.
+
 ## Transports
 
 | Direction | Transport | Endpoint                                             |

@@ -17,6 +17,7 @@
  * @property {"deterministic"|"model"|"simulated"} kind
  * @property {string} lane
  * @property {string} engine what actually produced the output
+ * @property {string} [requestedModel] the model asked for, when the executor chose one; compared to `engine` on the canvas
  * @property {number|null} tokens only when a provider reported them
  * @property {number|null} costUsd only when tokens and a price were known
  * @property {Record<string, any>} output

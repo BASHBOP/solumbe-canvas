@@ -22,6 +22,12 @@ const inputEl = document.getElementById("request");
 const rateEl = document.getElementById("rate");
 const rateCaptionEl = document.getElementById("rate-caption");
 const heatEl = document.getElementById("heat");
+const flowEl = document.getElementById("flow");
+const flowCaptionEl = document.getElementById("flow-caption");
+const flowLiveEl = document.getElementById("flow-live");
+
+/** The run the flow diagram shows. null means follow the newest run. */
+let pinned = null;
 
 const STAGE_HELP = {
   received: "An event arrived from a transport",
@@ -42,6 +48,8 @@ const KIND_HELP = {
   pending: "Not reached yet",
   tier: "Not reached yet",
 };
+
+const TIER_ORDER = ["cheap", "mid", "premium"];
 
 const RATE_BUCKETS = 30;
 const RATE_BUCKET_MS = 4000;
@@ -87,6 +95,8 @@ function apply(event) {
   }
   if (event.stage === "execute" && event.status === "ok") {
     run.lane = event.data?.lane ?? null;
+    run.engine = event.data?.engine ?? null;
+    run.requestedModel = event.data?.requestedModel ?? null;
     run.kind = event.kind;
     run.simulated = Boolean(event.data?.simulated);
   }
@@ -124,7 +134,7 @@ function detailFor(event) {
       return `${data.tier} · score ${data.score}${bumped} · ${data.source}${advisory}`;
     }
     case "execute":
-      return `${data.lane} · ${data.engine}${data.willRetry ? " · retrying" : ""}`;
+      return `${data.lane} · ${data.engine}${modelMismatch(data.requestedModel, data.engine) ? ` (asked ${data.requestedModel})` : ""}${data.willRetry ? " · retrying" : ""}`;
     case "validate":
       return data.ok ? `${(data.checks ?? []).length} checks passed` : `failed: ${(data.failedChecks ?? data.checks ?? []).length} check(s)`;
     case "result":
@@ -133,6 +143,9 @@ function detailFor(event) {
       return "";
   }
 }
+
+/** The API may answer with a dated alias of the model asked for; only a different model family/version is a mismatch. */
+const modelMismatch = (requested, actual) => Boolean(requested) && Boolean(actual) && !actual.startsWith(requested) && !requested.startsWith(actual);
 
 function kindClass(event) {
   if (event.status === "error") return "error";
@@ -263,6 +276,141 @@ function renderHeat() {
   }
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const svg = (tag, attrs = {}, text) => {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** What a stage handed on to the next one, in a few characters. Absent data says so rather than guessing. */
+function carriedFor(event) {
+  const data = event.data ?? {};
+  if (event.status === "error") return String(data.error ?? "failed");
+  switch (event.stage) {
+    case "received":
+      return data.request ?? "request";
+    case "classify":
+      return `${data.action ?? "?"} · ${(data.topics ?? []).length} topics`;
+    case "context":
+      return `AX ${data.ax ?? "?"} · ${data.candidates ?? 0} files`;
+    case "capability":
+      return data.capability ?? "?";
+    case "route":
+      return `tier ${data.tier ?? "?"}`;
+    case "execute":
+      return event.kind === "model" && data.engine ? data.engine : `${data.lane ?? "?"} lane`;
+    case "validate":
+      return data.ok ? `${(data.checks ?? []).length} checks ok` : "checks failed";
+    case "result":
+      return data.valid ? "valid" : "invalid";
+    default:
+      return "";
+  }
+}
+
+const NODE_W = 104;
+const NODE_H = 54;
+const NODE_GAP = 28;
+
+/** Redraws the flow diagram for the pinned run, or the newest one. `fresh` is the stage that just arrived, so only it pulses. */
+function renderFlow(fresh) {
+  const all = [...runs.values()];
+  const run = pinned ? runs.get(pinned) : all[all.length - 1];
+  flowEl.replaceChildren();
+  flowLiveEl.classList.toggle("on", !pinned);
+  flowLiveEl.textContent = pinned ? "Follow live" : "Following live";
+  if (!run) {
+    flowCaptionEl.textContent = "waiting for a run";
+    return;
+  }
+  const state = run.failed ? "failed" : run.done ? "complete" : "in flight";
+  flowCaptionEl.textContent = `${clip(run.request, 60)} · ${state}`;
+
+  const defs = svg("defs");
+  for (const name of ["arrow", "arrow-live"]) {
+    const marker = svg("marker", { id: name, viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto" });
+    marker.append(svg("path", { d: "M0 0 L8 4 L0 8 z", class: name }));
+    defs.append(marker);
+  }
+  flowEl.append(defs);
+
+  const eventFor = (stage) => {
+    if (stage !== "execute") return run.stages.get(stage);
+    const attempts = [...run.stages.keys()].filter((key) => key.startsWith("execute:")).sort();
+    return attempts.length ? run.stages.get(attempts[attempts.length - 1]) : undefined;
+  };
+  const events = STAGES.map(eventFor);
+  const reached = events.map((event) => Boolean(event) && event.status !== "retry" && event.status !== "error");
+  const attempts = [...run.stages.keys()].filter((key) => key.startsWith("execute:")).length;
+
+  STAGES.forEach((stage, i) => {
+    const x = i * (NODE_W + NODE_GAP);
+    const event = events[i];
+    const next = i < STAGES.length - 1;
+
+    if (next) {
+      const from = x + NODE_W;
+      const to = from + NODE_GAP;
+      const state = reached[i] && reached[i + 1] ? "done" : reached[i] && !run.done && !run.failed ? "live" : "idle";
+      flowEl.append(
+        svg("line", { x1: from + 2, y1: 47, x2: to - 3, y2: 47, class: `edge ${state}`, "marker-end": `url(#${state === "live" ? "arrow-live" : "arrow"})` }),
+      );
+    }
+
+    const cls = event ? kindClass(event) : "pending";
+    const group = svg("g", { class: `fnode ${cls}${fresh === stage ? " fresh" : ""}`, transform: `translate(${x} 20)` });
+    group.dataset.tip = event ? `${STAGE_HELP[stage]}\n${detailFor(event)}` : STAGE_HELP[stage];
+    group.append(svg("rect", { width: NODE_W, height: NODE_H, rx: 8 }));
+    group.append(svg("text", { x: 10, y: 19, class: "n-name" }, stage === "execute" && attempts > 1 ? `execute #${attempts}` : stage));
+    group.append(svg("text", { x: 10, y: 34, class: "n-kind" }, event ? (event.status === "ok" ? event.kind : event.status) : "pending"));
+    group.append(svg("text", { x: 10, y: 48, class: "n-ms" }, event ? ms(event.latencyMs) : ""));
+    flowEl.append(group);
+
+    if (event) flowEl.append(svg("text", { x: x + NODE_W / 2, y: 100, class: "carried", "text-anchor": "middle" }, clip(carriedFor(event), 17)));
+    if (stage === "execute" && attempts > 1) {
+      flowEl.append(
+        svg("text", { x: x + NODE_W / 2, y: 14, class: "retries", "text-anchor": "middle" }, `↻ ${attempts - 1} retr${attempts - 1 === 1 ? "y" : "ies"}`),
+      );
+    }
+  });
+  flowEl.append(svg("text", { x: 0, y: 122, class: "carried-note" }, "under each box: what it handed to the next stage"));
+}
+
+/** Tooltips. Native `title` boxes can't be themed, are slow, and can't wrap sensibly, so the first hover moves each title into data-tip and this element shows it. */
+const tipEl = el("div", "tip");
+tipEl.setAttribute("role", "tooltip");
+document.body.append(tipEl);
+
+function showTip(target) {
+  const host = target.closest?.("[title], [data-tip]");
+  if (!host) return hideTip();
+  if (host.hasAttribute("title")) {
+    host.dataset.tip = host.getAttribute("title");
+    host.removeAttribute("title");
+  }
+  if (!host.dataset.tip) return hideTip();
+  tipEl.textContent = host.dataset.tip;
+  tipEl.classList.add("show");
+  const box = host.getBoundingClientRect();
+  const width = tipEl.offsetWidth;
+  const height = tipEl.offsetHeight;
+  const left = Math.min(Math.max(8, box.left + box.width / 2 - width / 2), window.innerWidth - width - 8);
+  const below = box.bottom + 8 + height <= window.innerHeight;
+  tipEl.style.left = `${left}px`;
+  tipEl.style.top = `${below ? box.bottom + 8 : Math.max(8, box.top - 8 - height)}px`;
+}
+function hideTip() {
+  tipEl.classList.remove("show");
+}
+document.addEventListener("mouseover", (event) => showTip(event.target));
+document.addEventListener("focusin", (event) => showTip(event.target));
+document.addEventListener("mouseout", hideTip);
+document.addEventListener("focusout", hideTip);
+document.addEventListener("scroll", hideTip, { passive: true });
+
 let filter = "all";
 const matches = (run) =>
   filter === "all" ||
@@ -277,7 +425,12 @@ function render(run) {
     if (empty) empty.remove();
     node = el("details", "run");
     node.open = true;
-    node.append(el("summary"), el("div", "track"));
+    const head = el("summary");
+    head.addEventListener("click", () => {
+      pinned = run.id;
+      renderFlow();
+    });
+    node.append(head, el("div", "track"));
     nodes.set(run.id, node);
     runsEl.prepend(node);
   }
@@ -298,6 +451,14 @@ function render(run) {
     const laneBadge = el("span", `badge ${kind}`, run.simulated ? `${run.lane} · simulated` : run.lane);
     laneBadge.title = `Execution lane: ${KIND_HELP[kind]}`;
     summary.append(laneBadge);
+    if (kind === "model" && run.engine) {
+      const wrong = modelMismatch(run.requestedModel, run.engine);
+      const modelBadge = el("span", `badge ${wrong ? "error" : "model"}`, wrong ? `asked ${run.requestedModel} · ran ${run.engine}` : `ran ${run.engine}`);
+      modelBadge.title = wrong
+        ? "The API answered with a different model than the tier's mapping asked for."
+        : "The model the API reported answering. This, not the tier badge, is what actually ran.";
+      summary.append(modelBadge);
+    }
   }
   if (run.failed) summary.append(el("span", "badge error", "failed"));
   const meta = el("span", "meta");
@@ -349,6 +510,8 @@ function renderTiles() {
   const deterministic = done.filter((run) => run.lane === "deterministic").length;
   const simulated = done.filter((run) => run.simulated).length;
   const failed = all.filter((run) => run.failed).length;
+  // A completed run that really called a model: if it reported no tokens, "none billed" would be a claim we cannot make.
+  const modelRuns = done.filter((run) => run.kind === "model").length;
   const tiers = done.reduce((acc, run) => ((acc[run.tier ?? "?"] = (acc[run.tier ?? "?"] ?? 0) + 1), acc), {});
 
   const tiles = [
@@ -386,13 +549,13 @@ function renderTiles() {
       label: "Tokens",
       tip: "Tokens a provider reported as billed. — means none were billed, not zero.",
       node: measured(tokens.length ? tokens.reduce((a, b) => a + b, 0) : null),
-      sub: tokens.length ? "billed" : "none billed",
+      sub: tokens.length ? "billed" : modelRuns ? "not reported" : "none billed",
     },
     {
       label: "Cost",
-      tip: "Only when tokens and a price were both known. — means nothing was spent or nothing could be priced, never an estimate.",
+      tip: "Only when tokens and a price were both known. — means nothing was spent, or spend exists but could not be priced (the API returns no price). Never an estimate.",
       node: measured(costs.length ? costs.reduce((a, b) => a + b, 0) : null, (v) => `$${v.toFixed(4)}`),
-      sub: costs.length ? "measured" : "nothing spent",
+      sub: costs.length ? "measured" : tokens.length ? "not priced: the API returns none" : modelRuns ? "not measured" : "nothing spent",
     },
     {
       label: "Errors",
@@ -402,14 +565,14 @@ function renderTiles() {
     },
     {
       label: "Tier mix",
-      tip: "How completed runs were routed across cheap / mid / premium. Advisory: the router's weights have never been graded against outcomes.",
+      tip: "How completed runs were routed: c = cheap, m = mid, p = premium. Advisory: the router's weights have never been graded against outcomes.",
       small: true,
       value:
-        Object.entries(tiers)
-          .map(([tier, count]) => `${tier}:${count}`)
+        TIER_ORDER.filter((tier) => tiers[tier])
+          .map((tier) => `${tier[0]}${tiers[tier]}`)
           .join(" ") || "—",
-      sub: "advisory",
-      extra: splitBar(Object.entries(tiers).map(([tier, count], i) => ({ label: `tier ${tier}`, count, cls: `t${i % 4}` }))),
+      sub: "c · m · p tiers",
+      extra: splitBar(TIER_ORDER.filter((tier) => tiers[tier]).map((tier, i) => ({ label: `tier ${tier}`, count: tiers[tier], cls: `t${i % 4}` }))),
     },
   ];
 
@@ -449,6 +612,7 @@ function connect() {
     renderTiles();
     renderRate();
     renderHeat();
+    renderFlow(event.stage);
   };
 }
 
@@ -483,8 +647,14 @@ fetch("/health")
     repoEl.textContent = "· repo unknown";
   });
 
+flowLiveEl.addEventListener("click", () => {
+  pinned = null;
+  renderFlow();
+});
+
 renderTiles();
 renderRate();
 renderHeat();
+renderFlow();
 window.setInterval(renderRate, 2000);
 connect();
