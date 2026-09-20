@@ -1,0 +1,41 @@
+{
+  "name": "@bashbop/otito-canvas",
+  "version": "0.1.0",
+  "description": "Otito Realtime Canvas: an observable surface for otito's own decisions. Watch a request become an intent, a context, a capability, a model tier, an execution and a verdict, live.",
+  "type": "module",
+  "bin": {
+    "otito-canvas": "src/cli.js"
+  },
+  "files": [
+    "public",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node src/cli.js serve",
+    "demo": "node src/cli.js demo",
+    "test": "node --test tests/*.test.js",
+    "typecheck": "tsc --noEmit",
+    "link:otito": "mkdir -p node_modules/@bashbop && ln -sfn ../../../otito node_modules/@bashbop/otito",
+    "quality": "npm test && npm run typecheck"
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "dependencies": {
+    "@bashbop/otito": ">=1.12.0"
+  },
+  "keywords": [
+    "otito",
+    "observability",
+    "model-routing",
+    "realtime",
+    "sse"
+  ],
+  "license": "MIT",
+  "private": true,
+  "devDependencies": {
+    "typescript": "^6.0.3"
+  }
+}

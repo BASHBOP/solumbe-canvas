@@ -1,0 +1,10 @@
+node_modules/
+.otito/
+*.log
+
+# Secrets stay out of the tree. Nothing here loads a .env file — the canvas
+# reads TYPESAFE_API_KEY from the process environment, same as otito — so these
+# lines exist to stop one being committed by accident, not because we read them.
+.env
+.env.*
+!.env.example

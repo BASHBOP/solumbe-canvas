@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+// otito-canvas: serve the canvas, or drive the pipeline from a terminal.
+//
+// Every subcommand runs offline. `serve` binds loopback, the pipeline calls no
+// vendor, and the model lanes are simulated until someone registers a real
+// executor. Nothing here can spend money by accident, which is the only
+// acceptable default for a process you might leave running.
+
+import fs from "node:fs";
+import path from "node:path";
+
+import { EventBus } from "./bus.js";
+import { runPipeline } from "./pipeline.js";
+import { replayLog, replayUsage, usageLogPath } from "./replay.js";
+import { createCanvasServer, DEFAULT_HOST, DEFAULT_PORT } from "./server/index.js";
+
+const DEMO_REQUESTS = [
+  "fix the broken session cookie in the auth middleware",
+  "add a --json flag to the report command",
+  "explain how the merge gate decides a verdict",
+  "migrate the risk flag weights into config",
+  "review the changes on this branch before merge",
+];
+
+/**
+ * @param {string[]} argv
+ */
+function parseArgs(argv) {
+  const positional = [];
+  /** @type {Record<string, string|boolean>} */
+  const flags = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    const [name, inline] = arg.slice(2).split("=");
+    if (inline !== undefined) {
+      flags[name] = inline;
+    } else if (argv[index + 1] && !argv[index + 1].startsWith("--")) {
+      flags[name] = argv[index + 1];
+      index += 1;
+    } else {
+      flags[name] = true;
+    }
+  }
+  return { positional, flags };
+}
+
+const pad = (/** @type {string} */ value, /** @type {number} */ width) => String(value).padEnd(width);
+const ms = (/** @type {number|null} */ value) => (typeof value === "number" ? `${value.toFixed(1)}ms` : "—");
+
+/** @param {import('./schema.js').StageEvent} event */
+function printStage(event) {
+  const detail = event.data?.error ? `error: ${event.data.error}` : summariseData(event);
+  process.stdout.write(`  ${pad(event.stage, 11)} ${pad(event.kind, 13)} ${pad(event.status, 6)} ${ms(event.latencyMs).padStart(9)}  ${detail}\n`);
+}
+
+/** @param {import('./schema.js').StageEvent} event */
+function summariseData(event) {
+  const data = event.data ?? {};
+  switch (event.stage) {
+    case "received":
+      return String(data.request ?? "");
+    case "classify":
+      return `${data.action} · ${(data.topics ?? []).slice(0, 4).join(", ")}`;
+    case "context":
+      return `AX ${data.ax}, containment ${data.containment}, ${data.candidates} candidates${(data.riskPaths ?? []).length ? `, risk ${data.riskPaths.join("/")}` : ""}`;
+    case "capability":
+      return `${data.capability} (${data.why})`;
+    case "route":
+      return `${data.tier} @ ${data.score}${data.bumped ? ` (bumped from ${data.baseTier})` : ""} · ${data.source}${data.advisory ? " · advisory" : ""}`;
+    case "execute":
+      return `${data.lane} · ${data.engine}${data.simulated ? " · SIMULATED, no model called" : ""}`;
+    case "validate":
+      return `${(data.checks ?? []).filter((/** @type {any} */ check) => check.ok === true).length} passed, ${(data.checks ?? []).filter((/** @type {any} */ check) => check.ok === null).length} skipped`;
+    case "result":
+      return `${data.valid ? "valid" : "INVALID"} · ${data.totalMs?.toFixed?.(1) ?? "?"}ms total · tokens ${event.tokens ?? "—"} · cost ${event.costUsd ?? "—"}`;
+    default:
+      return "";
+  }
+}
+
+async function main() {
+  const { positional, flags } = parseArgs(process.argv.slice(2));
+  const command = positional[0] ?? "help";
+  const repo = path.resolve(String(flags.repo ?? "."));
+  const logPath = flags.log === undefined ? null : path.resolve(String(flags.log));
+
+  if (command === "serve") {
+    const canvas = createCanvasServer({ repo, logPath, offline: flags.online !== true });
+    const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
+    process.stdout.write(`otito canvas on ${url}\n  repo: ${repo}\n  log:  ${logPath ?? "(not writing a stage log; pass --log <file>)"}\n`);
+    process.stdout.write("  ingest: POST /ingest {\"request\":\"…\"}  ·  ws://…/ws  ·  stream: GET /events\n");
+    if (flags.demo) {
+      for (const request of DEMO_REQUESTS) canvas.submit(request, "demo");
+      process.stdout.write(`  seeded ${DEMO_REQUESTS.length} demo requests\n`);
+    }
+    return;
+  }
+
+  if (command === "emit" || command === "demo") {
+    const requests = command === "demo" ? DEMO_REQUESTS : [positional.slice(1).join(" ")];
+    if (!requests[0]) throw new Error('emit needs a request: otito-canvas emit "fix the login redirect"');
+    const bus = new EventBus({ logPath });
+    /** @type {any[]} */
+    const results = [];
+    for (const request of requests) {
+      process.stdout.write(`\n▸ ${request}\n`);
+      const unsubscribe = bus.subscribe((event) => (flags.json ? undefined : printStage(event)));
+      results.push(await runPipeline(request, { bus, repo, source: command }));
+      unsubscribe();
+    }
+    if (flags.json) process.stdout.write(`${JSON.stringify(bus.recent, null, 2)}\n`);
+    else process.stdout.write(`\n${results.filter((result) => result.ok).length}/${results.length} runs valid${logPath ? `, stage log at ${logPath}` : ""}\n`);
+    return;
+  }
+
+  if (command === "replay") {
+    const file = positional[1];
+    if (!file) throw new Error("replay needs a stage log: otito-canvas replay .otito/canvas.jsonl");
+    const bus = new EventBus({ buffer: 5000 });
+    if (flags.serve) {
+      const canvas = createCanvasServer({ repo, bus });
+      const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT) });
+      process.stdout.write(`otito canvas on ${url}, replaying ${file}\n`);
+    } else {
+      bus.subscribe((event) => printStage(event));
+    }
+    const outcome = await replayLog(file, { bus, speed: Number(flags.speed ?? (flags.serve ? 1 : 0)) });
+    process.stdout.write(`\nreplayed ${outcome.replayed} stage events${outcome.skipped.length ? `, skipped ${outcome.skipped.length}` : ""}\n`);
+    return;
+  }
+
+  if (command === "usage") {
+    const bus = new EventBus({ buffer: 5000 });
+    const file = flags.file ? String(flags.file) : usageLogPath();
+    if (!fs.existsSync(file)) throw new Error(`no otito usage log at ${file}. Enable it with \`otito telemetry on\`.`);
+    if (flags.serve) {
+      const canvas = createCanvasServer({ repo, bus });
+      const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT) });
+      process.stdout.write(`otito canvas on ${url}, showing ${file}\n`);
+    }
+    const mapped = replayUsage({ bus, file, limit: Number(flags.limit ?? 200) });
+    process.stdout.write(`mapped ${mapped.runs} otito command(s) from ${mapped.file}\n`);
+    process.stdout.write("  tier, lane, tokens and cost are not recorded in that log and show as not measured\n");
+    if (!flags.serve) for (const event of bus.recent.slice(-10)) printStage(event);
+    return;
+  }
+
+  process.stdout.write(
+    [
+      "otito-canvas — an observable surface for otito's own decisions",
+      "",
+      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo]",
+      "  emit    \"<request>\" [--repo .] [--log file] [--json]",
+      "  demo    [--repo .] [--log file]          run the built-in request corpus",
+      "  replay  <log.jsonl> [--speed 1] [--serve]",
+      "  usage   [--file ~/.otito/usage.jsonl] [--limit 200] [--serve]",
+      "",
+      "Every command is offline: the model lanes are simulated until a live executor is registered.",
+      "",
+    ].join("\n"),
+  );
+}
+
+main().catch((error) => {
+  process.stderr.write(`otito-canvas: ${error?.message ?? error}\n`);
+  process.exitCode = 1;
+});
