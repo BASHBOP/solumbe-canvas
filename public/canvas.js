@@ -22,6 +22,12 @@ const inputEl = document.getElementById("request");
 const rateEl = document.getElementById("rate");
 const rateCaptionEl = document.getElementById("rate-caption");
 const heatEl = document.getElementById("heat");
+const flowEl = document.getElementById("flow");
+const flowCaptionEl = document.getElementById("flow-caption");
+const flowLiveEl = document.getElementById("flow-live");
+
+/** The run the flow diagram shows. null means follow the newest run. */
+let pinned = null;
 
 const STAGE_HELP = {
   received: "An event arrived from a transport",
@@ -263,6 +269,109 @@ function renderHeat() {
   }
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const svg = (tag, attrs = {}, text) => {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/** What a stage handed on to the next one, in a few characters. Absent data says so rather than guessing. */
+function carriedFor(event) {
+  const data = event.data ?? {};
+  if (event.status === "error") return String(data.error ?? "failed");
+  switch (event.stage) {
+    case "received":
+      return data.request ?? "request";
+    case "classify":
+      return `${data.action ?? "?"} · ${(data.topics ?? []).length} topics`;
+    case "context":
+      return `AX ${data.ax ?? "?"} · ${data.candidates ?? 0} files`;
+    case "capability":
+      return data.capability ?? "?";
+    case "route":
+      return `tier ${data.tier ?? "?"}`;
+    case "execute":
+      return `${data.lane ?? "?"} lane`;
+    case "validate":
+      return data.ok ? `${(data.checks ?? []).length} checks ok` : "checks failed";
+    case "result":
+      return data.valid ? "valid" : "invalid";
+    default:
+      return "";
+  }
+}
+
+const NODE_W = 104;
+const NODE_H = 54;
+const NODE_GAP = 28;
+
+/** Redraws the flow diagram for the pinned run, or the newest one. `fresh` is the stage that just arrived, so only it pulses. */
+function renderFlow(fresh) {
+  const all = [...runs.values()];
+  const run = pinned ? runs.get(pinned) : all[all.length - 1];
+  flowEl.replaceChildren();
+  flowLiveEl.classList.toggle("on", !pinned);
+  flowLiveEl.textContent = pinned ? "Follow live" : "Following live";
+  if (!run) {
+    flowCaptionEl.textContent = "waiting for a run";
+    return;
+  }
+  const state = run.failed ? "failed" : run.done ? "complete" : "in flight";
+  flowCaptionEl.textContent = `${clip(run.request, 60)} · ${state}`;
+
+  const defs = svg("defs");
+  for (const name of ["arrow", "arrow-live"]) {
+    const marker = svg("marker", { id: name, viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto" });
+    marker.append(svg("path", { d: "M0 0 L8 4 L0 8 z", class: name }));
+    defs.append(marker);
+  }
+  flowEl.append(defs);
+
+  const eventFor = (stage) => {
+    if (stage !== "execute") return run.stages.get(stage);
+    const attempts = [...run.stages.keys()].filter((key) => key.startsWith("execute:")).sort();
+    return attempts.length ? run.stages.get(attempts[attempts.length - 1]) : undefined;
+  };
+  const events = STAGES.map(eventFor);
+  const reached = events.map((event) => Boolean(event) && event.status !== "retry" && event.status !== "error");
+  const attempts = [...run.stages.keys()].filter((key) => key.startsWith("execute:")).length;
+
+  STAGES.forEach((stage, i) => {
+    const x = i * (NODE_W + NODE_GAP);
+    const event = events[i];
+    const next = i < STAGES.length - 1;
+
+    if (next) {
+      const from = x + NODE_W;
+      const to = from + NODE_GAP;
+      const state = reached[i] && reached[i + 1] ? "done" : reached[i] && !run.done && !run.failed ? "live" : "idle";
+      flowEl.append(
+        svg("line", { x1: from + 2, y1: 47, x2: to - 3, y2: 47, class: `edge ${state}`, "marker-end": `url(#${state === "live" ? "arrow-live" : "arrow"})` }),
+      );
+    }
+
+    const cls = event ? kindClass(event) : "pending";
+    const group = svg("g", { class: `fnode ${cls}${fresh === stage ? " fresh" : ""}`, transform: `translate(${x} 20)` });
+    group.append(svg("title", {}, event ? `${STAGE_HELP[stage]}\n${detailFor(event)}` : STAGE_HELP[stage]));
+    group.append(svg("rect", { width: NODE_W, height: NODE_H, rx: 8 }));
+    group.append(svg("text", { x: 10, y: 19, class: "n-name" }, stage === "execute" && attempts > 1 ? `execute #${attempts}` : stage));
+    group.append(svg("text", { x: 10, y: 34, class: "n-kind" }, event ? (event.status === "ok" ? event.kind : event.status) : "pending"));
+    group.append(svg("text", { x: 10, y: 48, class: "n-ms" }, event ? ms(event.latencyMs) : ""));
+    flowEl.append(group);
+
+    if (event) flowEl.append(svg("text", { x: x + NODE_W / 2, y: 100, class: "carried", "text-anchor": "middle" }, clip(carriedFor(event), 17)));
+    if (stage === "execute" && attempts > 1) {
+      flowEl.append(
+        svg("text", { x: x + NODE_W / 2, y: 14, class: "retries", "text-anchor": "middle" }, `↻ ${attempts - 1} retr${attempts - 1 === 1 ? "y" : "ies"}`),
+      );
+    }
+  });
+  flowEl.append(svg("text", { x: 0, y: 122, class: "carried-note" }, "under each box: what it handed to the next stage"));
+}
+
 let filter = "all";
 const matches = (run) =>
   filter === "all" ||
@@ -277,7 +386,12 @@ function render(run) {
     if (empty) empty.remove();
     node = el("details", "run");
     node.open = true;
-    node.append(el("summary"), el("div", "track"));
+    const head = el("summary");
+    head.addEventListener("click", () => {
+      pinned = run.id;
+      renderFlow();
+    });
+    node.append(head, el("div", "track"));
     nodes.set(run.id, node);
     runsEl.prepend(node);
   }
@@ -449,6 +563,7 @@ function connect() {
     renderTiles();
     renderRate();
     renderHeat();
+    renderFlow(event.stage);
   };
 }
 
@@ -483,8 +598,14 @@ fetch("/health")
     repoEl.textContent = "· repo unknown";
   });
 
+flowLiveEl.addEventListener("click", () => {
+  pinned = null;
+  renderFlow();
+});
+
 renderTiles();
 renderRate();
 renderHeat();
+renderFlow();
 window.setInterval(renderRate, 2000);
 connect();

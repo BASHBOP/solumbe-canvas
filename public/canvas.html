@@ -18,6 +18,19 @@
         <button type="submit">Send event</button>
       </form>
 
+      <section class="panel flow-panel">
+        <div class="section-head">
+          <h2
+            title="How one run's context travelled from request to result. Boxes light up as stage events arrive; the moving dashes show the hand-off the run is waiting on."
+          >
+            Flow
+          </h2>
+          <span class="caption" id="flow-caption">waiting for a run</span>
+          <button type="button" id="flow-live" class="on" title="Follow the newest run. Click any run below to pin the diagram to it.">Following live</button>
+        </div>
+        <div class="flow-scroll"><svg id="flow" viewBox="0 0 1028 132" role="img" aria-label="Pipeline flow for the selected run"></svg></div>
+      </section>
+
       <section class="tiles" id="tiles"></section>
 
       <details class="panel legend" open>
@@ -36,6 +49,11 @@
             <dd>Nothing was measured. This is never the same as zero.</dd>
           </dl>
           <dl>
+            <dt>Flow diagram</dt>
+            <dd>
+              One box per stage, lit as its event arrives. The text under a box is what it handed to the next stage; moving dashes mark the hand-off in
+              progress. Click a run to pin it.
+            </dd>
             <dt>Segment strip</dt>
             <dd>
               Eight segments per run, left to right: received, classify, context, capability, route, execute, validate, result. Colour is who produced the
