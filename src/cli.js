@@ -14,14 +14,25 @@ import { runPipeline } from "./pipeline.js";
 import { replayLog, replayUsage, usageLogPath } from "./replay.js";
 import { createCanvasServer, DEFAULT_HOST, DEFAULT_PORT } from "./server/index.js";
 
-/** Opt-in: swap the simulated model lanes for real Anthropic calls, and say plainly what that means. */
+/** `--live` picks Anthropic; `--live deepseek` picks DeepSeek. Both need that provider's key. */
+const LIVE_PROVIDERS = {
+  anthropic: { module: "./live.js", key: "ANTHROPIC_API_KEY" },
+  deepseek: { module: "./live-deepseek.js", key: "DEEPSEEK_API_KEY" },
+};
+
+/** Opt-in: swap the simulated model lanes for real API calls, and say plainly what that means. */
 async function maybeGoLive(/** @type {Record<string, string|boolean>} */ flags) {
   if (!flags.live) return;
-  const { enableLiveLanes } = await import("./live.js");
+  const name = flags.live === true ? "anthropic" : String(flags.live).toLowerCase();
+  const provider = LIVE_PROVIDERS[/** @type {keyof typeof LIVE_PROVIDERS} */ (name)];
+  if (!provider) {
+    throw new Error(`--live ${name}: unknown provider. Known: ${Object.keys(LIVE_PROVIDERS).join(", ")}.`);
+  }
+  const { enableLiveLanes } = await import(provider.module);
   const { models } = enableLiveLanes();
   process.stdout.write(
     [
-      "  LIVE model lanes: real API calls that spend real tokens (cost shows as not measured; the API returns none)",
+      `  LIVE model lanes (${name}): real API calls that spend real tokens (cost shows as not measured; the API returns none)`,
       `  models: cheap=${models.cheap} mid=${models.mid} premium=${models.premium}`,
       "  sent to the API: request text, intent, relevant file paths and risk flags. No file contents.",
       "",
@@ -170,13 +181,13 @@ async function main() {
     [
       "otito-canvas — an observable surface for otito's own decisions",
       "",
-      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live]",
-      '  emit    "<request>" [--repo .] [--log file] [--json] [--live]',
-      "  demo    [--repo .] [--log file] [--live]  run the built-in request corpus",
+      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live [provider]]",
+      '  emit    "<request>" [--repo .] [--log file] [--json] [--live [provider]]',
+      "  demo    [--repo .] [--log file] [--live [provider]]  run the built-in request corpus",
       "  replay  <log.jsonl> [--speed 1] [--serve]",
       "  usage   [--file ~/.otito/usage.jsonl] [--limit 200] [--serve]",
       "",
-      "Every command is offline by default: the model lanes are simulated. --live (needs ANTHROPIC_API_KEY) makes them real and spends tokens.",
+      "Every command is offline by default: the model lanes are simulated. --live (ANTHROPIC_API_KEY) or --live deepseek (DEEPSEEK_API_KEY) makes them real and spends tokens.",
       "",
     ].join("\n"),
   );
