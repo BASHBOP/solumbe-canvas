@@ -23,6 +23,26 @@ const rateEl = document.getElementById("rate");
 const rateCaptionEl = document.getElementById("rate-caption");
 const heatEl = document.getElementById("heat");
 
+const STAGE_HELP = {
+  received: "An event arrived from a transport",
+  classify: "What is being asked for",
+  context: "What the repository says the request touches (AX = agent-experience score)",
+  capability: "Which otito capability answers it",
+  route: "Which model tier should spend on it (advisory)",
+  execute: "The capability ran; a retry shows as a separate attempt",
+  validate: "The output was checked for shape and citations, never correctness",
+  result: "Terminal record for the run, with total time",
+};
+const KIND_HELP = {
+  deterministic: "Computed by otito from repo state, no model, replayable",
+  model: "A real vendor call that happened",
+  simulated: "A stand-in: no model was called",
+  error: "This stage failed",
+  retry: "This attempt failed and is being retried",
+  pending: "Not reached yet",
+  tier: "Not reached yet",
+};
+
 const RATE_BUCKETS = 30;
 const RATE_BUCKET_MS = 4000;
 const HEAT_RUNS = 20;
@@ -268,13 +288,20 @@ function render(run) {
   summary.replaceChildren();
   summary.append(el("span", "request", run.request));
   summary.append(pipelineStrip(run));
-  if (run.tier) summary.append(el("span", "badge tier", `tier ${run.tier}`));
+  if (run.tier) {
+    const tierBadge = el("span", "badge tier", `tier ${run.tier}`);
+    tierBadge.title = "Model tier the router suggested. Advisory, never graded against an outcome.";
+    summary.append(tierBadge);
+  }
   if (run.lane) {
     const kind = run.simulated ? "simulated" : (run.kind ?? "deterministic");
-    summary.append(el("span", `badge ${kind}`, run.simulated ? `${run.lane} · simulated` : run.lane));
+    const laneBadge = el("span", `badge ${kind}`, run.simulated ? `${run.lane} · simulated` : run.lane);
+    laneBadge.title = `Execution lane: ${KIND_HELP[kind]}`;
+    summary.append(laneBadge);
   }
   if (run.failed) summary.append(el("span", "badge error", "failed"));
   const meta = el("span", "meta");
+  meta.title = "Total time · tokens · cost. — means not measured (nothing billed), never zero.";
   meta.append(
     document.createTextNode(`${ms(run.totalMs)} · `),
     measured(run.tokens, (v) => `${v} tok`),
@@ -294,8 +321,12 @@ function render(run) {
   for (const key of [...new Set(ordered)]) {
     const event = run.stages.get(key);
     const row = el("div", `stage ${event ? kindClass(event) : "pending"}`);
-    row.append(el("span", "name", key.startsWith("execute:") ? `execute #${key.split(":")[1]}` : key));
-    row.append(el("span", `badge ${event ? kindClass(event) : "tier"}`, event ? (event.status === "ok" ? event.kind : event.status) : "pending"));
+    const name = el("span", "name", key.startsWith("execute:") ? `execute #${key.split(":")[1]}` : key);
+    name.title = STAGE_HELP[key.split(":")[0]] ?? "";
+    row.append(name);
+    const kindBadge = el("span", `badge ${event ? kindClass(event) : "tier"}`, event ? (event.status === "ok" ? event.kind : event.status) : "pending");
+    kindBadge.title = KIND_HELP[event ? kindClass(event) : "pending"];
+    row.append(kindBadge);
     row.append(el("span", "detail", event ? detailFor(event) : "waiting"));
     row.append(waterfall(event, span));
     row.append(el("span", "ms", event ? ms(event.latencyMs) : ""));
@@ -321,15 +352,22 @@ function renderTiles() {
   const tiers = done.reduce((acc, run) => ((acc[run.tier ?? "?"] = (acc[run.tier ?? "?"] ?? 0) + 1), acc), {});
 
   const tiles = [
-    { label: "Runs", value: String(all.length), sub: `${done.length} complete` },
+    {
+      label: "Runs",
+      value: String(all.length),
+      sub: `${done.length} complete`,
+      tip: "Runs seen since this page connected, plus the server's buffer. Complete means the run reached its result stage.",
+    },
     {
       label: "p50 latency",
+      tip: "Median total time per completed run; p95 is the slow tail. The line is the last 30 runs, and unmeasured runs leave gaps.",
       value: ms(percentile(durations, 50)),
       sub: `p95 ${ms(percentile(durations, 95))}`,
       extra: sparkline(done.slice(-30).map((run) => run.totalMs)),
     },
     {
       label: "Deterministic",
+      tip: "Completed runs answered by otito alone, with no model. The bar splits deterministic (green), model (purple) and simulated (striped).",
       value: `${deterministic}/${done.length || 0}`,
       sub: "answered with no model",
       extra: splitBar([
@@ -338,16 +376,33 @@ function renderTiles() {
         { label: "simulated", count: simulated, cls: "simulated" },
       ]),
     },
-    { label: "Simulated", value: String(simulated), sub: simulated ? "no model was called" : "none" },
-    { label: "Tokens", node: measured(tokens.length ? tokens.reduce((a, b) => a + b, 0) : null), sub: tokens.length ? "billed" : "none billed" },
+    {
+      label: "Simulated",
+      tip: "Runs where a stand-in lane was reached instead of a model. Nothing was called, so nothing is measured for them.",
+      value: String(simulated),
+      sub: simulated ? "no model was called" : "none",
+    },
+    {
+      label: "Tokens",
+      tip: "Tokens a provider reported as billed. — means none were billed, not zero.",
+      node: measured(tokens.length ? tokens.reduce((a, b) => a + b, 0) : null),
+      sub: tokens.length ? "billed" : "none billed",
+    },
     {
       label: "Cost",
+      tip: "Only when tokens and a price were both known. — means nothing was spent or nothing could be priced, never an estimate.",
       node: measured(costs.length ? costs.reduce((a, b) => a + b, 0) : null, (v) => `$${v.toFixed(4)}`),
       sub: costs.length ? "measured" : "nothing spent",
     },
-    { label: "Errors", value: String(failed), sub: failed ? "see failed runs" : "none" },
+    {
+      label: "Errors",
+      tip: "Runs where any stage failed. Failed runs get a red outline; use the Failed filter to isolate them.",
+      value: String(failed),
+      sub: failed ? "see failed runs" : "none",
+    },
     {
       label: "Tier mix",
+      tip: "How completed runs were routed across cheap / mid / premium. Advisory: the router's weights have never been graded against outcomes.",
       small: true,
       value:
         Object.entries(tiers)
@@ -361,6 +416,7 @@ function renderTiles() {
   tilesEl.replaceChildren();
   for (const tile of tiles) {
     const node = el("div", "tile");
+    node.title = tile.tip ?? "";
     node.append(el("div", "label", tile.label));
     const value = el("div", tile.small ? "value small" : "value");
     if (tile.node) value.append(tile.node);

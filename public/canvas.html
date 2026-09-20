@@ -20,17 +20,52 @@
 
       <section class="tiles" id="tiles"></section>
 
+      <details class="panel legend" open>
+        <summary>Legend</summary>
+        <div class="legend-grid">
+          <dl>
+            <dt><i class="sw deterministic"></i>Deterministic</dt>
+            <dd>Computed by otito from repository state. No model involved; replayable.</dd>
+            <dt><i class="sw model"></i>Model</dt>
+            <dd>A real vendor call that happened, so latency, tokens and cost can be measured.</dd>
+            <dt><i class="sw simulated"></i>Simulated</dt>
+            <dd>A stand-in. No model was called, so there is no honest latency, token or cost figure.</dd>
+            <dt><i class="sw error"></i>Error / retry</dt>
+            <dd>The stage failed (red) or is being attempted again (amber).</dd>
+            <dt><span class="unmeasured">—</span> Not measured</dt>
+            <dd>Nothing was measured. This is never the same as zero.</dd>
+          </dl>
+          <dl>
+            <dt>Segment strip</dt>
+            <dd>
+              Eight segments per run, left to right: received, classify, context, capability, route, execute, validate, result. Colour is who produced the
+              stage.
+            </dd>
+            <dt>Waterfall bar</dt>
+            <dd>Where the stage sat inside the run (left edge) and how long it took (width). No bar means latency wasn't measured.</dd>
+            <dt>Tier badge</dt>
+            <dd>The model tier the router suggested. Advisory: it has never been graded against outcomes.</dd>
+            <dt>Heatmap</dt>
+            <dd>Darker is slower, relative to the slowest run of that stage. Hatched is not measured; red is an error.</dd>
+            <dt>Throughput</dt>
+            <dd>Runs received per 4 seconds over the last 2 minutes.</dd>
+          </dl>
+        </div>
+      </details>
+
       <section class="insights">
         <div class="panel chart">
           <div class="section-head">
-            <h2>Throughput</h2>
+            <h2 title="Runs received per 4-second bucket over the last 2 minutes. A count, not an estimate.">Throughput</h2>
             <span class="caption" id="rate-caption">last 2 min</span>
           </div>
           <div class="rate" id="rate"></div>
         </div>
         <div class="panel chart">
           <div class="section-head">
-            <h2>Stage latency</h2>
+            <h2 title="Measured time per stage for recent runs. Darker is slower relative to that stage's own slowest run; hatched means not measured.">
+              Stage latency
+            </h2>
             <span class="caption">last 20 runs · each row scaled to its own max</span>
           </div>
           <div class="heat" id="heat"></div>
@@ -39,7 +74,7 @@
 
       <section>
         <div class="section-head">
-          <h2>Runs</h2>
+          <h2 title="Newest first. Click a run to expand its stages.">Runs</h2>
           <div class="filters" id="filters">
             <button type="button" data-filter="all" class="on">All</button>
             <button type="button" data-filter="deterministic">Deterministic</button>

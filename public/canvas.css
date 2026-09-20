@@ -540,3 +540,72 @@ form.ask button:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+.legend summary {
+  cursor: pointer;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 600;
+}
+.legend[open] summary {
+  margin-bottom: 12px;
+}
+.legend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 8px 32px;
+}
+.legend dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 14px;
+  align-items: baseline;
+  font-size: 12px;
+}
+.legend dt {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.legend dd {
+  margin: 0;
+  color: var(--muted);
+}
+.sw {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 2px;
+  vertical-align: 0;
+}
+.sw.deterministic {
+  background: var(--deterministic);
+}
+.sw.model {
+  background: var(--model);
+}
+.sw.simulated {
+  background: repeating-linear-gradient(135deg, var(--simulated) 0 4px, color-mix(in srgb, var(--simulated) 45%, transparent) 4px 8px);
+}
+.sw.error {
+  background: linear-gradient(90deg, var(--error) 50%, var(--simulated) 50%);
+}
+.tile,
+.badge[title],
+.stage .name[title],
+.section-head h2[title],
+.run .meta[title] {
+  cursor: help;
+}
+@media (max-width: 720px) {
+  .legend dl {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .legend dd {
+    margin-bottom: 8px;
+  }
+}
