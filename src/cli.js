@@ -14,6 +14,21 @@ import { runPipeline } from "./pipeline.js";
 import { replayLog, replayUsage, usageLogPath } from "./replay.js";
 import { createCanvasServer, DEFAULT_HOST, DEFAULT_PORT } from "./server/index.js";
 
+/** Opt-in: swap the simulated model lanes for real Anthropic calls, and say plainly what that means. */
+async function maybeGoLive(/** @type {Record<string, string|boolean>} */ flags) {
+  if (!flags.live) return;
+  const { enableLiveLanes } = await import("./live.js");
+  const { models } = enableLiveLanes();
+  process.stdout.write(
+    [
+      "  LIVE model lanes: real API calls that spend real tokens (cost shows as not measured; the API returns none)",
+      `  models: cheap=${models.cheap} mid=${models.mid} premium=${models.premium}`,
+      "  sent to the API: request text, intent, relevant file paths and risk flags. No file contents.",
+      "",
+    ].join("\n"),
+  );
+}
+
 const DEMO_REQUESTS = [
   "fix the broken session cookie in the auth middleware",
   "add a --json flag to the report command",
@@ -88,6 +103,8 @@ async function main() {
   const repo = path.resolve(String(flags.repo ?? "."));
   const logPath = flags.log === undefined ? null : path.resolve(String(flags.log));
 
+  if (command === "serve" || command === "emit" || command === "demo") await maybeGoLive(flags);
+
   if (command === "serve") {
     const canvas = createCanvasServer({ repo, logPath, offline: flags.online !== true });
     const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
@@ -153,13 +170,13 @@ async function main() {
     [
       "otito-canvas — an observable surface for otito's own decisions",
       "",
-      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo]",
-      '  emit    "<request>" [--repo .] [--log file] [--json]',
-      "  demo    [--repo .] [--log file]          run the built-in request corpus",
+      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live]",
+      '  emit    "<request>" [--repo .] [--log file] [--json] [--live]',
+      "  demo    [--repo .] [--log file] [--live]  run the built-in request corpus",
       "  replay  <log.jsonl> [--speed 1] [--serve]",
       "  usage   [--file ~/.otito/usage.jsonl] [--limit 200] [--serve]",
       "",
-      "Every command is offline: the model lanes are simulated until a live executor is registered.",
+      "Every command is offline by default: the model lanes are simulated. --live (needs ANTHROPIC_API_KEY) makes them real and spends tokens.",
       "",
     ].join("\n"),
   );
