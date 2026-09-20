@@ -90,6 +90,8 @@ export function anthropicExecutor(lane, { apiKey, fetchImpl = fetch }) {
       kind: "model",
       lane,
       engine: payload.model ?? model,
+      // What we asked for, beside what the API says answered. The canvas flags a difference.
+      requestedModel: model,
       tokens: measured ? usage.input_tokens + usage.output_tokens : null,
       costUsd: null,
       output: {

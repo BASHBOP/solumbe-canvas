@@ -35,6 +35,8 @@ test("tokens come from reported usage and cost stays null", async () => {
   assert.equal(result.costUsd, null, "no price was returned, so no cost is claimed");
   assert.equal(JSON.parse(sent.body).model, MODEL_BY_TIER.premium, "the routed tier picks the model");
   assert.equal(sent.headers["x-api-key"], "k");
+  assert.equal(result.requestedModel, MODEL_BY_TIER.premium);
+  assert.equal(result.engine, "claude-opus-5", "engine is what the API reported, not what was asked for");
 });
 
 test("missing usage is null tokens, never zero", async () => {

@@ -167,7 +167,7 @@ export async function runPipeline(request, options) {
           latencyMs: performance.now() - attemptStarted,
           tokens: result.tokens ?? null,
           costUsd: result.costUsd ?? null,
-          data: { lane: result.lane, laneWhy: why, engine: result.engine, simulated, output: result.output },
+          data: { lane: result.lane, laneWhy: why, engine: result.engine, requestedModel: result.requestedModel ?? null, simulated, output: result.output },
         });
         break;
       } catch (error) {

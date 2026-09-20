@@ -103,6 +103,18 @@ test("an executor that never succeeds still terminates in a result", async () =>
   assert.match(String(last?.data.error), /still down/);
 });
 
+test("the execute event carries both the requested model and the one that answered", async () => {
+  registerExecutor(
+    "reasoning",
+    async () => ({ kind: "model", lane: "reasoning", engine: "model-b", requestedModel: "model-a", tokens: 5, costUsd: null, output: { text: "ok" } }),
+    { simulated: false },
+  );
+  const result = await runPipeline("fix the session cookie in auth middleware", { bus: new EventBus(), repo });
+  const execute = result.events.find((event) => event.stage === "execute");
+  assert.equal(execute?.data.engine, "model-b");
+  assert.equal(execute?.data.requestedModel, "model-a");
+});
+
 test("a non-retryable error stops after one attempt instead of spending the rest", async () => {
   let calls = 0;
   registerExecutor(

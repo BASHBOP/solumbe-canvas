@@ -95,6 +95,8 @@ function apply(event) {
   }
   if (event.stage === "execute" && event.status === "ok") {
     run.lane = event.data?.lane ?? null;
+    run.engine = event.data?.engine ?? null;
+    run.requestedModel = event.data?.requestedModel ?? null;
     run.kind = event.kind;
     run.simulated = Boolean(event.data?.simulated);
   }
@@ -132,7 +134,7 @@ function detailFor(event) {
       return `${data.tier} · score ${data.score}${bumped} · ${data.source}${advisory}`;
     }
     case "execute":
-      return `${data.lane} · ${data.engine}${data.willRetry ? " · retrying" : ""}`;
+      return `${data.lane} · ${data.engine}${modelMismatch(data.requestedModel, data.engine) ? ` (asked ${data.requestedModel})` : ""}${data.willRetry ? " · retrying" : ""}`;
     case "validate":
       return data.ok ? `${(data.checks ?? []).length} checks passed` : `failed: ${(data.failedChecks ?? data.checks ?? []).length} check(s)`;
     case "result":
@@ -141,6 +143,9 @@ function detailFor(event) {
       return "";
   }
 }
+
+/** The API may answer with a dated alias of the model asked for; only a different model family/version is a mismatch. */
+const modelMismatch = (requested, actual) => Boolean(requested) && Boolean(actual) && !actual.startsWith(requested) && !requested.startsWith(actual);
 
 function kindClass(event) {
   if (event.status === "error") return "error";
@@ -296,7 +301,7 @@ function carriedFor(event) {
     case "route":
       return `tier ${data.tier ?? "?"}`;
     case "execute":
-      return `${data.lane ?? "?"} lane`;
+      return event.kind === "model" && data.engine ? data.engine : `${data.lane ?? "?"} lane`;
     case "validate":
       return data.ok ? `${(data.checks ?? []).length} checks ok` : "checks failed";
     case "result":
@@ -446,6 +451,14 @@ function render(run) {
     const laneBadge = el("span", `badge ${kind}`, run.simulated ? `${run.lane} · simulated` : run.lane);
     laneBadge.title = `Execution lane: ${KIND_HELP[kind]}`;
     summary.append(laneBadge);
+    if (kind === "model" && run.engine) {
+      const wrong = modelMismatch(run.requestedModel, run.engine);
+      const modelBadge = el("span", `badge ${wrong ? "error" : "model"}`, wrong ? `asked ${run.requestedModel} · ran ${run.engine}` : `ran ${run.engine}`);
+      modelBadge.title = wrong
+        ? "The API answered with a different model than the tier's mapping asked for."
+        : "The model the API reported answering. This, not the tier badge, is what actually ran.";
+      summary.append(modelBadge);
+    }
   }
   if (run.failed) summary.append(el("span", "badge error", "failed"));
   const meta = el("span", "meta");
