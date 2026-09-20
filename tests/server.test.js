@@ -291,3 +291,19 @@ test("server frames sent to a client are unmasked", () => {
   const frame = encodeFrame(JSON.stringify({ ok: true }));
   assert.equal(frame[1] & 0x80, 0);
 });
+
+test("a port already in use is explained, not thrown as a raw stack trace", async () => {
+  const first = createCanvasServer({ repo });
+  const { port } = await first.listen({ port: 0 });
+  const second = createCanvasServer({ repo });
+  try {
+    await assert.rejects(() => second.listen({ port }), /already in use/);
+    // The message has to say what to do next, not just what went wrong.
+    await second.listen({ port }).catch((error) => {
+      assert.match(String(error.message), /--port/);
+      assert.match(String(error.message), /health/);
+    });
+  } finally {
+    await first.close();
+  }
+});

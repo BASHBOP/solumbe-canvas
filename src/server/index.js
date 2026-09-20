@@ -223,8 +223,27 @@ export function createCanvasServer(options = {}) {
     listen(listenOptions = {}) {
       const port = listenOptions.port ?? options.port ?? DEFAULT_PORT;
       const host = listenOptions.host ?? options.host ?? DEFAULT_HOST;
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
+        // Without this, a taken port reaches the user as an unhandled 'error'
+        // event and a raw Node stack trace. A port already in use is the most
+        // likely way this command fails — very often another canvas — so it
+        // gets a sentence that says what to do instead.
+        const onError = (/** @type {NodeJS.ErrnoException} */ error) => {
+          server.removeListener("error", onError);
+          if (error.code === "EADDRINUSE") {
+            reject(
+              new Error(
+                `port ${port} is already in use on ${host}. Something else is listening — possibly another canvas. ` +
+                  `Check it with \`curl -s http://${host}:${port}/health\`, or start this one on another port with --port.`,
+              ),
+            );
+            return;
+          }
+          reject(error);
+        };
+        server.on("error", onError);
         server.listen(port, host, () => {
+          server.removeListener("error", onError);
           const address = /** @type {any} */ (server.address());
           resolve({ port: address.port, host, url: `http://${host}:${address.port}` });
         });
