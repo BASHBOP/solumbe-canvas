@@ -26,7 +26,7 @@
     "node": ">=20.11"
   },
   "dependencies": {
-    "@bashbop/otito": "^1.13.0"
+    "@bashbop/otito": "^1.14.0"
   },
   "keywords": [
     "otito",
