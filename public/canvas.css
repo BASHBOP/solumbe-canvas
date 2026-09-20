@@ -465,7 +465,7 @@ form.ask button:disabled {
   }
 }
 .tile .value.small {
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.5;
 }
 
@@ -594,10 +594,8 @@ form.ask button:disabled {
   background: linear-gradient(90deg, var(--error) 50%, var(--simulated) 50%);
 }
 .tile,
-.badge[title],
-.stage .name[title],
-.section-head h2[title],
-.run .meta[title] {
+[title],
+[data-tip] {
   cursor: help;
 }
 @media (max-width: 720px) {
@@ -738,4 +736,28 @@ marker .arrow-live {
   .fnode.fresh rect {
     animation: none;
   }
+}
+
+.tip {
+  position: fixed;
+  z-index: 50;
+  max-width: 280px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-line;
+  pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  transform: translateY(2px);
+  transition:
+    opacity 0.08s,
+    transform 0.08s;
+}
+.tip.show {
+  opacity: 1;
+  transform: none;
 }

@@ -49,6 +49,8 @@ const KIND_HELP = {
   tier: "Not reached yet",
 };
 
+const TIER_ORDER = ["cheap", "mid", "premium"];
+
 const RATE_BUCKETS = 30;
 const RATE_BUCKET_MS = 4000;
 const HEAT_RUNS = 20;
@@ -355,7 +357,7 @@ function renderFlow(fresh) {
 
     const cls = event ? kindClass(event) : "pending";
     const group = svg("g", { class: `fnode ${cls}${fresh === stage ? " fresh" : ""}`, transform: `translate(${x} 20)` });
-    group.append(svg("title", {}, event ? `${STAGE_HELP[stage]}\n${detailFor(event)}` : STAGE_HELP[stage]));
+    group.dataset.tip = event ? `${STAGE_HELP[stage]}\n${detailFor(event)}` : STAGE_HELP[stage];
     group.append(svg("rect", { width: NODE_W, height: NODE_H, rx: 8 }));
     group.append(svg("text", { x: 10, y: 19, class: "n-name" }, stage === "execute" && attempts > 1 ? `execute #${attempts}` : stage));
     group.append(svg("text", { x: 10, y: 34, class: "n-kind" }, event ? (event.status === "ok" ? event.kind : event.status) : "pending"));
@@ -371,6 +373,38 @@ function renderFlow(fresh) {
   });
   flowEl.append(svg("text", { x: 0, y: 122, class: "carried-note" }, "under each box: what it handed to the next stage"));
 }
+
+/** Tooltips. Native `title` boxes can't be themed, are slow, and can't wrap sensibly, so the first hover moves each title into data-tip and this element shows it. */
+const tipEl = el("div", "tip");
+tipEl.setAttribute("role", "tooltip");
+document.body.append(tipEl);
+
+function showTip(target) {
+  const host = target.closest?.("[title], [data-tip]");
+  if (!host) return hideTip();
+  if (host.hasAttribute("title")) {
+    host.dataset.tip = host.getAttribute("title");
+    host.removeAttribute("title");
+  }
+  if (!host.dataset.tip) return hideTip();
+  tipEl.textContent = host.dataset.tip;
+  tipEl.classList.add("show");
+  const box = host.getBoundingClientRect();
+  const width = tipEl.offsetWidth;
+  const height = tipEl.offsetHeight;
+  const left = Math.min(Math.max(8, box.left + box.width / 2 - width / 2), window.innerWidth - width - 8);
+  const below = box.bottom + 8 + height <= window.innerHeight;
+  tipEl.style.left = `${left}px`;
+  tipEl.style.top = `${below ? box.bottom + 8 : Math.max(8, box.top - 8 - height)}px`;
+}
+function hideTip() {
+  tipEl.classList.remove("show");
+}
+document.addEventListener("mouseover", (event) => showTip(event.target));
+document.addEventListener("focusin", (event) => showTip(event.target));
+document.addEventListener("mouseout", hideTip);
+document.addEventListener("focusout", hideTip);
+document.addEventListener("scroll", hideTip, { passive: true });
 
 let filter = "all";
 const matches = (run) =>
@@ -463,6 +497,8 @@ function renderTiles() {
   const deterministic = done.filter((run) => run.lane === "deterministic").length;
   const simulated = done.filter((run) => run.simulated).length;
   const failed = all.filter((run) => run.failed).length;
+  // A completed run that really called a model: if it reported no tokens, "none billed" would be a claim we cannot make.
+  const modelRuns = done.filter((run) => run.kind === "model").length;
   const tiers = done.reduce((acc, run) => ((acc[run.tier ?? "?"] = (acc[run.tier ?? "?"] ?? 0) + 1), acc), {});
 
   const tiles = [
@@ -500,13 +536,13 @@ function renderTiles() {
       label: "Tokens",
       tip: "Tokens a provider reported as billed. — means none were billed, not zero.",
       node: measured(tokens.length ? tokens.reduce((a, b) => a + b, 0) : null),
-      sub: tokens.length ? "billed" : "none billed",
+      sub: tokens.length ? "billed" : modelRuns ? "not reported" : "none billed",
     },
     {
       label: "Cost",
-      tip: "Only when tokens and a price were both known. — means nothing was spent or nothing could be priced, never an estimate.",
+      tip: "Only when tokens and a price were both known. — means nothing was spent, or spend exists but could not be priced (the API returns no price). Never an estimate.",
       node: measured(costs.length ? costs.reduce((a, b) => a + b, 0) : null, (v) => `$${v.toFixed(4)}`),
-      sub: costs.length ? "measured" : "nothing spent",
+      sub: costs.length ? "measured" : tokens.length ? "not priced: the API returns none" : modelRuns ? "not measured" : "nothing spent",
     },
     {
       label: "Errors",
@@ -516,14 +552,14 @@ function renderTiles() {
     },
     {
       label: "Tier mix",
-      tip: "How completed runs were routed across cheap / mid / premium. Advisory: the router's weights have never been graded against outcomes.",
+      tip: "How completed runs were routed: c = cheap, m = mid, p = premium. Advisory: the router's weights have never been graded against outcomes.",
       small: true,
       value:
-        Object.entries(tiers)
-          .map(([tier, count]) => `${tier}:${count}`)
+        TIER_ORDER.filter((tier) => tiers[tier])
+          .map((tier) => `${tier[0]}${tiers[tier]}`)
           .join(" ") || "—",
-      sub: "advisory",
-      extra: splitBar(Object.entries(tiers).map(([tier, count], i) => ({ label: `tier ${tier}`, count, cls: `t${i % 4}` }))),
+      sub: "c · m · p tiers",
+      extra: splitBar(TIER_ORDER.filter((tier) => tiers[tier]).map((tier, i) => ({ label: `tier ${tier}`, count: tiers[tier], cls: `t${i % 4}` }))),
     },
   ];
 
