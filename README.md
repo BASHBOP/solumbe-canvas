@@ -27,7 +27,7 @@ draws around the router, enforced here by being a different package.
 ## Quick start
 
 ```bash
-npm run link:otito          # only if you are working from an otito checkout
+npm install                 # resolves @bashbop/otito from ../otito
 node src/cli.js serve --repo /path/to/a/repo --log .otito/canvas.jsonl --demo
 ```
 
@@ -146,9 +146,30 @@ the loop on its own.
 ## Tests
 
 ```bash
-npm test          # 53 tests, no install required
-npm run typecheck # needs `npm install` for typescript
+npm install
+npm test          # 64 tests
+npm run typecheck
 ```
+
+### The contract with otito
+
+This package imports otito's library files directly
+(`@bashbop/otito/src/lib/*.js`). otito publishes no `exports` map and no `main`,
+so those are **internals, not a supported API** — a rename or a moved file would
+break the canvas silently, at runtime, in a repository whose own CI never runs
+these tests.
+
+[`tests/otito-contract.test.js`](tests/otito-contract.test.js) is the tripwire.
+It asserts the imports resolve, the functions exist, and — the part that
+matters — that what they *return* still has the shape the adapter reads. When it
+breaks, otito moved: read the diff on otito's side and update
+[`src/adapters/otito.js`](src/adapters/otito.js), which is the single file every
+one of those imports goes through. Do not relax the assertion.
+
+One test in there is not about otito at all. `generateRoute` calls Jev whenever
+`TYPESAFE_API_KEY` is set and `offline` is not explicitly true, so every entry
+point in this package has to pass `offline` deliberately. If one ever stops,
+that test fails loudly rather than quietly spending money on every run.
 
 ## License
 

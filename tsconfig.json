@@ -14,9 +14,6 @@
     "skipLibCheck": true,
     "types": [
       "node"
-    ],
-    "typeRoots": [
-      "../otito/node_modules/@types"
     ]
   },
   "include": [
