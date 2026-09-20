@@ -114,7 +114,7 @@ main {
 
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
   gap: 12px;
 }
 .tile {
@@ -128,6 +128,12 @@ main {
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
+}
+.tile {
+  transition: border-color 0.15s;
+}
+.tile:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
 }
 .tile .value {
   font: 600 22px/1.2 var(--mono);
@@ -244,7 +250,7 @@ form.ask button:disabled {
   background: var(--panel);
   padding: 9px 14px;
   display: grid;
-  grid-template-columns: 92px 112px 1fr auto;
+  grid-template-columns: 92px 112px minmax(0, 1fr) minmax(90px, 200px) 64px;
   gap: 10px;
   align-items: baseline;
   font-size: 12px;
@@ -299,4 +305,307 @@ form.ask button:disabled {
   text-align: center;
   border: 1px dashed var(--line);
   border-radius: var(--radius);
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.section-head h2 {
+  margin: 0;
+}
+.filters {
+  display: flex;
+  gap: 4px;
+}
+.filters button {
+  font: 500 12px/1 inherit;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.filters button.on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
+}
+.run[hidden] {
+  display: none;
+}
+
+/* Tile visuals. Proportion bars reuse the provenance colours so a lane split
+   reads the same way a badge does. */
+.split {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  margin-top: 10px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--line);
+}
+.split i {
+  display: block;
+  min-width: 3px;
+}
+.split i.deterministic,
+.strip i.deterministic,
+.wf i.deterministic {
+  background: var(--deterministic);
+}
+.split i.model,
+.strip i.model,
+.wf i.model {
+  background: var(--model);
+}
+.split i.simulated,
+.strip i.simulated,
+.wf i.simulated {
+  background: repeating-linear-gradient(135deg, var(--simulated) 0 4px, color-mix(in srgb, var(--simulated) 45%, transparent) 4px 8px);
+}
+.split i.t0 {
+  background: var(--deterministic);
+}
+.split i.t1 {
+  background: var(--model);
+}
+.split i.t2 {
+  background: var(--simulated);
+}
+.split i.t3 {
+  background: var(--accent);
+}
+.spark {
+  display: block;
+  width: 100%;
+  height: 24px;
+  margin-top: 8px;
+}
+.spark path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Per-run pipeline strip and per-stage waterfall. */
+.strip {
+  display: inline-flex;
+  gap: 2px;
+}
+.strip i {
+  width: 14px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.strip i.error,
+.wf i.error {
+  background: var(--error);
+}
+.strip i.retry,
+.wf i.retry {
+  background: var(--simulated);
+}
+.strip i.pending {
+  background: var(--line);
+}
+.wf {
+  position: relative;
+  height: 6px;
+  align-self: center;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--line) 55%, transparent);
+}
+.wf i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+}
+
+.run {
+  transition: border-color 0.15s;
+}
+.run:hover {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+}
+.stage:hover {
+  background: color-mix(in srgb, var(--panel) 94%, var(--accent));
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.run {
+  animation: arrive 0.25s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .run {
+    animation: none;
+  }
+}
+@media (max-width: 720px) {
+  .stage {
+    grid-template-columns: 92px 1fr 56px;
+  }
+  .stage .name,
+  .stage .detail,
+  .stage .wf {
+    grid-column: 1 / -1;
+  }
+}
+.tile .value.small {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.insights {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 12px;
+}
+.insights .section-head {
+  margin-bottom: 12px;
+}
+.caption {
+  font-size: 11px;
+  color: var(--muted);
+}
+.rate {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 120px;
+}
+.rate i {
+  flex: 1;
+  border-radius: 2px 2px 0 0;
+  background: var(--line);
+  transition: height 0.2s;
+}
+.rate i.on {
+  background: var(--accent);
+}
+.heat {
+  display: grid;
+  gap: 4px;
+}
+.heat-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) 52px;
+  gap: 8px;
+  align-items: center;
+  font: 11px/1 var(--mono);
+  color: var(--muted);
+}
+.heat-max {
+  text-align: right;
+}
+.heat-cells {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+}
+.heat-cells i {
+  height: 14px;
+  border-radius: 2px;
+}
+.heat-cells i.na {
+  background: repeating-linear-gradient(135deg, var(--line) 0 3px, transparent 3px 6px);
+}
+.limits summary {
+  cursor: pointer;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 600;
+}
+.limits[open] summary {
+  margin-bottom: 10px;
+}
+@media (max-width: 900px) {
+  .insights {
+    grid-template-columns: 1fr;
+  }
+}
+
+.legend summary {
+  cursor: pointer;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 600;
+}
+.legend[open] summary {
+  margin-bottom: 12px;
+}
+.legend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 8px 32px;
+}
+.legend dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 14px;
+  align-items: baseline;
+  font-size: 12px;
+}
+.legend dt {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.legend dd {
+  margin: 0;
+  color: var(--muted);
+}
+.sw {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 2px;
+  vertical-align: 0;
+}
+.sw.deterministic {
+  background: var(--deterministic);
+}
+.sw.model {
+  background: var(--model);
+}
+.sw.simulated {
+  background: repeating-linear-gradient(135deg, var(--simulated) 0 4px, color-mix(in srgb, var(--simulated) 45%, transparent) 4px 8px);
+}
+.sw.error {
+  background: linear-gradient(90deg, var(--error) 50%, var(--simulated) 50%);
+}
+.tile,
+.badge[title],
+.stage .name[title],
+.section-head h2[title],
+.run .meta[title] {
+  cursor: help;
+}
+@media (max-width: 720px) {
+  .legend dl {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .legend dd {
+    margin-bottom: 8px;
+  }
 }
