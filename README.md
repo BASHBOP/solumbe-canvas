@@ -112,9 +112,9 @@ Replaying otito's `~/.otito/usage.jsonl` is lossy and the mapping says so: that 
 
 - Whether a model's answer was **correct**. Validation checks shape and citations, never content.
 - Anything about a **simulated** lane beyond the fact that it was reached.
-- Whether a routing **tier was the right one**. The router is advisory, and its weights have never been graded against an outcome.
+- Whether a routing **tier was the right one**. The router is advisory: it has been graded against outcomes (docs/18 in otito) and no tier arithmetic has yet been shown to order them.
 
-That last one is the open question, and it is deliberately _not_ solved here. The roadmap item it belongs to, "otito uses its own telemetry to improve routing", would have otito tuning a heuristic on its own ungraded output. It needs the treatment `otito calibrate` gives the gate: replay history, join to outcomes, measure **regret**, and change a weight as a reviewed code change. The canvas's job is to produce the evidence that backtest will need, not to close the loop on its own.
+That last one is the open question, and it is deliberately _not_ solved here. The roadmap item it belongs to, "otito uses its own telemetry to improve routing", would have otito tuning a heuristic on its own output before any arithmetic has been shown to order outcomes. It needs the treatment `otito calibrate` gives the gate: replay history, join to outcomes, measure **regret**, and change a weight as a reviewed code change. The canvas's job is to produce the evidence that backtest will need, not to close the loop on its own.
 
 ## Tests
 

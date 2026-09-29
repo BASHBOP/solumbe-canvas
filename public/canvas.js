@@ -443,7 +443,7 @@ function render(run) {
   summary.append(pipelineStrip(run));
   if (run.tier) {
     const tierBadge = el("span", "badge tier", `tier ${run.tier}`);
-    tierBadge.title = "Model tier the router suggested. Advisory, never graded against an outcome.";
+    tierBadge.title = "Model tier the router suggested. Advisory: graded, not yet shown to order outcomes.";
     summary.append(tierBadge);
   }
   if (run.lane) {
@@ -565,7 +565,7 @@ function renderTiles() {
     },
     {
       label: "Tier mix",
-      tip: "How completed runs were routed: c = cheap, m = mid, p = premium. Advisory: the router's weights have never been graded against outcomes.",
+      tip: "How completed runs were routed: c = cheap, m = mid, p = premium. Advisory: graded against outcomes, but no tier arithmetic has yet been shown to order them.",
       small: true,
       value:
         TIER_ORDER.filter((tier) => tiers[tier])
