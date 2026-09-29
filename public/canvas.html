@@ -62,7 +62,7 @@
             <dt>Waterfall bar</dt>
             <dd>Where the stage sat inside the run (left edge) and how long it took (width). No bar means latency wasn't measured.</dd>
             <dt>Tier badge</dt>
-            <dd>The model tier the router suggested. Advisory: it has never been graded against outcomes.</dd>
+            <dd>The model tier the router suggested. Advisory: it has been graded against outcomes, and no tier yet predicts them better than another.</dd>
             <dt>Heatmap</dt>
             <dd>Darker is slower, relative to the slowest run of that stage. Hatched is not measured; red is an error.</dd>
             <dt>Throughput</dt>
@@ -116,7 +116,9 @@
           <li>
             Token counts and cost for a stage no provider billed. Those render as <span class="unmeasured">—</span>, which means "not measured", never zero.
           </li>
-          <li>Whether a routing tier was the <em>right</em> one. The router is advisory and its weights have never been graded against an outcome.</li>
+          <li>
+            Whether a routing tier was the <em>right</em> one. The router is advisory: it has been graded, and no tier has yet been shown to order outcomes.
+          </li>
           <li>Runs from before this page connected, beyond the server's buffer. The full history is in the stage log.</li>
         </ul>
       </details>
