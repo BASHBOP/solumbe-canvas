@@ -25,7 +25,7 @@ const MAX_TOKENS = 1024;
 export const MODEL_BY_TIER = {
   cheap: "claude-haiku-4-5-20251001",
   mid: "claude-sonnet-5",
-  premium: "claude-opus-5",
+  premium: "claude-opus-5-5",
 };
 
 /**

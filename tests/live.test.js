@@ -22,7 +22,7 @@ test("tokens come from reported usage and cost stays null", async () => {
     async (/** @type {string} */ _url, /** @type {any} */ init) => {
       sent = init;
       return okResponse({
-        model: "claude-opus-5",
+        model: "claude-opus-5-5",
         content: [{ type: "text", text: "plan" }],
         usage: { input_tokens: 120, output_tokens: 30 },
         stop_reason: "end_turn",
@@ -36,7 +36,7 @@ test("tokens come from reported usage and cost stays null", async () => {
   assert.equal(JSON.parse(sent.body).model, MODEL_BY_TIER.premium, "the routed tier picks the model");
   assert.equal(sent.headers["x-api-key"], "k");
   assert.equal(result.requestedModel, MODEL_BY_TIER.premium);
-  assert.equal(result.engine, "claude-opus-5", "engine is what the API reported, not what was asked for");
+  assert.equal(result.engine, "claude-opus-5-5", "engine is what the API reported, not what was asked for");
 });
 
 test("missing usage is null tokens, never zero", async () => {
