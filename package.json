@@ -1,7 +1,7 @@
 {
   "name": "@bashbop/otito-canvas",
   "version": "0.1.0",
-  "description": "Otito Realtime Canvas: an observable surface for otito's own decisions. Watch a request become an intent, a context, a capability, a model tier, an execution and a verdict, live.",
+  "description": "Solumbe Realtime Canvas: an observable surface for solumbe's own decisions. Watch a request become an intent, a context, a capability, a model tier, an execution and a verdict, live.",
   "type": "module",
   "bin": {
     "otito-canvas": "src/cli.js"
@@ -26,10 +26,10 @@
     "node": ">=20.11"
   },
   "dependencies": {
-    "@bashbop/otito": "^1.14.0"
+    "@bashbop/solumbe": "^4.0.0"
   },
   "keywords": [
-    "otito",
+    "solumbe",
     "observability",
     "model-routing",
     "realtime",

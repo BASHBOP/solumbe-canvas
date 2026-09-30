@@ -63,7 +63,7 @@ test("a paced replay waits between stages", async () => {
   assert.ok(Date.now() - started >= 8, "a paced replay should not finish instantly");
 });
 
-test("otito's usage log maps onto runs, and says what it cannot know", () => {
+test("solumbe's usage log maps onto runs, and says what it cannot know", () => {
   const dir = tmp();
   const file = path.join(dir, "usage.jsonl");
   fs.writeFileSync(
@@ -91,7 +91,7 @@ test("otito's usage log maps onto runs, and says what it cannot know", () => {
   assert.deepEqual(firstResult.data.notRecorded, ["tier", "lane", "tokens", "costUsd"]);
   assert.equal(firstResult.tokens, null);
   assert.equal(firstResult.costUsd, null);
-  assert.ok(mapped.events.every((event) => event.source.startsWith("otito-usage:")));
+  assert.ok(mapped.events.every((event) => event.source.startsWith("solumbe-usage:")));
 });
 
 test("usage replay publishes onto the bus", () => {
@@ -105,5 +105,5 @@ test("usage replay publishes onto the bus", () => {
 });
 
 test("a missing usage log explains how to turn capture on", () => {
-  assert.throws(() => fromUsageLog("/nope/usage.jsonl"), /otito telemetry on/);
+  assert.throws(() => fromUsageLog("/nope/usage.jsonl"), /solumbe telemetry on/);
 });

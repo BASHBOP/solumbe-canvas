@@ -46,7 +46,7 @@ test("the offline router says it is offline rather than implying a model answere
   assert.equal(route?.data.confidence, null, "an offline estimate carries no confidence to report");
 });
 
-test("a request otito can answer outright never reaches a model lane", async () => {
+test("a request solumbe can answer outright never reaches a model lane", async () => {
   const bus = new EventBus();
   const result = await runPipeline("explain how the auth middleware reads a session", { bus, repo });
   const execute = result.events.find((event) => event.stage === "execute");

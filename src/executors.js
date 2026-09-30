@@ -2,7 +2,7 @@
 // deterministic.
 //
 // The deterministic lane is the interesting one. It answers the request with
-// otito alone — no model, no key, no network — and the canvas shows the work it
+// solumbe alone — no model, no key, no network — and the canvas shows the work it
 // did and what it cost, which is nothing. Every request that lands here is a
 // request the other two lanes did not have to pay for.
 //
@@ -35,7 +35,7 @@
 export const LANE_BY_TIER = { cheap: "fast", mid: "reasoning", premium: "reasoning" };
 
 /**
- * A request otito can answer outright never reaches a model. Read-only
+ * A request solumbe can answer outright never reaches a model. Read-only
  * capabilities over an explain/review intent are exactly that case: the answer
  * IS repository state, and asking a model to restate it would spend tokens to
  * add uncertainty.
@@ -52,13 +52,13 @@ export function laneFor(intent, capability, tier) {
 }
 
 /**
- * Run the selected otito capability for real. Latency here is wall clock on a
+ * Run the selected solumbe capability for real. Latency here is wall clock on a
  * local, deterministic computation, so it is measured and reportable.
  * @type {Executor}
  */
 const deterministicExecutor = async ({ request, context, options }) => {
-  const { loadOtito } = await import("./adapters/otito.js");
-  const otito = await loadOtito();
+  const { loadSolumbe } = await import("./adapters/solumbe.js");
+  const solumbe = await loadSolumbe();
   const capability = options.capability?.capability ?? "context_pack";
 
   // change_impact already ran during the context stage. Re-running it to fill
@@ -67,7 +67,7 @@ const deterministicExecutor = async ({ request, context, options }) => {
     return {
       kind: "deterministic",
       lane: "deterministic",
-      engine: `otito ${capability} (reused from the context stage)`,
+      engine: `solumbe ${capability} (reused from the context stage)`,
       tokens: null,
       costUsd: null,
       output: {
@@ -80,11 +80,11 @@ const deterministicExecutor = async ({ request, context, options }) => {
     };
   }
 
-  const { data } = capability === "repo_search" ? searchFallback(request, options) : contextPack(otito, request, options);
+  const { data } = capability === "repo_search" ? searchFallback(request, options) : contextPack(solumbe, request, options);
   return {
     kind: "deterministic",
     lane: "deterministic",
-    engine: `otito ${capability}`,
+    engine: `solumbe ${capability}`,
     tokens: null,
     costUsd: null,
     output: {
@@ -98,14 +98,14 @@ const deterministicExecutor = async ({ request, context, options }) => {
   };
 };
 
-const contextPack = (/** @type {any} */ otito, /** @type {string} */ request, /** @type {any} */ options) =>
-  otito.context.generateContextPack(request, { path: options.repo ?? ".", limit: options.limit ?? 8 });
+const contextPack = (/** @type {any} */ solumbe, /** @type {string} */ request, /** @type {any} */ options) =>
+  solumbe.context.generateContextPack(request, { path: options.repo ?? ".", limit: options.limit ?? 8 });
 
-// repo_search has no single exported entry point in otito's library surface, so
+// repo_search has no single exported entry point in solumbe's library surface, so
 // the deterministic lane answers a search with the context pack and says so,
 // rather than shelling out to the CLI to look busy.
 const searchFallback = (/** @type {string} */ request, /** @type {any} */ options) => ({
-  data: { primaryFiles: [], commands: [`otito search ${JSON.stringify(request)} --path ${options.repo ?? "."}`], tokenEstimate: null },
+  data: { primaryFiles: [], commands: [`solumbe search ${JSON.stringify(request)} --path ${options.repo ?? "."}`], tokenEstimate: null },
 });
 
 /**

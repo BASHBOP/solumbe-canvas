@@ -1,6 +1,6 @@
-# Otito Realtime Canvas
+# Solumbe Realtime Canvas
 
-**An observable surface for otito's own decisions.** A request arrives, and you watch it become an intent, a context, a capability, a model tier, an execution and a verdict, live, stage by stage, with the evidence each decision was made on and the time each one took.
+**An observable surface for solumbe's own decisions.** A request arrives, and you watch it become an intent, a context, a capability, a model tier, an execution and a verdict, live, stage by stage, with the evidence each decision was made on and the time each one took.
 
 ```
 received → classify → context → capability → route → execute → validate → result
@@ -10,15 +10,15 @@ It is `v0.1`, it has **no dependencies**, and every command runs **offline**.
 
 ## Why this is a separate package
 
-otito makes three standing promises: the gate is a pure function of repository state, it needs no network, key or vendor, and every number it reports traces to a measurement. A socket server that watches models execute would break all three if it lived inside the CLI.
+solumbe makes three standing promises: the gate is a pure function of repository state, it needs no network, key or vendor, and every number it reports traces to a measurement. A socket server that watches models execute would break all three if it lived inside the CLI.
 
-So the canvas is an **observer, not a participant**. It imports otito's libraries read-only, writes nothing otito will ever read, and cannot influence a verdict. That is the same boundary [the model routing doc](https://github.com/BASHBOP/otito/blob/main/docs/18-model-routing/README.md) draws around the router, enforced here by being a different package.
+So the canvas is an **observer, not a participant**. It imports solumbe's libraries read-only, writes nothing solumbe will ever read, and cannot influence a verdict. That is the same boundary [the model routing doc](https://github.com/BASHBOP/solumbe/blob/main/docs/18-model-routing/README.md) draws around the router, enforced here by being a different package.
 
 ## Quick start
 
 ```bash
-npm install                 # pulls @bashbop/otito from npm
-node src/cli.js serve --repo /path/to/a/repo --log .otito/canvas.jsonl --demo
+npm install                 # pulls @bashbop/solumbe from npm
+node src/cli.js serve --repo /path/to/a/repo --log .solumbe/canvas.jsonl --demo
 ```
 
 Then open <http://127.0.0.1:7801>, or drive it from a terminal:
@@ -31,24 +31,24 @@ node src/cli.js emit "fix the session cookie in auth middleware" --repo fixtures
 
 **A number is either measured or it is `null`.** There is no estimated latency, no assumed token count, no cost derived from a price list standing in for a billed one. `null` renders on the canvas as a dash meaning _not measured_, never as a zero. Where an estimate is genuinely useful, such as the context pack's token count, it travels with the method that produced it (`ceil(characters / 4)`) and is never placed beside a billed figure.
 
-**Every stage says what produced it.** `deterministic` came out of otito and is replayable from repository state. `model` came from a vendor call that really happened. `simulated` came from a stand-in that made no call at all. The three are styled differently on the canvas because collapsing the last two is how a demo starts lying about what it proved.
+**Every stage says what produced it.** `deterministic` came out of solumbe and is replayable from repository state. `model` came from a vendor call that really happened. `simulated` came from a stand-in that made no call at all. The three are styled differently on the canvas because collapsing the last two is how a demo starts lying about what it proved.
 
 ## What actually runs
 
-| Stage        | Kind                     | What it does                                                                                           |
-| ------------ | ------------------------ | ------------------------------------------------------------------------------------------------------ |
-| `received`   | deterministic            | an event arrived, from HTTP, a WebSocket, a replay or the CLI                                          |
-| `classify`   | deterministic            | action and topics, using otito's own tokenizer so both agree on what a word is                         |
-| `context`    | deterministic            | one otito impact pass: AX, containment, candidate files, risk flags                                    |
-| `capability` | deterministic            | which otito capability answers it, checked against the real MCP tool catalog                           |
-| `route`      | deterministic _or_ model | the tier, from `otito route`. Offline it is a labelled heuristic; with a key it is a calibrated answer |
-| `execute`    | any                      | the chosen lane runs                                                                                   |
-| `validate`   | deterministic            | shape and citations, never content                                                                     |
-| `result`     | inherits                 | terminal record, with measured totals                                                                  |
+| Stage        | Kind                     | What it does                                                                                             |
+| ------------ | ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `received`   | deterministic            | an event arrived, from HTTP, a WebSocket, a replay or the CLI                                            |
+| `classify`   | deterministic            | action and topics, using solumbe's own tokenizer so both agree on what a word is                         |
+| `context`    | deterministic            | one solumbe impact pass: AX, containment, candidate files, risk flags                                    |
+| `capability` | deterministic            | which solumbe capability answers it, checked against the real MCP tool catalog                           |
+| `route`      | deterministic _or_ model | the tier, from `solumbe route`. Offline it is a labelled heuristic; with a key it is a calibrated answer |
+| `execute`    | any                      | the chosen lane runs                                                                                     |
+| `validate`   | deterministic            | shape and citations, never content                                                                       |
+| `result`     | inherits                 | terminal record, with measured totals                                                                    |
 
 ### The three lanes
 
-`deterministic` answers with otito alone: no model, no key, no network, nothing billed. A read-only capability over an _explain_ or _review_ request always lands here, **even at the premium tier**, because the answer is repository state, and asking a model to restate it would spend tokens to add uncertainty.
+`deterministic` answers with solumbe alone: no model, no key, no network, nothing billed. A read-only capability over an _explain_ or _review_ request always lands here, **even at the premium tier**, because the answer is repository state, and asking a model to restate it would spend tokens to add uncertainty.
 
 `fast` and `reasoning` are the model lanes, and they ship as **simulated** stand-ins. Register a real one to spend real tokens:
 
@@ -96,25 +96,25 @@ The WebSocket server is ~200 lines of `node:crypto` and buffer arithmetic in [`s
 ### Three constraints, because this listens on a socket
 
 1. **It binds `127.0.0.1`.** A dev surface with no authentication has no business on `0.0.0.0`, and the flag that changes that says so at the call site.
-2. **An ingested event cannot choose the repository.** The repo is fixed when the server starts. Otherwise anything reaching the port could walk otito across the filesystem and read back what it found.
+2. **An ingested event cannot choose the repository.** The repo is fixed when the server starts. Otherwise anything reaching the port could walk solumbe across the filesystem and read back what it found.
 3. **Concurrency is bounded.** Each run does real work, so one noisy producer cannot queue the machine into the ground.
 
 ## Replay
 
 ```bash
-node src/cli.js replay .otito/canvas.jsonl --speed 1 --serve    # re-run an incident at its real pace
-node src/cli.js usage --limit 100                               # otito's own usage log, mapped
+node src/cli.js replay .solumbe/canvas.jsonl --speed 1 --serve    # re-run an incident at its real pace
+node src/cli.js usage --limit 100                               # solumbe's own usage log, mapped
 ```
 
-Replaying otito's `~/.otito/usage.jsonl` is lossy and the mapping says so: that log records a command, an outcome and a duration, and it knows nothing about tier, lane, tokens or cost. Those come back `null`, listed in each run's `notRecorded`, rather than being invented to fill the track.
+Replaying solumbe's `~/.solumbe/usage.jsonl` is lossy and the mapping says so: that log records a command, an outcome and a duration, and it knows nothing about tier, lane, tokens or cost. Those come back `null`, listed in each run's `notRecorded`, rather than being invented to fill the track.
 
 ## What this cannot show
 
 - Whether a model's answer was **correct**. Validation checks shape and citations, never content.
 - Anything about a **simulated** lane beyond the fact that it was reached.
-- Whether a routing **tier was the right one**. The router is advisory: it has been graded against outcomes (docs/18 in otito) and no tier arithmetic has yet been shown to order them.
+- Whether a routing **tier was the right one**. The router is advisory: it has been graded against outcomes (docs/18 in solumbe) and no tier arithmetic has yet been shown to order them.
 
-That last one is the open question, and it is deliberately _not_ solved here. The roadmap item it belongs to, "otito uses its own telemetry to improve routing", would have otito tuning a heuristic on its own output before any arithmetic has been shown to order outcomes. It needs the treatment `otito calibrate` gives the gate: replay history, join to outcomes, measure **regret**, and change a weight as a reviewed code change. The canvas's job is to produce the evidence that backtest will need, not to close the loop on its own.
+That last one is the open question, and it is deliberately _not_ solved here. The roadmap item it belongs to, "solumbe uses its own telemetry to improve routing", would have solumbe tuning a heuristic on its own output before any arithmetic has been shown to order outcomes. It needs the treatment `solumbe calibrate` gives the gate: replay history, join to outcomes, measure **regret**, and change a weight as a reviewed code change. The canvas's job is to produce the evidence that backtest will need, not to close the loop on its own.
 
 ## Tests
 
@@ -125,13 +125,13 @@ npm run quality   # format:check, lint, typecheck, 65 tests, the whole gate
 
 Run the pieces on their own with `npm test`, `npm run lint`, `npm run typecheck` and `npm run format` while working.
 
-### The contract with otito
+### The contract with solumbe
 
-This package imports otito's library files directly (`@bashbop/otito/src/lib/*.js`). otito publishes no `exports` map and no `main`, so those are **internals, not a supported API**: a rename or a moved file would break the canvas silently, at runtime, in a repository whose own CI never runs these tests.
+This package imports solumbe's library files directly (`@bashbop/solumbe/src/lib/*.js`). solumbe publishes no `exports` map and no `main`, so those are **internals, not a supported API**: a rename or a moved file would break the canvas silently, at runtime, in a repository whose own CI never runs these tests.
 
-[`types/otito.d.ts`](types/otito.d.ts) declares what this package expects of otito, narrowly, covering only the functions the adapter calls. That is the static half. [`tests/otito-contract.test.js`](tests/otito-contract.test.js) is the runtime half, and the tripwire. It asserts the imports resolve, the functions exist, and, the part that matters, that what they _return_ still has the shape the adapter reads. When it breaks, otito moved: read the diff on otito's side and update [`src/adapters/otito.js`](src/adapters/otito.js), which is the single file every one of those imports goes through. Do not relax the assertion.
+[`types/solumbe.d.ts`](types/solumbe.d.ts) declares what this package expects of solumbe, narrowly, covering only the functions the adapter calls. That is the static half. [`tests/solumbe-contract.test.js`](tests/solumbe-contract.test.js) is the runtime half, and the tripwire. It asserts the imports resolve, the functions exist, and, the part that matters, that what they _return_ still has the shape the adapter reads. When it breaks, solumbe moved: read the diff on solumbe's side and update [`src/adapters/solumbe.js`](src/adapters/solumbe.js), which is the single file every one of those imports goes through. Do not relax the assertion.
 
-One test in there is not about otito at all. `generateRoute` calls Jev whenever `TYPESAFE_API_KEY` is set and `offline` is not explicitly true, so every entry point in this package has to pass `offline` deliberately. If one ever stops, that test fails loudly rather than quietly spending money on every run.
+One test in there is not about solumbe at all. `generateRoute` calls Jev whenever `TYPESAFE_API_KEY` is set and `offline` is not explicitly true, so every entry point in this package has to pass `offline` deliberately. If one ever stops, that test fails loudly rather than quietly spending money on every run.
 
 ## License
 

@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # The contract test is the reason this runs on a schedule. otito is a
+    # The contract test is the reason this runs on a schedule. solumbe is a
     # separate repository on its own release cadence, and a change there can
     # break this package's deep imports without anything here changing. A daily
     # run against the published package is the only thing that notices.
@@ -27,19 +27,19 @@ jobs:
           node-version: 22
           cache: npm
 
-      # `npm ci` on a schedule would reinstall the pinned otito from the
+      # `npm ci` on a schedule would reinstall the pinned solumbe from the
       # lockfile and prove nothing about the current release, so the scheduled
       # run deliberately resolves the dependency fresh.
       - name: Install (pinned)
         if: github.event_name != 'schedule'
         run: npm ci
 
-      - name: Install (latest otito in range)
+      - name: Install (latest solumbe in range)
         if: github.event_name == 'schedule'
         run: |
           rm -f package-lock.json
           npm install
-          node -e "console.log('otito', require('./node_modules/@bashbop/otito/package.json').version)"
+          node -e "console.log('solumbe', require('./node_modules/@bashbop/solumbe/package.json').version)"
 
       - name: Quality gate
         run: npm run quality
