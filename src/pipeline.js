@@ -1,9 +1,9 @@
-// OTITO CORE: one request, eight stages, every one of them observable.
+// SOLUMBE CORE: one request, eight stages, every one of them observable.
 //
 //   received -> classify -> context -> capability -> route -> execute ->
 //   validate -> result
 //
-// The pipeline's job is to make otito's decisions WATCHABLE. So each stage
+// The pipeline's job is to make solumbe's decisions WATCHABLE. So each stage
 // publishes before the next one starts, carrying its own measured duration and
 // the evidence it decided on. A canvas attached mid-run sees the stages that
 // have happened; a log read a week later sees all of them, in order, with the
@@ -14,7 +14,7 @@
 // the run still terminates in a `result`. A pipeline that goes quiet when
 // something breaks is worse than useless on an observability surface.
 
-import { classifyRequest, inspectContext, loadOtito, routeRequest, selectCapability } from "./adapters/otito.js";
+import { classifyRequest, inspectContext, loadSolumbe, routeRequest, selectCapability } from "./adapters/solumbe.js";
 import { getExecutor, laneFor } from "./executors.js";
 import { newRunId, stageEvent } from "./schema.js";
 
@@ -92,11 +92,11 @@ export async function runPipeline(request, options) {
   emit({ stage: "received", kind: "deterministic", latencyMs: 0, data: { request, repo, source } });
 
   try {
-    const otito = await loadOtito();
+    const solumbe = await loadSolumbe();
 
     const intent = await stage(
       { stage: "classify", kind: "deterministic" },
-      () => classifyRequest(request, otito),
+      () => classifyRequest(request, solumbe),
       (value) => ({
         action: value.action,
         why: value.why,
@@ -112,7 +112,7 @@ export async function runPipeline(request, options) {
 
     const capability = await stage(
       { stage: "capability", kind: "deterministic" },
-      () => selectCapability(intent, context, otito),
+      () => selectCapability(intent, context, solumbe),
       (value) => value,
     );
 

@@ -8,7 +8,7 @@
 //      that says so at the call site.
 //   2. An ingested event CANNOT choose the repository. The repo is fixed when
 //      the server starts; otherwise any caller reaching the port could walk
-//      otito across the filesystem and read back what it found.
+//      solumbe across the filesystem and read back what it found.
 //   3. Concurrency is bounded. Each run does real work, so an unbounded queue
 //      turns one noisy producer into a hung machine.
 
@@ -120,7 +120,7 @@ export function createCanvasServer(options = {}) {
       });
       // Backfill first so a canvas opened mid-run is not blank, then live.
       for (const event of bus.recent) res.write(`data: ${JSON.stringify(event)}\n\n`);
-      res.write(`: connected to otito canvas, repo ${repo}\n\n`);
+      res.write(`: connected to solumbe canvas, repo ${repo}\n\n`);
       streams.add(res);
       const keepAlive = setInterval(() => {
         try {

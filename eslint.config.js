@@ -1,6 +1,6 @@
 import js from "@eslint/js";
 
-// Mirrors otito's config, with one addition it does not need: the canvas ships
+// Mirrors solumbe's config, with one addition it does not need: the canvas ships
 // a browser file, and `public/canvas.js` runs against DOM globals that node
 // code must not be allowed to reference by accident.
 const nodeGlobals = {
@@ -34,7 +34,7 @@ const rules = {
 };
 
 export default [
-  { ignores: [".otito/**", "coverage/**", "fixtures/**", "node_modules/**", "package-lock.json"] },
+  { ignores: [".solumbe/**", "coverage/**", "fixtures/**", "node_modules/**", "package-lock.json"] },
   {
     files: ["src/**/*.js", "tests/**/*.js"],
     languageOptions: { ecmaVersion: 2022, globals: nodeGlobals, sourceType: "module" },

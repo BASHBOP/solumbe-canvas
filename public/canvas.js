@@ -33,14 +33,14 @@ const STAGE_HELP = {
   received: "An event arrived from a transport",
   classify: "What is being asked for",
   context: "What the repository says the request touches (AX = agent-experience score)",
-  capability: "Which otito capability answers it",
+  capability: "Which solumbe capability answers it",
   route: "Which model tier should spend on it (advisory)",
   execute: "The capability ran; a retry shows as a separate attempt",
   validate: "The output was checked for shape and citations, never correctness",
   result: "Terminal record for the run, with total time",
 };
 const KIND_HELP = {
-  deterministic: "Computed by otito from repo state, no model, replayable",
+  deterministic: "Computed by solumbe from repo state, no model, replayable",
   model: "A real vendor call that happened",
   simulated: "A stand-in: no model was called",
   error: "This stage failed",
@@ -530,7 +530,7 @@ function renderTiles() {
     },
     {
       label: "Deterministic",
-      tip: "Completed runs answered by otito alone, with no model. The bar splits deterministic (green), model (purple) and simulated (striped).",
+      tip: "Completed runs answered by solumbe alone, with no model. The bar splits deterministic (green), model (purple) and simulated (striped).",
       value: `${deterministic}/${done.length || 0}`,
       sub: "answered with no model",
       extra: splitBar([

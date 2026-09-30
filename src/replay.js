@@ -3,7 +3,7 @@
 //   1. A canvas stage log, re-emitted with the timing it originally had. This
 //      is what makes an incident reviewable: the run is not described after the
 //      fact, it happens again, at its real pace, on the same surface.
-//   2. otito's own usage log (~/.otito/usage.jsonl), mapped onto stage events.
+//   2. solumbe's own usage log (~/.solumbe/usage.jsonl), mapped onto stage events.
 //      That log predates this package and was never designed for it, so the
 //      mapping is lossy in ways that are recorded per run rather than smoothed
 //      over: a usage record knows a command, an outcome and a duration, and it
@@ -49,16 +49,16 @@ export async function replayLog(file, options) {
   return { replayed: events.length, skipped, file };
 }
 
-/** otito's local usage log, the one `otito telemetry on` writes. */
+/** solumbe's local usage log, the one `solumbe telemetry on` writes. */
 export function usageLogPath(env = process.env) {
-  return env.OTITO_USAGE_LOG ?? path.join(os.homedir(), ".otito", "usage.jsonl");
+  return env.SOLUMBE_USAGE_LOG ?? path.join(os.homedir(), ".solumbe", "usage.jsonl");
 }
 
 /**
- * Map otito usage records onto canvas stage events.
+ * Map solumbe usage records onto canvas stage events.
  *
  * Each usage record becomes a two-stage run: `received` (what was asked of
- * otito) and `result` (how it went, and how long it took). Inventing the six
+ * solumbe) and `result` (how it went, and how long it took). Inventing the six
  * stages in between would produce a convincing picture of decisions that were
  * never recorded, which is the exact failure this package exists to avoid.
  * @param {string} [file]
@@ -74,8 +74,8 @@ export function fromUsageLog(file = usageLogPath(), options = {}) {
     raw = fs.readFileSync(file, "utf8");
   } catch (error) {
     throw new Error(
-      `no otito usage log at ${file}: ${/** @type {any} */ (error)?.message ?? error}\n` +
-        "Enable capture with `otito telemetry on`, run a few commands, then retry.",
+      `no solumbe usage log at ${file}: ${/** @type {any} */ (error)?.message ?? error}\n` +
+        "Enable capture with `solumbe telemetry on`, run a few commands, then retry.",
     );
   }
 
@@ -91,7 +91,7 @@ export function fromUsageLog(file = usageLogPath(), options = {}) {
       unmapped.unparseable += 1;
       return;
     }
-    // otito stamps its own schema version; a record from a newer otito may mean
+    // solumbe stamps its own schema version; a record from a newer solumbe may mean
     // something different by the same field name, so it is counted, not read.
     if (typeof record.v === "number" && record.v > SCHEMA_VERSION + 1) {
       unmapped.newerSchema += 1;
@@ -112,7 +112,7 @@ export function fromUsageLog(file = usageLogPath(), options = {}) {
         ts,
         t: 0,
         latencyMs: 0,
-        source: `otito-usage:${surface}`,
+        source: `solumbe-usage:${surface}`,
         data: { request: record.cmd ?? "(unnamed command)", argsShape: record.argsShape ?? null, repo: record.repo ?? null },
       }),
     );
@@ -126,13 +126,13 @@ export function fromUsageLog(file = usageLogPath(), options = {}) {
         ts,
         t: record.durationMs ?? 0,
         latencyMs: record.durationMs ?? null,
-        source: `otito-usage:${surface}`,
+        source: `solumbe-usage:${surface}`,
         data: {
           capability: record.cmd ?? null,
           outcome: record.outcome ?? null,
           error: record.error ?? null,
           signals: record.signals ?? null,
-          otitoVersion: record.otitoVersion ?? null,
+          solumbeVersion: record.solumbeVersion ?? null,
           // Said plainly, once per run, so the canvas can render the gap
           // instead of leaving a viewer to assume these were zero.
           notRecorded: ["tier", "lane", "tokens", "costUsd"],

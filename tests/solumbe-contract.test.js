@@ -1,7 +1,7 @@
-// The contract with otito.
+// The contract with solumbe.
 //
-// This package reaches into otito's library files directly
-// (`@bashbop/otito/src/lib/*.js`). otito publishes no `exports` map and no
+// This package reaches into solumbe's library files directly
+// (`@bashbop/solumbe/src/lib/*.js`). solumbe publishes no `exports` map and no
 // `main`, so those are internals, not a supported API: a rename, a moved file
 // or an added `exports` field would break the canvas SILENTLY, at runtime, in a
 // repository whose own CI never runs these tests.
@@ -11,29 +11,29 @@
 // the shape the adapter reads. An export that survives a refactor but quietly
 // stops filling `.data` would pass a presence check and fail in production.
 //
-// When this test breaks, it is telling you otito moved. Read the diff on
-// otito's side and update `src/adapters/otito.js`; do not relax the assertion.
+// When this test breaks, it is telling you solumbe moved. Read the diff on
+// solumbe's side and update `src/adapters/solumbe.js`; do not relax the assertion.
 
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { classifyRequest, inspectContext, loadOtito, resetOtito, routeRequest, selectCapability } from "../src/adapters/otito.js";
+import { classifyRequest, inspectContext, loadSolumbe, resetSolumbe, routeRequest, selectCapability } from "../src/adapters/solumbe.js";
 import { EventBus } from "../src/bus.js";
 import { runPipeline } from "../src/pipeline.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures/sample-repo");
 const REQUEST = "fix the session cookie in auth middleware";
 
-test("every otito module the adapter imports still resolves", async () => {
-  resetOtito();
-  const otito = await loadOtito();
-  assert.deepEqual(Object.keys(otito).sort(), ["ax", "context", "impact", "mcp", "route"]);
+test("every solumbe module the adapter imports still resolves", async () => {
+  resetSolumbe();
+  const solumbe = await loadSolumbe();
+  assert.deepEqual(Object.keys(solumbe).sort(), ["ax", "context", "impact", "mcp", "route"]);
 });
 
-test("every otito function the adapter calls still exists", async () => {
-  const otito = await loadOtito();
+test("every solumbe function the adapter calls still exists", async () => {
+  const solumbe = await loadSolumbe();
   /** @type {[string, string][]} */
   const required = [
     ["impact", "generateImpact"],
@@ -44,14 +44,14 @@ test("every otito function the adapter calls still exists", async () => {
     ["context", "generateContextPack"],
   ];
   for (const [module, name] of required) {
-    assert.equal(typeof otito[module][name], "function", `otito.${module}.${name} is no longer a function — the adapter calls it`);
+    assert.equal(typeof solumbe[module][name], "function", `solumbe.${module}.${name} is no longer a function — the adapter calls it`);
   }
-  assert.ok(Array.isArray(otito.mcp.tools), "otito.mcp.tools is no longer an array — capability selection reads it");
+  assert.ok(Array.isArray(solumbe.mcp.tools), "solumbe.mcp.tools is no longer an array — capability selection reads it");
 });
 
 test("generateImpact still returns its payload under .data with the fields the adapter reads", async () => {
-  const otito = await loadOtito();
-  const result = otito.impact.generateImpact(REQUEST, { path: repo, top: 8 });
+  const solumbe = await loadSolumbe();
+  const result = solumbe.impact.generateImpact(REQUEST, { path: repo, top: 8 });
   assert.ok(result.data, "generateImpact no longer wraps its payload in .data");
   const { data } = result;
   assert.ok(Array.isArray(data.topFiles), "data.topFiles");
@@ -63,9 +63,9 @@ test("generateImpact still returns its payload under .data with the fields the a
 });
 
 test("generateAxScore still exposes ax and the containment sub-score", async () => {
-  const otito = await loadOtito();
-  const impact = otito.impact.generateImpact(REQUEST, { path: repo, top: 8 }).data;
-  const ax = otito.ax.generateAxScore(REQUEST, { path: repo, top: 8, impact });
+  const solumbe = await loadSolumbe();
+  const impact = solumbe.impact.generateImpact(REQUEST, { path: repo, top: 8 }).data;
+  const ax = solumbe.ax.generateAxScore(REQUEST, { path: repo, top: 8, impact });
   assert.equal(typeof ax.ax, "number");
   assert.equal(typeof ax.subScores?.containment, "number", "ax.subScores.containment — signalsFrom reads it");
 });
@@ -101,11 +101,11 @@ test("generateRoute still returns the tier, the arithmetic and the model provena
 });
 
 test("the MCP tool catalog still carries the names and read-only hints capability selection reads", async () => {
-  const otito = await loadOtito();
-  const byName = new Map(otito.mcp.tools.map((/** @type {any} */ tool) => [tool.name, tool]));
+  const solumbe = await loadSolumbe();
+  const byName = new Map(solumbe.mcp.tools.map((/** @type {any} */ tool) => [tool.name, tool]));
   // Every capability the adapter can choose must exist in the live catalog.
   for (const name of ["change_impact", "context_pack", "repo_search", "review_gate", "review_context"]) {
-    assert.ok(byName.has(name), `otito no longer ships the ${name} tool — CAPABILITY_BY_ACTION points at it`);
+    assert.ok(byName.has(name), `solumbe no longer ships the ${name} tool — CAPABILITY_BY_ACTION points at it`);
   }
   for (const tool of byName.values()) {
     assert.equal(typeof tool.annotations?.readOnlyHint, "boolean", `${tool.name} lost annotations.readOnlyHint — laneFor reads it`);
@@ -113,8 +113,8 @@ test("the MCP tool catalog still carries the names and read-only hints capabilit
 });
 
 test("generateContextPack still returns primaryFiles and a labelled token estimate", async () => {
-  const otito = await loadOtito();
-  const { data } = otito.context.generateContextPack(REQUEST, { path: repo, limit: 5 });
+  const solumbe = await loadSolumbe();
+  const { data } = solumbe.context.generateContextPack(REQUEST, { path: repo, limit: 5 });
   assert.ok(Array.isArray(data.primaryFiles), "data.primaryFiles");
   assert.ok(Array.isArray(data.commands), "data.commands");
   // The estimate must keep travelling with its method, or the canvas would be
@@ -125,25 +125,25 @@ test("generateContextPack still returns primaryFiles and a labelled token estima
 });
 
 test("weightedQueryTerms still returns a Map, which classify sorts", async () => {
-  const otito = await loadOtito();
-  const weighted = otito.impact.weightedQueryTerms(REQUEST);
+  const solumbe = await loadSolumbe();
+  const weighted = solumbe.impact.weightedQueryTerms(REQUEST);
   assert.ok(weighted instanceof Map, "weightedQueryTerms no longer returns a Map");
-  const intent = classifyRequest(REQUEST, otito);
+  const intent = classifyRequest(REQUEST, solumbe);
   assert.equal(intent.action, "fix");
   assert.ok(intent.topics.length > 0);
 });
 
 test("selectCapability only ever returns a name the live catalog has", async () => {
-  const otito = await loadOtito();
+  const solumbe = await loadSolumbe();
   const context = await inspectContext(REQUEST, { repo });
-  const names = new Set(otito.mcp.tools.map((/** @type {any} */ tool) => tool.name));
+  const names = new Set(solumbe.mcp.tools.map((/** @type {any} */ tool) => tool.name));
   for (const action of ["fix", "add", "migrate", "remove", "explain", "review", "change", "nonsense"]) {
-    const chosen = selectCapability({ action }, context, otito);
+    const chosen = selectCapability({ action }, context, solumbe);
     assert.ok(names.has(chosen.capability), `${action} selected ${chosen.capability}, which is not in the catalog`);
   }
 });
 
-// This one is not about otito moving. It is about money.
+// This one is not about solumbe moving. It is about money.
 //
 // TYPESAFE_API_KEY is now exported on this machine, and `generateRoute` calls
 // Jev whenever a key is present and `offline` is not explicitly true. Every

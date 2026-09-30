@@ -135,7 +135,7 @@ test("the canvas page and its assets are served", async () => {
   await withServer(async ({ url }) => {
     const page = await fetch(url);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /Otito Realtime Canvas/);
+    assert.match(await page.text(), /Solumbe Realtime Canvas/);
 
     const styles = await fetch(`${url}/canvas.css`);
     assert.equal(styles.status, 200);
@@ -178,7 +178,7 @@ test("an ingested request runs the pipeline and streams every stage", async () =
   });
 });
 
-test("an ingested event cannot choose which repository otito reads", async () => {
+test("an ingested event cannot choose which repository solumbe reads", async () => {
   await withServer(async ({ url }) => {
     const response = await fetch(`${url}/ingest`, {
       method: "POST",

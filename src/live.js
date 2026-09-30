@@ -38,7 +38,7 @@ export function buildPrompt({ request, intent, context }) {
   return [
     `Request: ${request}`,
     `Classified action: ${intent?.action ?? "unknown"}`,
-    files.length ? `Files otito flagged as most relevant (paths only, contents not shown):\n${files.join("\n")}` : "No files were flagged as relevant.",
+    files.length ? `Files solumbe flagged as most relevant (paths only, contents not shown):\n${files.join("\n")}` : "No files were flagged as relevant.",
     risks.length ? `Risk flags: ${risks.join(", ")}` : "No risk flags.",
     "Say how you would approach this request. Refer only to the paths above; do not invent files.",
   ].join("\n\n");

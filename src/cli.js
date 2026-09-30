@@ -119,7 +119,7 @@ async function main() {
   if (command === "serve") {
     const canvas = createCanvasServer({ repo, logPath, offline: flags.online !== true });
     const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
-    process.stdout.write(`otito canvas on ${url}\n  repo: ${repo}\n  log:  ${logPath ?? "(not writing a stage log; pass --log <file>)"}\n`);
+    process.stdout.write(`solumbe canvas on ${url}\n  repo: ${repo}\n  log:  ${logPath ?? "(not writing a stage log; pass --log <file>)"}\n`);
     process.stdout.write('  ingest: POST /ingest {"request":"…"}  ·  ws://…/ws  ·  stream: GET /events\n');
     if (flags.demo) {
       for (const request of DEMO_REQUESTS) canvas.submit(request, "demo");
@@ -147,12 +147,12 @@ async function main() {
 
   if (command === "replay") {
     const file = positional[1];
-    if (!file) throw new Error("replay needs a stage log: otito-canvas replay .otito/canvas.jsonl");
+    if (!file) throw new Error("replay needs a stage log: otito-canvas replay .solumbe/canvas.jsonl");
     const bus = new EventBus({ buffer: 5000 });
     if (flags.serve) {
       const canvas = createCanvasServer({ repo, bus });
       const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT) });
-      process.stdout.write(`otito canvas on ${url}, replaying ${file}\n`);
+      process.stdout.write(`solumbe canvas on ${url}, replaying ${file}\n`);
     } else {
       bus.subscribe((event) => printStage(event));
     }
@@ -164,14 +164,14 @@ async function main() {
   if (command === "usage") {
     const bus = new EventBus({ buffer: 5000 });
     const file = flags.file ? String(flags.file) : usageLogPath();
-    if (!fs.existsSync(file)) throw new Error(`no otito usage log at ${file}. Enable it with \`otito telemetry on\`.`);
+    if (!fs.existsSync(file)) throw new Error(`no solumbe usage log at ${file}. Enable it with \`solumbe telemetry on\`.`);
     if (flags.serve) {
       const canvas = createCanvasServer({ repo, bus });
       const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT) });
-      process.stdout.write(`otito canvas on ${url}, showing ${file}\n`);
+      process.stdout.write(`solumbe canvas on ${url}, showing ${file}\n`);
     }
     const mapped = replayUsage({ bus, file, limit: Number(flags.limit ?? 200) });
-    process.stdout.write(`mapped ${mapped.runs} otito command(s) from ${mapped.file}\n`);
+    process.stdout.write(`mapped ${mapped.runs} solumbe command(s) from ${mapped.file}\n`);
     process.stdout.write("  tier, lane, tokens and cost are not recorded in that log and show as not measured\n");
     if (!flags.serve) for (const event of bus.recent.slice(-10)) printStage(event);
     return;
@@ -179,13 +179,13 @@ async function main() {
 
   process.stdout.write(
     [
-      "otito-canvas — an observable surface for otito's own decisions",
+      "otito-canvas — an observable surface for solumbe's own decisions",
       "",
       "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live [provider]]",
       '  emit    "<request>" [--repo .] [--log file] [--json] [--live [provider]]',
       "  demo    [--repo .] [--log file] [--live [provider]]  run the built-in request corpus",
       "  replay  <log.jsonl> [--speed 1] [--serve]",
-      "  usage   [--file ~/.otito/usage.jsonl] [--limit 200] [--serve]",
+      "  usage   [--file ~/.solumbe/usage.jsonl] [--limit 200] [--serve]",
       "",
       "Every command is offline by default: the model lanes are simulated. --live (ANTHROPIC_API_KEY) or --live deepseek (DEEPSEEK_API_KEY) makes them real and spends tokens.",
       "",

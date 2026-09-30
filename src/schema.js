@@ -1,13 +1,13 @@
 // The stage-event schema. One record per pipeline stage, appended to a log and
 // fanned out to the canvas.
 //
-// Two rules the whole package inherits from otito, and neither is decoration:
+// Two rules the whole package inherits from solumbe, and neither is decoration:
 //
 //   1. A number is either MEASURED or it is `null`. There is no estimated
 //      latency, no assumed token count, no derived cost standing in for a
 //      billed one. `null` renders as "not measured" on the canvas, never as 0.
 //   2. Every stage says what KIND of thing produced it. `deterministic` came
-//      out of otito and is replayable from repository state; `model` came from
+//      out of solumbe and is replayable from repository state; `model` came from
 //      a vendor call that really happened; `simulated` came from a stand-in
 //      that made no call at all. Collapsing the last two is how a demo starts
 //      lying about what it proved.
@@ -27,7 +27,7 @@ export const STAGES = /** @type {const} */ ([
   "received", // an event arrived from a transport
   "classify", // what is being asked for
   "context", // what the repository says that request touches
-  "capability", // which otito capability answers it
+  "capability", // which solumbe capability answers it
   "route", // which model tier should spend on it
   "execute", // the capability ran
   "validate", // the output was checked

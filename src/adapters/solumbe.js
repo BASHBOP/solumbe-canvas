@@ -1,13 +1,13 @@
-// The read-only adapter into otito.
+// The read-only adapter into solumbe.
 //
-// This package is an OBSERVER of otito, not a participant in it. Everything
-// here calls otito's exported functions, reads what comes back, and writes
-// nothing otito will later read. That is the same boundary the model router
+// This package is an OBSERVER of solumbe, not a participant in it. Everything
+// here calls solumbe's exported functions, reads what comes back, and writes
+// nothing solumbe will later read. That is the same boundary the model router
 // draws in docs/18-model-routing: a surface that watches the gate must never
 // become an input to it.
 //
-// otito is imported lazily so that a canvas can boot, serve its page and
-// explain the problem when otito is missing, instead of dying at import time
+// solumbe is imported lazily so that a canvas can boot, serve its page and
+// explain the problem when solumbe is missing, instead of dying at import time
 // with a resolver stack trace.
 
 /** @type {any} */
@@ -16,34 +16,34 @@ let cached = null;
 /**
  * @returns {Promise<any>}
  */
-export async function loadOtito() {
+export async function loadSolumbe() {
   if (cached) return cached;
   try {
     const [impact, ax, route, mcp, context] = await Promise.all([
-      import("@bashbop/otito/src/lib/impact.js"),
-      import("@bashbop/otito/src/lib/ax.js"),
-      import("@bashbop/otito/src/lib/model-route.js"),
-      import("@bashbop/otito/src/lib/mcp.js"),
-      import("@bashbop/otito/src/lib/context-engine.js"),
+      import("@bashbop/solumbe/src/lib/impact.js"),
+      import("@bashbop/solumbe/src/lib/ax.js"),
+      import("@bashbop/solumbe/src/lib/model-route.js"),
+      import("@bashbop/solumbe/src/lib/mcp.js"),
+      import("@bashbop/solumbe/src/lib/context-engine.js"),
     ]);
     cached = { impact, ax, route, mcp, context };
     return cached;
   } catch (error) {
     throw new Error(
-      `otito could not be loaded: ${/** @type {any} */ (error)?.message ?? error}\n` +
-        "The canvas reads otito's own libraries. Install it (`npm i @bashbop/otito`) " +
-        "or link a checkout (`npm run link:otito`).",
+      `solumbe could not be loaded: ${/** @type {any} */ (error)?.message ?? error}\n` +
+        "The canvas reads solumbe's own libraries. Install it (`npm i @bashbop/solumbe`) " +
+        "or link a checkout (`npm run link:solumbe`).",
     );
   }
 }
 
 /** Only for tests: drop the memoised modules. */
-export function resetOtito() {
+export function resetSolumbe() {
   cached = null;
 }
 
 /**
- * Verbs otito's own request surface sees most, mapped to the action the rest of
+ * Verbs solumbe's own request surface sees most, mapped to the action the rest of
  * the pipeline branches on. A request matching nothing is `change`, which is
  * the honest default: something is being altered, we cannot say what kind.
  */
@@ -57,15 +57,15 @@ const ACTIONS = [
 ];
 
 /**
- * Classify a request using otito's own tokenizer, so the canvas and otito agree
+ * Classify a request using solumbe's own tokenizer, so the canvas and solumbe agree
  * on what a word is. Deterministic and explainable: every classification
  * carries the terms that produced it.
  * @param {string} request
- * @param {any} otito
+ * @param {any} solumbe
  */
-export function classifyRequest(request, otito) {
+export function classifyRequest(request, solumbe) {
   const text = String(request ?? "").toLowerCase();
-  const weighted = otito.impact.weightedQueryTerms(request);
+  const weighted = solumbe.impact.weightedQueryTerms(request);
   const terms = [...weighted.entries()]
     .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
     .slice(0, 8)
@@ -91,18 +91,18 @@ export function classifyRequest(request, otito) {
 }
 
 /**
- * The repository half: what otito believes this request touches. One impact
+ * The repository half: what solumbe believes this request touches. One impact
  * pass, reused downstream so the pipeline never pays for it twice.
  * @param {string} request
  * @param {{ repo?: string, top?: number }} [options]
  */
 export async function inspectContext(request, options = {}) {
-  const otito = await loadOtito();
+  const solumbe = await loadSolumbe();
   const repo = options.repo ?? ".";
   const top = options.top ?? 8;
-  const impact = otito.impact.generateImpact(request, { path: repo, top }).data;
-  const ax = otito.ax.generateAxScore(request, { path: repo, top, impact });
-  const signals = otito.route.signalsFrom(impact, ax);
+  const impact = solumbe.impact.generateImpact(request, { path: repo, top }).data;
+  const ax = solumbe.ax.generateAxScore(request, { path: repo, top, impact });
+  const signals = solumbe.route.signalsFrom(impact, ax);
   return {
     impact,
     ax,
@@ -125,9 +125,9 @@ export async function inspectContext(request, options = {}) {
 }
 
 /**
- * Which otito capability answers this request. The mapping is a judgement and
+ * Which solumbe capability answers this request. The mapping is a judgement and
  * says so; what is NOT a judgement is the catalog it draws from — every name
- * returned is checked against otito's real MCP tool list, so this cannot drift
+ * returned is checked against solumbe's real MCP tool list, so this cannot drift
  * into recommending a tool that no longer exists.
  */
 const CAPABILITY_BY_ACTION = {
@@ -145,10 +145,10 @@ const FALLBACK_CAPABILITY = "context_pack";
 /**
  * @param {{ action: string }} intent
  * @param {{ summary: { riskPaths: string[] } }} context
- * @param {any} otito
+ * @param {any} solumbe
  */
-export function selectCapability(intent, context, otito) {
-  const catalog = new Map(otito.mcp.tools.map((/** @type {any} */ tool) => [tool.name, tool]));
+export function selectCapability(intent, context, solumbe) {
+  const catalog = new Map(solumbe.mcp.tools.map((/** @type {any} */ tool) => [tool.name, tool]));
   let name = CAPABILITY_BY_ACTION[/** @type {keyof typeof CAPABILITY_BY_ACTION} */ (intent.action)] ?? FALLBACK_CAPABILITY;
   let why = `action "${intent.action}"`;
 
@@ -162,7 +162,7 @@ export function selectCapability(intent, context, otito) {
   let fellBack = false;
   if (!catalog.has(name)) {
     fellBack = true;
-    why = `${name} is not in this otito's tool catalog; fell back`;
+    why = `${name} is not in this solumbe's tool catalog; fell back`;
     name = FALLBACK_CAPABILITY;
   }
 
@@ -185,8 +185,8 @@ export function selectCapability(intent, context, otito) {
  * @param {{ repo?: string, top?: number, offline?: boolean, apiKey?: string }} [options]
  */
 export async function routeRequest(request, options = {}) {
-  const otito = await loadOtito();
-  return otito.route.generateRoute(request, {
+  const solumbe = await loadSolumbe();
+  return solumbe.route.generateRoute(request, {
     path: options.repo ?? ".",
     top: options.top ?? 8,
     // Offline unless a caller explicitly opts into a vendor call AND supplies a
