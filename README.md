@@ -18,6 +18,7 @@ So the canvas is an **observer, not a participant**. It imports solumbe's librar
 
 ```bash
 npm install                 # pulls @bashbop/solumbe from npm
+npm run link:solumbe        # optional: use a local checkout (../solumbe, or SOLUMBE_DIR)
 node src/cli.js serve --repo /path/to/a/repo --log .solumbe/canvas.jsonl --demo
 ```
 
