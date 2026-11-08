@@ -1511,6 +1511,18 @@ marker .arrow-live {
   color: var(--muted);
   font-size: 12px;
 }
+.agent-auto {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.agent-auto label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
 .agent-note code,
 .agent-meta code {
   font: 11px var(--mono);

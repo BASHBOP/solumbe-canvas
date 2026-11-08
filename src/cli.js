@@ -121,16 +121,24 @@ async function main() {
   if (command === "serve" || command === "emit" || command === "demo") await maybeGoLive(flags);
 
   if (command === "serve") {
-    const canvas = createCanvasServer({ repo, logPath, offline: flags.online !== true, agents: flags.agents === true });
+    // --auto-launch implies --agents: there is nothing to launch without them.
+    const autoLaunch = flags["auto-launch"] === true;
+    const agentsOn = flags.agents === true || autoLaunch;
+    const canvas = createCanvasServer({ repo, logPath, offline: flags.online !== true, agents: agentsOn, autoLaunch });
     const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
     process.stdout.write(`solumbe canvas on ${url}\n  repo: ${repo}\n  log:  ${logPath ?? "(not writing a stage log; pass --log <file>)"}\n`);
     process.stdout.write('  ingest: POST /ingest {"request":"…"}  ·  ws://…/ws  ·  stream: GET /events\n');
-    if (flags.agents === true) {
+    if (agentsOn) {
       const available = canvas.agents?.status().available ?? {};
       process.stdout.write(
         `  AGENTS on: the canvas can launch ${Object.entries(available)
           .map(([name, found]) => `${name}${found ? "" : " (not found)"}`)
           .join(", ")} in a worktree per run under ${canvas.agents?.worktreeRoot}. They edit files there; nothing is committed or pushed.\n`,
+      );
+      process.stdout.write(
+        autoLaunch
+          ? "  AUTO-LAUNCH on: each finished run that reads as an edit request launches the router's pick without a click. Turn it off from the Agent panel.\n"
+          : "  auto-launch off: launches wait for a click. Pass --auto-launch, or use the Agent panel switch, to change that.\n",
       );
     }
     if (flags.demo) {
@@ -193,7 +201,7 @@ async function main() {
     [
       "solumbe-canvas — an observable surface for solumbe's own decisions",
       "",
-      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live [provider]] [--agents]",
+      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live [provider]] [--agents] [--auto-launch]",
       '  emit    "<request>" [--repo .] [--log file] [--json] [--live [provider]]',
       "  demo    [--repo .] [--log file] [--live [provider]]  run the built-in request corpus",
       "  replay  <log.jsonl> [--speed 1] [--serve]",

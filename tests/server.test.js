@@ -449,6 +449,78 @@ test("a finished run can launch its picked agent; cross-site requests cannot", a
   }
 });
 
+test("auto-launch: the router's pick launches without a click, gated, switchable, and a refusal is published", async () => {
+  /** @type {any[]} */
+  const launches = [];
+  let answer = { ok: true, status: 202 };
+  const agentManager = /** @type {any} */ ({
+    launch: async (/** @type {any} */ input) => {
+      launches.push(input);
+      return { ...answer, agent: input.agent };
+    },
+    cancel: () => ({ ok: false, status: 404 }),
+    status: () => ({ enabled: true, running: 0, limit: 2, available: { claude: true, codex: true } }),
+    stopAll: () => {},
+    worktreeRoot: "/tmp/x",
+  });
+  const canvas = createCanvasServer({ repo, agentManager, autoLaunch: true });
+  const { url } = await canvas.listen({ port: 0 });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+  const finish = async (/** @type {string} */ request) => {
+    const { id } = canvas.submit(request, "test");
+    const events = await collectEvents(url, (seen) => seen.some((event) => event.id === id && event.stage === "result"));
+    await settle();
+    return { id, route: events.find((event) => event.id === id && event.stage === "route") };
+  };
+  const json = { "content-type": "application/json" };
+  try {
+    assert.equal((await (await fetch(`${url}/health`)).json()).agents.auto, true);
+
+    const task = await finish("fix the session cookie in auth middleware");
+    assert.equal(task.route.data.autoLaunch.launch, true, "the decision travels on the route stage");
+    assert.equal(launches.length, 1, "a passing run launches with no click");
+    assert.equal(launches[0].agent, task.route.data.agent.agent, "the router's pick is what launches");
+    assert.equal(launches[0].auto, true);
+
+    const reply = await finish("yes do it");
+    assert.equal(reply.route.data.autoLaunch.launch, false);
+    assert.equal(launches.length, 1, "a reply is not launched");
+
+    answer = { ok: false, status: 429, error: "2 agents already running (limit 2)" };
+    const { id } = canvas.submit("fix the login redirect in auth middleware", "test");
+    const events = await collectEvents(url, (seen) => seen.some((event) => event.id === id && event.stage === "agent"));
+    const refused = events.find((event) => event.id === id && event.stage === "agent");
+    assert.equal(refused.data.phase, "auto-refused");
+    assert.match(refused.data.error, /limit 2/);
+    answer = { ok: true, status: 202 };
+
+    assert.equal(
+      (await fetch(`${url}/agents/auto`, { method: "POST", headers: { ...json, origin: "http://evil.example" }, body: '{"on":false}' })).status,
+      403,
+    );
+    assert.equal((await fetch(`${url}/agents/auto`, { method: "POST", headers: json, body: '{"on":"no"}' })).status, 400);
+    const off = await fetch(`${url}/agents/auto`, { method: "POST", headers: json, body: '{"on":false}' });
+    assert.deepEqual(await off.json(), { ok: true, auto: false });
+    const before = launches.length;
+    await finish("fix the password reset email in auth middleware");
+    assert.equal(launches.length, before, "with the switch off, nothing launches on its own");
+  } finally {
+    await canvas.close();
+  }
+});
+
+test("auto-launch is never on without agents", async () => {
+  const canvas = createCanvasServer({ repo, autoLaunch: true });
+  const { url } = await canvas.listen({ port: 0 });
+  try {
+    assert.equal((await (await fetch(`${url}/health`)).json()).agents.auto, false);
+    const flip = await fetch(`${url}/agents/auto`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"on":true}' });
+    assert.equal(flip.status, 403);
+  } finally {
+    await canvas.close();
+  }
+});
+
 test("evidence: a stored screenshot is served as an image; any other name is refused", async () => {
   const fs = await import("node:fs");
   const os = await import("node:os");

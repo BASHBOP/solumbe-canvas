@@ -112,6 +112,37 @@ export function pickAgent({ intent, context, routing }) {
   return { agent, label: AGENTS[agent].label, model: modelFor(agent, tier), tier, rule, why, alternative: agent === "claude" ? "codex" : "claude" };
 }
 
+/** Actions that ask for an edit. Anything else (explain, review, or no verb matched) is not auto-launched. */
+const AUTO_LAUNCH_ACTIONS = new Set(["fix", "add", "migrate", "remove"]);
+/** A request shorter than this reads as a reply ("yes", "do it"), which an agent cannot place. */
+export const AUTO_LAUNCH_MIN_WORDS = 4;
+const QUESTION_START = /^(what|why|how|where|when|who|which|can|could|does|do|is|are|should|would|will)\b/i;
+
+/**
+ * Whether the auto-launch switch, when on, would launch the picked agent for
+ * this run. The router picks WHICH agent; this decides WHETHER, because every
+ * prompt reaches the canvas, and most are replies, questions or chat that no
+ * agent should be handed. Deterministic, and the reason travels with the run.
+ * @param {{ request: string, intent?: any, context?: any }} input
+ * @returns {{ launch: boolean, reason: string }}
+ */
+export function autoLaunchDecision({ request, intent, context }) {
+  const text = String(request ?? "").trim();
+  const words = text.split(/\s+/).filter(Boolean).length;
+  const action = String(intent?.action ?? "change");
+  const candidates = Number(context?.summary?.candidates ?? 0);
+  if (words < AUTO_LAUNCH_MIN_WORDS)
+    return { launch: false, reason: `only ${words} word${words === 1 ? "" : "s"}: reads as a reply to a conversation the agent cannot see` };
+  if (text.endsWith("?") || QUESTION_START.test(text)) return { launch: false, reason: "reads as a question, not a change request" };
+  if (!AUTO_LAUNCH_ACTIONS.has(action))
+    return {
+      launch: false,
+      reason: action === "change" ? "no action verb matched, so solumbe cannot tell what is being asked" : `action "${action}" is not an edit`,
+    };
+  if (candidates === 0) return { launch: false, reason: "solumbe ranked no files for it" };
+  return { launch: true, reason: `${action} request, ${candidates} candidate file${candidates === 1 ? "" : "s"}` };
+}
+
 /**
  * @param {AgentName} agent
  * @param {string} tier
@@ -524,6 +555,7 @@ export function linkDependencies(repo, worktree) {
  * @property {AgentName} [picked] what pickAgent chose, recorded beside what was launched
  * @property {any} [context] the context stage's summary (paths and risk flags)
  * @property {string[]} [earlier] requests the same source sent just before this one, oldest first
+ * @property {boolean} [auto] launched by the auto-launch switch rather than a click
  */
 
 /**
@@ -587,7 +619,7 @@ export function createAgentManager(options) {
     active.set(input.id, record);
     launched.add(input.id);
 
-    const base = { agent, label: AGENTS[agent].label, model, picked: input.picked ?? null, branch, worktree };
+    const base = { agent, label: AGENTS[agent].label, model, picked: input.picked ?? null, auto: input.auto === true, branch, worktree };
     /** @param {{ status?: "ok"|"error"|"skipped", tokens?: number|null, data: Record<string, any> }} event */
     const publish = (event) =>
       bus.publish(

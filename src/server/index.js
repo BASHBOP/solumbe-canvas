@@ -16,6 +16,11 @@
 // run. That endpoint edits files (in a worktree of its own), so it refuses
 // anything a browser on another origin could send: it wants a JSON body, a
 // loopback Host header, and either no Origin or this server's own.
+//
+// With `autoLaunch` also on, a finished run launches the agent the router
+// picked without a click, when the run passes autoLaunchDecision's gates (an
+// edit request, not a reply or a question, with files ranked). The switch can
+// be flipped at runtime from the Agent panel; it is off unless asked for.
 
 import fs from "node:fs";
 import http from "node:http";
@@ -25,7 +30,7 @@ import { fileURLToPath } from "node:url";
 import { AGENT_NAMES, EVIDENCE_TYPES, createAgentManager } from "../agents.js";
 import { EventBus } from "../bus.js";
 import { runPipeline } from "../pipeline.js";
-import { newRunId } from "../schema.js";
+import { newRunId, stageEvent } from "../schema.js";
 import { handleUpgrade } from "./websocket.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -76,13 +81,15 @@ export function earlierRequests(log, id, options = {}) {
 const CONTENT_TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
 
 /**
- * @param {{ bus?: EventBus, repo?: string, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, agentManager?: ReturnType<typeof createAgentManager> }} [options]
+ * @param {{ bus?: EventBus, repo?: string, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, autoLaunch?: boolean, agentManager?: ReturnType<typeof createAgentManager> }} [options]
  */
 export function createCanvasServer(options = {}) {
   const bus = options.bus ?? new EventBus({ logPath: options.logPath ?? null, buffer: SERVER_BUFFER });
   const repo = path.resolve(options.repo ?? ".");
   // Launching agents is opt-in: no manager, no launch endpoint that does anything.
   const agents = options.agentManager ?? (options.agents ? createAgentManager({ bus, repo }) : null);
+  /** Off unless asked for, and never on without agents. */
+  const auto = { on: Boolean(options.autoLaunch && agents), launched: 0, skipped: 0, refused: 0 };
   /** @type {Map<string, { request: string, source: string, pick: any, context: any, earlier: string[] }>} run id -> what a launch needs */
   const launchable = new Map();
   /** @type {{ id: string, request: string, source: string, at: number }[]} accepted requests, oldest first */
@@ -124,7 +131,8 @@ export function createCanvasServer(options = {}) {
           const routed = /** @type {any} */ (result).routing;
           const context = /** @type {any} */ (result).context;
           if (routed && context) {
-            const pick = result.events.find((event) => event.stage === "route")?.data?.agent ?? null;
+            const routeData = result.events.find((event) => event.stage === "route")?.data;
+            const pick = routeData?.agent ?? null;
             launchable.set(job.id, {
               request: job.request,
               source: job.source,
@@ -133,6 +141,7 @@ export function createCanvasServer(options = {}) {
               earlier: earlierRequests(requestLog, job.id),
             });
             if (launchable.size > LAUNCHABLE_RUNS) launchable.delete(/** @type {string} */ (launchable.keys().next().value));
+            if (auto.on && pick) autoLaunchRun(job.id, routeData?.autoLaunch);
           }
         })
         .catch(() => {
@@ -143,6 +152,48 @@ export function createCanvasServer(options = {}) {
           pump();
         });
     }
+  }
+
+  /**
+   * Launch the router's pick for a finished run, if the run passed the gates.
+   * A gated-out run is only counted: its decision is already on its route
+   * stage. A launch the manager refuses before starting (limit reached, CLI
+   * missing) is published, so the run says why nothing ran.
+   * @param {string} id
+   * @param {{ launch: boolean, reason: string }|undefined} decision
+   */
+  function autoLaunchRun(id, decision) {
+    const run = launchable.get(id);
+    if (!agents || !run?.pick) return;
+    if (!decision?.launch) {
+      auto.skipped += 1;
+      return;
+    }
+    const agent = run.pick.agent;
+    agents
+      .launch({ id, request: run.request, source: run.source, agent, picked: agent, context: run.context, earlier: run.earlier, auto: true })
+      .then((outcome) => {
+        if (outcome.ok) {
+          auto.launched += 1;
+          return;
+        }
+        auto.refused += 1;
+        // 500s (no worktree, no process) were already published by the launch.
+        if (outcome.status === 500) return;
+        bus.publish(
+          stageEvent({
+            id,
+            stage: "agent",
+            kind: "deterministic",
+            source: run.source,
+            status: "skipped",
+            data: { phase: "auto-refused", agent, auto: true, error: outcome.error ?? `refused (${outcome.status})` },
+          }),
+        );
+      })
+      .catch(() => {
+        auto.refused += 1;
+      });
   }
 
   /**
@@ -225,7 +276,9 @@ export function createCanvasServer(options = {}) {
         queue: queue.length,
         running,
         stats,
-        agents: agents ? agents.status() : { enabled: false },
+        agents: agents
+          ? { ...agents.status(), auto: auto.on, autoStats: { launched: auto.launched, skipped: auto.skipped, refused: auto.refused } }
+          : { enabled: false, auto: false },
         dropped: bus.dropped,
         logPath: bus.logPath,
       });
@@ -266,6 +319,18 @@ export function createCanvasServer(options = {}) {
         return sendJson(res, outcome.accepted ? 202 : 400, { ok: outcome.accepted, ...outcome, repo });
       });
       return undefined;
+    }
+
+    // The auto-launch switch. It starts agents, so it gets the launch endpoint's guards.
+    if (req.method === "POST" && url.pathname === "/agents/auto") {
+      if (!agents) return sendJson(res, 403, { ok: false, error: "launching agents is off. Restart the canvas with --agents to turn it on." });
+      const refused = refuseCrossSite(req);
+      if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
+      return readJson(req, res, (body) => {
+        if (typeof body.on !== "boolean") return sendJson(res, 400, { ok: false, error: 'body must be {"on": true|false}' });
+        auto.on = body.on;
+        return sendJson(res, 200, { ok: true, auto: auto.on });
+      });
     }
 
     // A screenshot an agent took or left behind. Read-only, images only, and the
