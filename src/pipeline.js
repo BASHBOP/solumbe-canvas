@@ -33,6 +33,7 @@ export const DEFAULT_RETRIES = 1;
  * @property {string} [apiKey]
  * @property {number} [retries] extra attempts for the execute stage
  * @property {string|null} [tool] the solumbe tool call that delivered it, when an MCP host forwarded one
+ * @property {{ id: string }|null} [session] the Claude Code session it came from; only the id is published
  */
 
 /**
@@ -94,7 +95,12 @@ export async function runPipeline(request, options) {
   /** @type {"deterministic"|"model"|"simulated"} */
   let executionKind = "deterministic";
 
-  emit({ stage: "received", kind: "deterministic", latencyMs: 0, data: { request, repo, source, tool: options.tool ?? null } });
+  emit({
+    stage: "received",
+    kind: "deterministic",
+    latencyMs: 0,
+    data: { request, repo, source, tool: options.tool ?? null, session: options.session ? { id: options.session.id } : null },
+  });
 
   try {
     const solumbe = await loadSolumbe();

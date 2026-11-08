@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -568,4 +569,43 @@ test("earlierRequests: same source, before the run, inside the window, oldest fi
   assert.deepEqual(earlierRequests(log, "r6", { windowMs: 1_000 }), ["one", "two", "three"]);
   assert.deepEqual(earlierRequests(log, "r1"), []);
   assert.deepEqual(earlierRequests(log, "missing"), []);
+});
+
+test("a Claude Code session sent with a prompt travels to the launch; only its id is published; a bad one is dropped", async () => {
+  /** @type {any[]} */
+  const launches = [];
+  const agentManager = /** @type {any} */ ({
+    launch: async (/** @type {any} */ input) => {
+      launches.push(input);
+      return { ok: true, status: 202, agent: input.agent };
+    },
+    cancel: () => ({ ok: false, status: 404 }),
+    status: () => ({ enabled: true, running: 0, limit: 2, available: { claude: true, codex: true } }),
+    stopAll: () => {},
+    worktreeRoot: "/tmp/x",
+  });
+  const canvas = createCanvasServer({ repo, agentManager });
+  const { url } = await canvas.listen({ port: 0 });
+  const id = "0d7c1a52-3b9e-4c1f-8a6d-2f4e5b6c7d8e";
+  const transcript = path.join(os.homedir(), ".claude", "projects", "-x", `${id}.jsonl`);
+  const ingest = (/** @type {any} */ body) =>
+    fetch(`${url}/ingest`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((response) => response.json());
+  try {
+    const good = await ingest({ request: "fix the session cookie in auth middleware", source: "claude-code", session: { id, transcript } });
+    const bad = await ingest({ request: "fix the login redirect in auth middleware", source: "claude-code", session: { id, transcript: "/etc/passwd" } });
+    const events = await collectEvents(url, (seen) => [good.id, bad.id].every((runId) => seen.some((event) => event.id === runId && event.stage === "result")));
+    const received = (/** @type {string} */ runId) => events.find((event) => event.id === runId && event.stage === "received");
+    assert.deepEqual(received(good.id).data.session, { id }, "the id is shown; the transcript path stays on the server");
+    assert.equal(received(bad.id).data.session, null, "a path outside ~/.claude/projects is not a session");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const launch = (/** @type {string} */ runId) =>
+      fetch(`${url}/runs/${runId}/launch`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    await launch(good.id);
+    await launch(bad.id);
+    assert.deepEqual(launches[0].session, { id, transcript });
+    assert.equal(launches[1].session, null);
+  } finally {
+    await canvas.close();
+  }
 });

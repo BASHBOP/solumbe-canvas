@@ -19,6 +19,11 @@
 //     servers, so the solumbe server is passed back with `--mcp-config`.
 //   - The worktree gets the main checkout's installed dependencies as links,
 //     so the agent can run the project's checks without installing anything.
+//   - A run that came from a Claude Code session carries that session. Claude
+//     resumes a FORK of it (`--resume <id> --fork-session`), so the agent has
+//     the whole conversation and the original session is never written to.
+//     Codex, which cannot resume a Claude session, gets the last turns of the
+//     transcript in its prompt instead.
 //   - The same honesty rules as the rest of the package: tokens are what the
 //     agent reported, cost stays null, and a CLI's own cost estimate travels in
 //     `data` labelled as the CLI's, never as `costUsd`.
@@ -154,6 +159,94 @@ export function modelFor(agent, tier) {
   return map[/** @type {keyof typeof map} */ (tier)] ?? map.mid;
 }
 
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A Claude Code session as the prompt hook forwards it, or null. `/ingest` is
+ * unauthenticated (loopback only), and the transcript is a file the canvas will
+ * read, so the path must be `<id>.jsonl` under `~/.claude/projects/`: a caller
+ * cannot point it at anything else on the disk.
+ * @param {unknown} raw `{ id, transcript }`
+ * @param {{ home?: string }} [options]
+ * @returns {{ id: string, transcript: string }|null}
+ */
+export function claudeSession(raw, options = {}) {
+  if (!raw || typeof raw !== "object") return null;
+  const { id, transcript } = /** @type {any} */ (raw);
+  if (typeof id !== "string" || !SESSION_ID.test(id) || typeof transcript !== "string" || !path.isAbsolute(transcript)) return null;
+  const projects = path.join(options.home ?? os.homedir(), ".claude", "projects");
+  const resolved = path.resolve(transcript);
+  if (!resolved.startsWith(projects + path.sep) || path.basename(resolved) !== `${id}.jsonl`) return null;
+  return { id, transcript: resolved };
+}
+
+/** Transcript turns carried into a prompt, and the most text they may add. */
+export const TRANSCRIPT_TURNS = 12;
+export const TRANSCRIPT_CHARS = 6000;
+/** Only the end of a transcript is read: a long session's file runs to megabytes. */
+const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
+
+/**
+ * The last turns of a Claude Code transcript as plain text: what the person
+ * typed and what Claude said. Tool calls, tool results, attachments and
+ * harness-injected messages (`<system-reminder>`, `<command-name>`, …) are
+ * left out. Each turn is clipped, and the oldest are dropped first to stay
+ * within `maxChars`. A missing or unreadable file gives [].
+ * @param {string} file
+ * @param {{ maxTurns?: number, maxChars?: number }} [options]
+ * @returns {{ role: "user"|"assistant", text: string }[]}
+ */
+export function transcriptExcerpt(file, options = {}) {
+  const maxTurns = options.maxTurns ?? TRANSCRIPT_TURNS;
+  const maxChars = options.maxChars ?? TRANSCRIPT_CHARS;
+  let raw;
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const size = fs.fstatSync(fd).size;
+      const length = Math.min(size, TRANSCRIPT_TAIL_BYTES);
+      const buffer = Buffer.alloc(length);
+      fs.readSync(fd, buffer, 0, length, size - length);
+      raw = buffer.toString("utf8");
+      // A tail read starts mid-line; that partial first line is not a record.
+      if (length < size) raw = raw.slice(raw.indexOf("\n") + 1);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return [];
+  }
+  /** @type {{ role: "user"|"assistant", text: string }[]} */
+  const turns = [];
+  for (const line of raw.split("\n")) {
+    /** @type {any} */
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if ((record?.type !== "user" && record?.type !== "assistant") || record.isMeta || record.isSidechain) continue;
+    const content = record.message?.content;
+    const text = (
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content
+              .filter((/** @type {any} */ block) => block?.type === "text" && typeof block.text === "string")
+              .map((/** @type {any} */ block) => block.text)
+              .join("\n")
+          : ""
+    ).trim();
+    if (!text || text.startsWith("<")) continue; // empty, or injected by the harness rather than said
+    turns.push({ role: record.type, text: clip(text, 700) });
+  }
+  const kept = turns.slice(-maxTurns);
+  let total = kept.reduce((sum, turn) => sum + turn.text.length, 0);
+  while (kept.length > 1 && total > maxChars) total -= /** @type {{ text: string }} */ (kept.shift()).text.length;
+  return kept;
+}
+
 /**
  * The instruction an agent receives. Paths only: solumbe's context is a hint
  * about where to look, not file contents.
@@ -163,14 +256,29 @@ export function modelFor(agent, tier) {
  * same source sent just before travel with it, labelled for what they are, and
  * the agent is told to stop rather than guess when the request still reads as
  * a reply it cannot place.
- * @param {{ request: string, context?: any, branch: string, earlier?: string[] }} input
+ *
+ * A run from a Claude Code session replaces those guesses with the real thing:
+ * a resumed fork already holds the conversation, so the prompt only says where
+ * the agent now is; a transcript excerpt is quoted as the conversation.
+ * @param {{ request: string, context?: any, branch: string, earlier?: string[], resumed?: boolean, transcript?: { role: string, text: string }[], repo?: string }} input
  */
-export function buildAgentPrompt({ request, context, branch, earlier = [] }) {
+export function buildAgentPrompt({ request, context, branch, earlier = [], resumed = false, transcript = [], repo }) {
   const files = (context?.topFiles ?? []).map((/** @type {any} */ file) => `- ${file.path ?? file}`);
   const risks = context?.riskPaths ?? [];
-  const before = earlier.map((text) => `- ${clip(text.replace(/\s+/g, " "), 300)}`);
+  const before = resumed || transcript.length ? [] : earlier.map((text) => `- ${clip(text.replace(/\s+/g, " "), 300)}`);
+  const quoted = resumed ? [] : transcript.map((turn) => `${turn.role === "user" ? "User" : "Claude"}: ${turn.text.replace(/\n{2,}/g, "\n")}`);
   return [
-    request,
+    resumed
+      ? [
+          "You are a fork of the conversation above, launched headless from the Solumbe canvas. The session you were forked from carries on separately; you will not hear from it or from the user.",
+          `Carry out the user's latest request in this new directory: ${request}`,
+          repo
+            ? `Paths in the conversation under ${repo} belong to the main checkout. Use the same relative paths here instead, and do not edit anything under ${repo}.`
+            : "Use paths relative to this directory, not the absolute paths the conversation used.",
+        ].join("\n")
+      : request,
+    "",
+    quoted.length ? `The Claude Code conversation this request came from (its last turns, oldest first, tool calls left out):\n${quoted.join("\n")}` : "",
     "",
     files.length ? `solumbe ranked these files as most relevant (paths only):\n${files.join("\n")}` : "solumbe ranked no files for this request.",
     risks.length ? `Risk flags: ${risks.join(", ")}` : "",
@@ -178,7 +286,9 @@ export function buildAgentPrompt({ request, context, branch, earlier = [] }) {
     before.length
       ? `Requests the same source sent to the canvas just before this one, oldest first. They may be the conversation this request answers, or come from another session:\n${before.join("\n")}`
       : "",
-    "If this request reads as a reply to a conversation you cannot see and its meaning is still unclear, do not guess: change nothing and say what you would need to know.",
+    resumed
+      ? ""
+      : "If this request reads as a reply to a conversation you cannot see and its meaning is still unclear, do not guess: change nothing and say what you would need to know.",
     "",
     `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. Make the change in this directory.`,
     "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
@@ -191,13 +301,15 @@ export function buildAgentPrompt({ request, context, branch, earlier = [] }) {
 /**
  * Command line for one agent. Exported so the tests can hold it still.
  * @param {AgentName} agent
- * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null }} input
+ * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null, resume?: string|null }} input
  *   mcpConfig: the `--mcp-config` JSON that hands Claude the solumbe server (see solumbeMcpConfig)
+ *   resume: a Claude Code session id to fork; the original session is never written to
  * @returns {string[]}
  */
-export function agentArgs(agent, { prompt, model, cwd, mcpConfig = null }) {
+export function agentArgs(agent, { prompt, model, cwd, mcpConfig = null, resume = null }) {
   if (agent === "claude") {
     return [
+      ...(resume ? ["--resume", resume, "--fork-session"] : []),
       "-p",
       prompt,
       "--output-format",
@@ -556,6 +668,7 @@ export function linkDependencies(repo, worktree) {
  * @property {any} [context] the context stage's summary (paths and risk flags)
  * @property {string[]} [earlier] requests the same source sent just before this one, oldest first
  * @property {boolean} [auto] launched by the auto-launch switch rather than a click
+ * @property {{ id: string, transcript: string }|null} [session] the Claude Code session the request came from (see claudeSession)
  */
 
 /**
@@ -657,8 +770,23 @@ export function createAgentManager(options) {
     }
     // Codex reads its MCP servers from ~/.codex/config.toml; only Claude loses them.
     const mcpConfig = agent === "claude" ? mcpConfigFor() : null;
-    const prompt = buildAgentPrompt({ request: input.request, context: input.context, branch, earlier: input.earlier });
-    const args = agentArgs(agent, { prompt, model, cwd: worktree, mcpConfig });
+    // Claude forks the session when its transcript is still on disk (that is
+    // where `--resume` finds it); anything else reads the transcript's tail.
+    const session = input.session ?? null;
+    const transcriptOnDisk = session ? fs.existsSync(session.transcript) : false;
+    const resume = agent === "claude" && transcriptOnDisk ? (session?.id ?? null) : null;
+    const transcript = session && !resume && transcriptOnDisk ? transcriptExcerpt(session.transcript) : [];
+    const sessionMode = resume ? "resume" : transcript.length ? "transcript" : null;
+    const prompt = buildAgentPrompt({
+      request: input.request,
+      context: input.context,
+      branch,
+      earlier: input.earlier,
+      resumed: Boolean(resume),
+      transcript,
+      repo,
+    });
+    const args = agentArgs(agent, { prompt, model, cwd: worktree, mcpConfig, resume });
     const env = {
       ...baseEnv,
       // Codex is a node script; a hook-started canvas may not have node on PATH.
@@ -682,7 +810,9 @@ export function createAgentManager(options) {
       data: {
         phase: "running",
         baseCommit,
-        command: `${AGENTS[agent].bin} ${args[0]} …`,
+        command: `${AGENTS[agent].bin} ${resume ? "--resume … --fork-session -p" : args[0]} …`,
+        // How the Claude Code conversation reached the agent: a forked session, its transcript's last turns, or not at all.
+        session: session ? { id: session.id, mode: sessionMode, turns: transcript.length || null } : null,
         dependenciesLinked: dependencies,
         solumbeMcp: agent === "claude" ? mcpConfig !== null : null,
       },
@@ -831,6 +961,8 @@ export function createAgentManager(options) {
         result: finalText ?? lastMessage,
         // Claude Code's own estimate from a price list, labelled as such. Not a billed figure.
         reportedCostUsd,
+        // A resumed fork's estimate also counts what the original session had already spent.
+        reportedCostIncludesSession: resume !== null,
         next: changed.length ? `cd ${worktree} && git diff` : null,
       };
       if (record.cancelled && !agentError && code !== 0) {

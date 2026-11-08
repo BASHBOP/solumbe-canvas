@@ -10,6 +10,7 @@ import path from "node:path";
 import {
   agentArgs,
   autoLaunchDecision,
+  claudeSession,
   buildAgentPrompt,
   createAgentManager,
   imagesIn,
@@ -19,6 +20,7 @@ import {
   pickAgent,
   resolveAgentBin,
   solumbeMcpConfig,
+  transcriptExcerpt,
 } from "../src/agents.js";
 import { EventBus } from "../src/bus.js";
 import { invalidReason } from "../src/schema.js";
@@ -456,4 +458,113 @@ test("screenshots from a tool result and image files in the worktree are stored 
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+// ── Claude Code session transfer ────────────────────────────────────────────
+
+const SESSION = "0d7c1a52-3b9e-4c1f-8a6d-2f4e5b6c7d8e";
+const sessionHome = () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-session-"));
+  const dir = path.join(home, ".claude", "projects", "-Users-me-dev-app");
+  fs.mkdirSync(dir, { recursive: true });
+  const transcript = path.join(dir, `${SESSION}.jsonl`);
+  const records = [
+    { type: "user", message: { content: "<command-name>/clear</command-name>" } },
+    { type: "user", message: { content: "the login page shows a blank screen after sign-in" } },
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "secret file contents" }] } },
+    { type: "assistant", message: { content: [{ type: "text", text: "The redirect drops the session cookie. I can fix the formatting too." }] } },
+    { type: "user", isMeta: true, message: { content: "meta, not said" } },
+    { type: "user", message: { content: "Yes, fix formatting" } },
+  ];
+  fs.writeFileSync(transcript, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+  return { home, transcript };
+};
+
+test("claudeSession: only a session id and its own transcript under ~/.claude/projects are accepted", () => {
+  const { home, transcript } = sessionHome();
+  assert.deepEqual(claudeSession({ id: SESSION, transcript }, { home }), { id: SESSION, transcript });
+  assert.equal(claudeSession(null, { home }), null);
+  assert.equal(claudeSession({ id: "not-a-uuid", transcript }, { home }), null);
+  assert.equal(claudeSession({ id: SESSION, transcript: "/etc/passwd" }, { home }), null, "a file outside the projects folder");
+  assert.equal(
+    claudeSession({ id: SESSION, transcript: path.join(home, ".claude", "projects", "x", "other.jsonl") }, { home }),
+    null,
+    "another session's file",
+  );
+  assert.equal(
+    claudeSession({ id: SESSION, transcript: path.join(home, ".claude", "projects", "..", "..", `${SESSION}.jsonl`) }, { home }),
+    null,
+    "a path that climbs out",
+  );
+  assert.equal(claudeSession({ id: SESSION, transcript: `.claude/projects/x/${SESSION}.jsonl` }, { home }), null, "a relative path");
+});
+
+test("transcriptExcerpt: what was said, oldest first, without tool calls, results or harness messages", () => {
+  const { transcript } = sessionHome();
+  assert.deepEqual(transcriptExcerpt(transcript), [
+    { role: "user", text: "the login page shows a blank screen after sign-in" },
+    { role: "assistant", text: "The redirect drops the session cookie. I can fix the formatting too." },
+    { role: "user", text: "Yes, fix formatting" },
+  ]);
+  assert.deepEqual(transcriptExcerpt(transcript, { maxTurns: 1 }), [{ role: "user", text: "Yes, fix formatting" }]);
+  assert.equal(transcriptExcerpt(transcript, { maxChars: 30 }).length, 1, "the oldest turns go first when over the limit");
+  assert.deepEqual(transcriptExcerpt("/no/such/file.jsonl"), []);
+});
+
+test("agentArgs: a session is resumed as a fork, never continued in place", () => {
+  const args = agentArgs("claude", { prompt: "p", model: null, cwd: "/w", resume: SESSION });
+  assert.deepEqual(args.slice(0, 4), ["--resume", SESSION, "--fork-session", "-p"]);
+  assert.ok(!agentArgs("claude", { prompt: "p", model: null, cwd: "/w" }).includes("--resume"));
+});
+
+test("buildAgentPrompt: a resumed fork is told where it is; a transcript is quoted in place of earlier requests", () => {
+  const resumed = buildAgentPrompt({ request: "Yes, fix formatting", branch: "canvas/run_x", earlier: ["older"], resumed: true, repo: "/Users/me/dev/app" });
+  assert.match(resumed, /fork of the conversation above/);
+  assert.match(resumed, /do not edit anything under \/Users\/me\/dev\/app/);
+  assert.doesNotMatch(resumed, /older/, "the fork has the real conversation, not the guess");
+  assert.doesNotMatch(resumed, /do not guess/);
+
+  const quoted = buildAgentPrompt({
+    request: "Yes, fix formatting",
+    branch: "canvas/run_x",
+    earlier: ["older"],
+    transcript: [
+      { role: "user", text: "the login page is blank" },
+      { role: "assistant", text: "I can fix the formatting too." },
+    ],
+  });
+  assert.match(quoted, /User: the login page is blank\nClaude: I can fix the formatting too\./);
+  assert.doesNotMatch(quoted, /older/);
+});
+
+test("a launch from a Claude Code session: Claude forks it, Codex reads its transcript, a missing file falls back", async () => {
+  const { transcript } = sessionHome();
+  const result = JSON.stringify({ type: "result", subtype: "success", result: "done", total_cost_usd: 2.5 });
+
+  const claude = managerWith({ child: () => fakeChild([result]) });
+  await claude.manager.launch({ id: "run_s_1", request: "Yes, fix formatting", agent: "claude", session: { id: SESSION, transcript } });
+  assert.deepEqual(claude.spawned[0].args.slice(0, 3), ["--resume", SESSION, "--fork-session"]);
+  const claudeEvents = await waitFor(claude.bus, (all) => all.some((event) => event.data?.phase === "done"));
+  assert.deepEqual(claudeEvents.find((event) => event.data.phase === "running").data.session, { id: SESSION, mode: "resume", turns: null });
+  assert.equal(claudeEvents.at(-1).data.reportedCostIncludesSession, true, "a fork's estimate counts the original session's spend");
+
+  const codex = managerWith({ child: () => fakeChild([JSON.stringify({ type: "thread.started" })]) });
+  await codex.manager.launch({ id: "run_s_2", request: "Yes, fix formatting", agent: "codex", session: { id: SESSION, transcript } });
+  const codexPrompt = codex.spawned[0].args.at(-1);
+  assert.match(codexPrompt, /User: the login page shows a blank screen after sign-in/);
+  assert.doesNotMatch(codexPrompt, /secret file contents/, "tool results stay out of the prompt");
+  const codexEvents = await waitFor(codex.bus, (all) => all.some((event) => event.data?.phase === "running"));
+  assert.deepEqual(codexEvents.find((event) => event.data.phase === "running").data.session, { id: SESSION, mode: "transcript", turns: 3 });
+
+  const gone = managerWith({ child: () => fakeChild([result]) });
+  await gone.manager.launch({
+    id: "run_s_3",
+    request: "Yes, fix formatting",
+    agent: "claude",
+    earlier: ["the login page is blank"],
+    session: { id: SESSION, transcript: "/nowhere/x.jsonl" },
+  });
+  assert.ok(!gone.spawned[0].args.includes("--resume"), "no transcript on disk, nothing to resume");
+  assert.match(gone.spawned[0].args[1], /the login page is blank/, "the earlier requests are the fallback");
 });
