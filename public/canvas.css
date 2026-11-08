@@ -1517,6 +1517,9 @@ marker .arrow-live {
   gap: 4px;
   font-size: 12px;
 }
+.agent-auto .s-err {
+  color: var(--error);
+}
 .agent-auto label {
   display: flex;
   align-items: center;

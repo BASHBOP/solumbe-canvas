@@ -27,7 +27,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { AGENT_NAMES, EVIDENCE_TYPES, createAgentManager } from "../agents.js";
+import { AGENT_NAMES, EVIDENCE_TYPES, claudeSession, createAgentManager } from "../agents.js";
 import { EventBus } from "../bus.js";
 import { runPipeline } from "../pipeline.js";
 import { newRunId, stageEvent } from "../schema.js";
@@ -90,7 +90,7 @@ export function createCanvasServer(options = {}) {
   const agents = options.agentManager ?? (options.agents ? createAgentManager({ bus, repo }) : null);
   /** Off unless asked for, and never on without agents. */
   const auto = { on: Boolean(options.autoLaunch && agents), launched: 0, skipped: 0, refused: 0 };
-  /** @type {Map<string, { request: string, source: string, pick: any, context: any, earlier: string[] }>} run id -> what a launch needs */
+  /** @type {Map<string, { request: string, source: string, pick: any, context: any, earlier: string[], session: { id: string, transcript: string }|null }>} run id -> what a launch needs */
   const launchable = new Map();
   /** @type {{ id: string, request: string, source: string, at: number }[]} accepted requests, oldest first */
   const requestLog = [];
@@ -100,7 +100,7 @@ export function createCanvasServer(options = {}) {
   const streams = new Set();
   /** @type {Set<any>} */
   const sockets = new Set();
-  /** @type {{ request: string, id: string, source: string, tool: string|null }[]} */
+  /** @type {{ request: string, id: string, source: string, tool: string|null, session: { id: string, transcript: string }|null }[]} */
   const queue = [];
   let running = 0;
   const stats = { accepted: 0, completed: 0, failed: 0, rejected: 0, deduplicated: 0 };
@@ -122,9 +122,18 @@ export function createCanvasServer(options = {}) {
 
   function pump() {
     while (running < concurrency && queue.length) {
-      const job = /** @type {{ request: string, id: string, source: string, tool: string|null }} */ (queue.shift());
+      const job = /** @type {(typeof queue)[number]} */ (queue.shift());
       running += 1;
-      runPipeline(job.request, { bus, repo, id: job.id, source: job.source, tool: job.tool, offline: options.offline, apiKey: options.apiKey })
+      runPipeline(job.request, {
+        bus,
+        repo,
+        id: job.id,
+        source: job.source,
+        tool: job.tool,
+        session: job.session,
+        offline: options.offline,
+        apiKey: options.apiKey,
+      })
         .then((result) => {
           stats.completed += 1;
           if (!result.ok) stats.failed += 1;
@@ -139,6 +148,7 @@ export function createCanvasServer(options = {}) {
               pick,
               context: { ...context.summary, tier: routed.tier },
               earlier: earlierRequests(requestLog, job.id),
+              session: job.session,
             });
             if (launchable.size > LAUNCHABLE_RUNS) launchable.delete(/** @type {string} */ (launchable.keys().next().value));
             if (auto.on && pick) autoLaunchRun(job.id, routeData?.autoLaunch);
@@ -171,7 +181,17 @@ export function createCanvasServer(options = {}) {
     }
     const agent = run.pick.agent;
     agents
-      .launch({ id, request: run.request, source: run.source, agent, picked: agent, context: run.context, earlier: run.earlier, auto: true })
+      .launch({
+        id,
+        request: run.request,
+        source: run.source,
+        agent,
+        picked: agent,
+        context: run.context,
+        earlier: run.earlier,
+        session: run.session,
+        auto: true,
+      })
       .then((outcome) => {
         if (outcome.ok) {
           auto.launched += 1;
@@ -199,7 +219,7 @@ export function createCanvasServer(options = {}) {
   /**
    * @param {string} request
    * @param {string} source
-   * @param {{ tool?: string|null, dedupe?: boolean }} [meta] `dedupe: false` for a person typing into the canvas, who means to run it again
+   * @param {{ tool?: string|null, dedupe?: boolean, session?: { id: string, transcript: string }|null }} [meta] `dedupe: false` for a person typing into the canvas, who means to run it again
    * @returns {{ accepted: boolean, id?: string, reason?: string, queued?: number, duplicate?: boolean }}
    */
   function submit(request, source, meta = {}) {
@@ -220,7 +240,7 @@ export function createCanvasServer(options = {}) {
       return { accepted: false, reason: "queue is full" };
     }
     const id = newRunId();
-    queue.push({ request: text, id, source, tool: meta.tool ?? null });
+    queue.push({ request: text, id, source, tool: meta.tool ?? null, session: meta.session ?? null });
     recentRequests.set(text, { id, at: now });
     requestLog.push({ id, request: text, source, at: now });
     if (requestLog.length > REQUEST_LOG) requestLog.shift();
@@ -315,7 +335,9 @@ export function createCanvasServer(options = {}) {
         // `repo` is intentionally ignored if present. See constraint 2.
         const source = body.source ? `http:${String(body.source).slice(0, 32)}` : "http";
         const tool = typeof body.tool === "string" && /^[a-z_]{1,40}$/.test(body.tool) ? body.tool : null;
-        const outcome = submit(body.request, source, { tool, dedupe: body.source !== "canvas" });
+        // A Claude Code session, when the prompt hook sent one; anything that is not a real session is dropped.
+        const session = claudeSession(body.session);
+        const outcome = submit(body.request, source, { tool, dedupe: body.source !== "canvas", session });
         return sendJson(res, outcome.accepted ? 202 : 400, { ok: outcome.accepted, ...outcome, repo });
       });
       return undefined;
@@ -376,6 +398,7 @@ export function createCanvasServer(options = {}) {
           picked: run.pick?.agent ?? null,
           context: run.context,
           earlier: run.earlier,
+          session: run.session,
         });
         return sendJson(res, outcome.status, outcome);
       });

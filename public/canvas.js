@@ -63,6 +63,8 @@ let agentsInfo = { enabled: false, available: {}, auto: false };
 /** The run whose launch is waiting on a confirm click, and which agent it would launch. */
 let confirming = null;
 const AGENT_LABELS = { claude: "Claude Code", codex: "Codex" };
+/** Why the last flip of the auto-launch switch failed, shown beside it. null once one succeeds. */
+let autoError = null;
 
 /** The run the flow diagram shows. null means follow the newest run. */
 let pinned = null;
@@ -160,7 +162,10 @@ function applyAgent(run, event) {
     return;
   }
   agent.phase = data.phase;
-  if (data.phase === "running") agent.baseCommit = data.baseCommit ?? null;
+  if (data.phase === "running") {
+    agent.baseCommit = data.baseCommit ?? null;
+    agent.session = data.session ?? null;
+  }
   if (["done", "failed", "cancelled"].includes(data.phase)) {
     agent.endedAt = Date.parse(event.ts);
     agent.tokens = event.tokens;
@@ -169,6 +174,7 @@ function applyAgent(run, event) {
     agent.filesChanged = data.filesChanged ?? [];
     agent.reportedModel = data.reportedModel ?? agent.reportedModel ?? null;
     agent.reportedCostUsd = data.reportedCostUsd ?? null;
+    agent.reportedCostIncludesSession = data.reportedCostIncludesSession === true;
     agent.suppressedSteps = data.suppressedSteps ?? 0;
     agent.next = data.next ?? null;
     agent.exitCode = data.exitCode;
@@ -191,6 +197,7 @@ function apply(event) {
   }
   if (event.stage === "received") {
     run.request = event.data?.request ?? run.request;
+    run.session = event.data?.session ?? null;
     run.receivedAt = Date.parse(event.ts);
   }
   if (event.stage === "route") {
@@ -769,6 +776,7 @@ function autoSwitch(run) {
   // On, yet this run passed and has no agent: it finished before the switch was turned on.
   else if (decision?.launch) note = "This run finished before auto-launch was on; it applies to runs that finish from now on.";
   if (note) box.append(el("span", "agent-why", note));
+  if (autoError) box.append(el("span", "agent-why s-err", autoError));
   return box;
 }
 
@@ -777,9 +785,15 @@ async function setAuto(on, input) {
   try {
     const response = await fetch("/agents/auto", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on }) });
     const outcome = await response.json().catch(() => ({}));
-    if (response.ok) agentsInfo.auto = Boolean(outcome.auto);
-  } catch {
-    // the health poll will put the switch back where the server has it
+    if (response.ok) {
+      agentsInfo.auto = Boolean(outcome.auto);
+      autoError = null;
+    } else if (response.status === 404) {
+      // The page is newer than the server process: it was started before the switch existed.
+      autoError = "This canvas server predates the auto-launch switch. Restart it to use the switch.";
+    } else autoError = outcome.error ?? `the switch failed (${response.status})`;
+  } catch (error) {
+    autoError = `the switch failed: ${String(error?.message ?? error)}`;
   } finally {
     input.disabled = false;
     renderFlow();
@@ -990,6 +1004,15 @@ function renderAgent(run) {
     );
     head.append(el("span", "agent-why", pick.why));
     agentBodyEl.append(head);
+    if (run.session) {
+      agentBodyEl.append(
+        el(
+          "div",
+          "agent-note",
+          `From Claude Code session ${run.session.id.slice(0, 8)}. Claude Code resumes a fork of it (the whole conversation; the original is not touched); Codex gets its last turns.`,
+        ),
+      );
+    }
     if (agentsInfo.enabled) agentBodyEl.append(autoSwitch(run));
 
     const available = agentsInfo.available ?? {};
@@ -1053,6 +1076,8 @@ function renderAgent(run) {
   const status = el("div", "agent-status");
   status.append(el("span", `agent-pill ${phase}`, phase), el("span", "agent-name", agent.label ?? agent.name));
   if (agent.auto) status.append(el("span", "badge tier", "auto-launched"));
+  if (agent.session?.mode === "resume") status.append(el("span", "badge tier", `forked session ${agent.session.id.slice(0, 8)}`));
+  else if (agent.session?.mode === "transcript") status.append(el("span", "badge tier", `transcript · ${agent.session.turns} turns`));
   if (agent.picked && agent.picked !== agent.name) status.append(el("span", "badge tier", `picked ${AGENT_LABELS[agent.picked] ?? agent.picked}, switched`));
   const asked = agent.model ?? "agent default";
   const ran = agent.reportedModel;
@@ -1068,8 +1093,14 @@ function renderAgent(run) {
   tok.title = "Tokens the agent reported. — means none reported yet.";
   meta.append(tok);
   if (typeof agent.reportedCostUsd === "number") {
-    const cost = el("span", null, `~$${agent.reportedCostUsd.toFixed(4)} (CLI estimate)`);
-    cost.title = "Claude Code's own estimate from a price list. Not a billed figure, so it is not counted in Cost.";
+    const cost = el(
+      "span",
+      null,
+      `~$${agent.reportedCostUsd.toFixed(4)} (CLI estimate${agent.reportedCostIncludesSession ? ", incl. the original session" : ""})`,
+    );
+    cost.title = `Claude Code's own estimate from a price list. Not a billed figure, so it is not counted in Cost.${
+      agent.reportedCostIncludesSession ? " A resumed fork's estimate also counts what the session it was forked from had already spent." : ""
+    }`;
     meta.append(cost);
   }
   status.append(meta);
