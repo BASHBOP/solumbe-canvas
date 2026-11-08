@@ -59,7 +59,7 @@ let tab = null;
 let tilesExpanded = pref.get("tiles") === "open";
 
 /** What /health says about launching: off unless the server was started with --agents. */
-let agentsInfo = { enabled: false, available: {} };
+let agentsInfo = { enabled: false, available: {}, auto: false };
 /** The run whose launch is waiting on a confirm click, and which agent it would launch. */
 let confirming = null;
 const AGENT_LABELS = { claude: "Claude Code", codex: "Codex" };
@@ -124,12 +124,18 @@ function ensureRun(event) {
 /** Fold one `agent` event into the run's agent state. Steps that share a stepId (a tool and its result) merge. */
 function applyAgent(run, event) {
   const data = event.data ?? {};
+  // The auto-launch switch tried and the manager refused before starting: no agent ran, so the run keeps its pick.
+  if (data.phase === "auto-refused") {
+    run.autoRefused = data.error ?? "refused";
+    return;
+  }
   const agent = (run.agent ??= { steps: new Map(), startedAt: Date.parse(event.ts) });
   Object.assign(agent, {
     name: data.agent,
     label: data.label,
     model: data.model ?? null,
     picked: data.picked ?? null,
+    auto: data.auto === true,
     branch: data.branch,
     worktree: data.worktree,
     latencyMs: event.latencyMs,
@@ -191,6 +197,7 @@ function apply(event) {
     run.tier = event.data?.tier ?? null;
     run.routeSource = event.data?.source ?? null;
     run.pick = event.data?.agent ?? null;
+    run.autoLaunch = event.data?.autoLaunch ?? null;
   }
   if (event.stage === "execute" && event.status === "ok") {
     run.lane = event.data?.lane ?? null;
@@ -741,6 +748,44 @@ function button(label, className, onClick, { disabled = false, tip } = {}) {
   return node;
 }
 
+/**
+ * The auto-launch switch, and what it decided (or would decide) for this run.
+ * The router picks the agent; the gates decide whether a run is launched at all.
+ */
+function autoSwitch(run) {
+  const box = el("div", "agent-auto");
+  const label = el("label");
+  const input = el("input");
+  input.type = "checkbox";
+  input.checked = agentsInfo.auto;
+  input.addEventListener("change", () => setAuto(input.checked, input));
+  label.append(input, document.createTextNode(" Auto-launch the router's pick"));
+  box.append(label);
+  const decision = run.autoLaunch;
+  let note = null;
+  if (run.autoRefused) note = `Auto-launch tried and was refused: ${run.autoRefused}`;
+  else if (decision && !decision.launch) note = `${agentsInfo.auto ? "Auto-launch skipped this run" : "Auto-launch would skip this run"}: ${decision.reason}.`;
+  else if (decision?.launch && !agentsInfo.auto) note = `Auto-launch would launch this run: ${decision.reason}.`;
+  // On, yet this run passed and has no agent: it finished before the switch was turned on.
+  else if (decision?.launch) note = "This run finished before auto-launch was on; it applies to runs that finish from now on.";
+  if (note) box.append(el("span", "agent-why", note));
+  return box;
+}
+
+async function setAuto(on, input) {
+  input.disabled = true;
+  try {
+    const response = await fetch("/agents/auto", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on }) });
+    const outcome = await response.json().catch(() => ({}));
+    if (response.ok) agentsInfo.auto = Boolean(outcome.auto);
+  } catch {
+    // the health poll will put the switch back where the server has it
+  } finally {
+    input.disabled = false;
+    renderFlow();
+  }
+}
+
 async function agentCall(run, action, body = {}) {
   try {
     const response = await fetch(`/runs/${encodeURIComponent(run.id)}/${action}`, {
@@ -945,6 +990,7 @@ function renderAgent(run) {
     );
     head.append(el("span", "agent-why", pick.why));
     agentBodyEl.append(head);
+    if (agentsInfo.enabled) agentBodyEl.append(autoSwitch(run));
 
     const available = agentsInfo.available ?? {};
     if (!agentsInfo.enabled) {
@@ -1006,6 +1052,7 @@ function renderAgent(run) {
   agentCaptionEl.classList.toggle("live", live);
   const status = el("div", "agent-status");
   status.append(el("span", `agent-pill ${phase}`, phase), el("span", "agent-name", agent.label ?? agent.name));
+  if (agent.auto) status.append(el("span", "badge tier", "auto-launched"));
   if (agent.picked && agent.picked !== agent.name) status.append(el("span", "badge tier", `picked ${AGENT_LABELS[agent.picked] ?? agent.picked}, switched`));
   const asked = agent.model ?? "agent default";
   const ran = agent.reportedModel;
@@ -1271,8 +1318,8 @@ function refreshHealth() {
     .then((response) => response.json())
     .then((health) => {
       repoEl.textContent = `· ${health.repo}`;
-      const changed = Boolean(health.agents?.enabled) !== agentsInfo.enabled;
-      agentsInfo = { enabled: Boolean(health.agents?.enabled), available: health.agents?.available ?? {} };
+      const changed = Boolean(health.agents?.enabled) !== agentsInfo.enabled || Boolean(health.agents?.auto) !== agentsInfo.auto;
+      agentsInfo = { enabled: Boolean(health.agents?.enabled), available: health.agents?.available ?? {}, auto: Boolean(health.agents?.auto) };
       if (changed) renderFlow();
     })
     .catch(() => {

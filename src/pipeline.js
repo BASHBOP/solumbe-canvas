@@ -15,7 +15,7 @@
 // something breaks is worse than useless on an observability surface.
 
 import { classifyRequest, inspectContext, loadSolumbe, routeRequest, selectCapability } from "./adapters/solumbe.js";
-import { pickAgent } from "./agents.js";
+import { autoLaunchDecision, pickAgent } from "./agents.js";
 import { getExecutor, laneFor } from "./executors.js";
 import { newRunId, stageEvent } from "./schema.js";
 
@@ -148,6 +148,9 @@ export async function runPipeline(request, options) {
         // Which coding agent would take this, and the rule that picked it.
         // Deterministic; nothing is launched until someone asks for it.
         agent: pickAgent({ intent, context, routing: value }),
+        // Whether the auto-launch switch would launch that pick, and why.
+        // Recorded on every run, switch on or off, so the gates can be judged.
+        autoLaunch: autoLaunchDecision({ request, intent, context }),
       }),
       (value) =>
         value.model.source === "jev"

@@ -9,6 +9,7 @@ import path from "node:path";
 
 import {
   agentArgs,
+  autoLaunchDecision,
   buildAgentPrompt,
   createAgentManager,
   imagesIn,
@@ -23,6 +24,21 @@ import { EventBus } from "../src/bus.js";
 import { invalidReason } from "../src/schema.js";
 
 const ctx = (/** @type {any} */ summary) => ({ summary: { candidates: 2, riskPaths: [], ...summary } });
+
+test("autoLaunchDecision: only edit requests with ranked files launch; replies, questions and chat do not", () => {
+  const decide = (/** @type {string} */ request, action = "fix", candidates = 2) =>
+    autoLaunchDecision({ request, intent: { action }, context: ctx({ candidates }) });
+  assert.deepEqual(decide("fix the session cookie in auth middleware").launch, true);
+  assert.match(decide("fix the session cookie in auth middleware").reason, /fix request, 2 candidate files/);
+  assert.equal(decide("Yes, fix formatting").launch, false, "a short reply");
+  assert.match(decide("Yes, fix formatting").reason, /reply/);
+  assert.equal(decide("can you fix the session cookie bug").launch, false, "a question by its first word");
+  assert.equal(decide("the session cookie fix is broken again?").launch, false, "a question by its mark");
+  assert.equal(decide("explain the session cookie middleware please", "explain").launch, false, "not an edit");
+  assert.match(decide("maybe we need a switch here", "change").reason, /no action verb/);
+  assert.equal(decide("fix the session cookie in auth middleware", "fix", 0).launch, false, "no files ranked");
+  assert.equal(decide("migrate the session store to redis now", "migrate", 7).launch, true);
+});
 
 test("pickAgent: small contained fixes go to Codex, broad or risky work to Claude Code", () => {
   assert.equal(pickAgent({ intent: { action: "fix" }, context: ctx({}), routing: { tier: "cheap" } }).agent, "codex");
