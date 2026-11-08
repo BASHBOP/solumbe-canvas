@@ -7,7 +7,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { agentArgs, buildAgentPrompt, createAgentManager, imagesIn, parseClaudeLine, parseCodexLine, pickAgent, resolveAgentBin } from "../src/agents.js";
+import {
+  agentArgs,
+  buildAgentPrompt,
+  createAgentManager,
+  imagesIn,
+  linkDependencies,
+  parseClaudeLine,
+  parseCodexLine,
+  pickAgent,
+  resolveAgentBin,
+  solumbeMcpConfig,
+} from "../src/agents.js";
 import { EventBus } from "../src/bus.js";
 import { invalidReason } from "../src/schema.js";
 
@@ -49,6 +60,74 @@ test("buildAgentPrompt sends paths and the branch, never file contents", () => {
   assert.match(prompt, /Risk flags: auth/);
   assert.match(prompt, /canvas\/run_x/);
   assert.match(prompt, /Do not commit, push/);
+});
+
+test("agentArgs: Claude gets solumbe back through --mcp-config, allowed, and the format and quality checks", () => {
+  const config = JSON.stringify({ mcpServers: { solumbe: { command: "node", args: ["cli.js", "mcp"] } } });
+  const args = agentArgs("claude", { prompt: "p", model: null, cwd: "/w", mcpConfig: config });
+  assert.deepEqual(args.slice(args.indexOf("--mcp-config"), args.indexOf("--mcp-config") + 2), ["--mcp-config", config]);
+  assert.ok(args.includes("mcp__solumbe"));
+  assert.ok(args.includes("Bash(npm run format:*)"));
+  assert.ok(args.includes("Bash(npm run quality:*)"));
+  assert.ok(!args.some((arg) => arg.startsWith("Bash(npm install") || arg.startsWith("Bash(npx")), "installs stay out of reach");
+
+  const without = agentArgs("claude", { prompt: "p", model: null, cwd: "/w" });
+  assert.ok(!without.includes("--mcp-config"));
+  assert.ok(!without.includes("mcp__solumbe"));
+});
+
+test("buildAgentPrompt carries the earlier requests and says to stop rather than guess", () => {
+  const prompt = buildAgentPrompt({
+    request: "Yes, fix formatting",
+    context: { topFiles: [] },
+    branch: "canvas/run_y",
+    earlier: ["format for whatsapp", "this report must be\nwell formatted"],
+  });
+  assert.match(prompt, /solumbe ranked no files/);
+  assert.match(prompt, /oldest first[\s\S]*- format for whatsapp\n- this report must be well formatted/);
+  assert.match(prompt, /do not guess/);
+  assert.doesNotMatch(buildAgentPrompt({ request: "x", branch: "b" }), /just before this one/);
+});
+
+test("solumbeMcpConfig prefers the installed solumbe, falls back to the bundled one, else null", () => {
+  const installed = JSON.parse(
+    /** @type {string} */ (
+      solumbeMcpConfig({
+        env: { PATH: "/a:/b" },
+        exists: (file) => file === "/b/solumbe",
+        realpath: () => "/lib/solumbe/src/cli.js",
+        fallback: "/bundled/cli.js",
+      })
+    ),
+  );
+  assert.deepEqual(installed.mcpServers.solumbe.args, ["/lib/solumbe/src/cli.js", "mcp"]);
+  assert.equal(installed.mcpServers.solumbe.command, process.execPath);
+
+  const bundled = JSON.parse(
+    /** @type {string} */ (solumbeMcpConfig({ env: { PATH: "" }, exists: (file) => file === "/bundled/cli.js", fallback: "/bundled/cli.js" })),
+  );
+  assert.deepEqual(bundled.mcpServers.solumbe.args, ["/bundled/cli.js", "mcp"]);
+
+  assert.equal(solumbeMcpConfig({ env: { PATH: "" }, exists: () => false, fallback: "/bundled/cli.js" }), null);
+  assert.equal(solumbeMcpConfig({ env: { SOLUMBE_MCP_BIN: "/missing" }, exists: () => false, fallback: null }), null);
+});
+
+test("linkDependencies links each installed package into a real node_modules directory", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-deps-"));
+  const repo = path.join(root, "repo");
+  const worktree = path.join(root, "wt");
+  fs.mkdirSync(path.join(repo, "node_modules", ".bin"), { recursive: true });
+  fs.mkdirSync(path.join(repo, "node_modules", "prettier"));
+  fs.mkdirSync(worktree);
+  try {
+    assert.equal(linkDependencies(repo, worktree), 2);
+    assert.ok(fs.lstatSync(path.join(worktree, "node_modules")).isDirectory(), "a directory, so a node_modules/ ignore rule still matches");
+    assert.equal(fs.realpathSync(path.join(worktree, "node_modules", "prettier")), fs.realpathSync(path.join(repo, "node_modules", "prettier")));
+    assert.equal(linkDependencies(repo, worktree), 0, "an existing node_modules is left alone");
+    assert.equal(linkDependencies(path.join(root, "none"), path.join(root, "other")), 0, "nothing installed, nothing linked");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("parseClaudeLine: init, tool use and its result, text, and the final usage", () => {
@@ -160,6 +239,8 @@ const managerWith = (/** @type {any} */ overrides) => {
     repo: "/repo",
     worktreeRoot: "/tmp/solumbe-canvas-test-worktrees",
     resolveBin: (agent) => `/bin/${agent}`,
+    mcpConfig: () => '{"mcpServers":{}}',
+    linkDeps: () => 7,
     git: async (args) => {
       gitCalls.push(args);
       if (args[0] === "status") return " M src/a.js\n?? src/b.js";
@@ -199,6 +280,7 @@ test("a launch publishes preparing, running, each step, then done, all as valid 
   assert.equal(spawned[0].bin, "/bin/claude");
   assert.equal(spawned[0].opts.cwd, "/tmp/solumbe-canvas-test-worktrees/run_test_1");
   assert.equal(spawned[0].opts.env.SOLUMBE_CANVAS_CHILD, "1");
+  assert.ok(spawned[0].args.includes("--mcp-config"), "a Claude child gets solumbe back");
 
   const events = await waitFor(bus, (all) => all.some((event) => event.data?.phase === "done"));
   for (const event of events) assert.equal(invalidReason(event), null, JSON.stringify(event));
@@ -206,6 +288,9 @@ test("a launch publishes preparing, running, each step, then done, all as valid 
     events.map((event) => event.data.phase),
     ["preparing", "running", "step", "step", "step", "done"],
   );
+  const running = events.find((event) => event.data.phase === "running");
+  assert.equal(running.data.dependenciesLinked, 7);
+  assert.equal(running.data.solumbeMcp, true);
   const done = events.at(-1);
   assert.equal(done.stage, "agent");
   assert.equal(done.tokens, 120, "tokens are what the agent reported");
