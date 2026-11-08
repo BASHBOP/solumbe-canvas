@@ -45,6 +45,32 @@ export const DEDUPE_WINDOW_MS = 60_000;
 export const SERVER_BUFFER = 2000;
 /** Finished runs remembered for launching an agent. Older ones can still be read in the log, not launched. */
 export const LAUNCHABLE_RUNS = 200;
+/** Requests remembered so a launch can carry the ones sent just before it. */
+export const REQUEST_LOG = 50;
+/** How many earlier requests a launch carries, and how old one may be. */
+export const EARLIER_REQUESTS = 3;
+export const EARLIER_WINDOW_MS = 30 * 60_000;
+
+/**
+ * The requests the same source sent just before run `id`, oldest first. The
+ * canvas sees single prompts, so a reply like "Yes, fix formatting" means
+ * nothing to an agent without them.
+ * @param {{ id: string, request: string, source: string, at: number }[]} log oldest first
+ * @param {string} id
+ * @param {{ limit?: number, windowMs?: number }} [options]
+ * @returns {string[]}
+ */
+export function earlierRequests(log, id, options = {}) {
+  const index = log.findIndex((entry) => entry.id === id);
+  if (index < 0) return [];
+  const { source, at } = log[index];
+  const windowMs = options.windowMs ?? EARLIER_WINDOW_MS;
+  return log
+    .slice(0, index)
+    .filter((entry) => entry.source === source && at - entry.at <= windowMs)
+    .slice(-(options.limit ?? EARLIER_REQUESTS))
+    .map((entry) => entry.request);
+}
 
 /** @type {Record<string, string>} */
 const CONTENT_TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
@@ -57,8 +83,10 @@ export function createCanvasServer(options = {}) {
   const repo = path.resolve(options.repo ?? ".");
   // Launching agents is opt-in: no manager, no launch endpoint that does anything.
   const agents = options.agentManager ?? (options.agents ? createAgentManager({ bus, repo }) : null);
-  /** @type {Map<string, { request: string, source: string, pick: any, context: any }>} run id -> what a launch needs */
+  /** @type {Map<string, { request: string, source: string, pick: any, context: any, earlier: string[] }>} run id -> what a launch needs */
   const launchable = new Map();
+  /** @type {{ id: string, request: string, source: string, at: number }[]} accepted requests, oldest first */
+  const requestLog = [];
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
 
   /** @type {Set<import('node:http').ServerResponse>} */
@@ -97,7 +125,13 @@ export function createCanvasServer(options = {}) {
           const context = /** @type {any} */ (result).context;
           if (routed && context) {
             const pick = result.events.find((event) => event.stage === "route")?.data?.agent ?? null;
-            launchable.set(job.id, { request: job.request, source: job.source, pick, context: { ...context.summary, tier: routed.tier } });
+            launchable.set(job.id, {
+              request: job.request,
+              source: job.source,
+              pick,
+              context: { ...context.summary, tier: routed.tier },
+              earlier: earlierRequests(requestLog, job.id),
+            });
             if (launchable.size > LAUNCHABLE_RUNS) launchable.delete(/** @type {string} */ (launchable.keys().next().value));
           }
         })
@@ -137,6 +171,8 @@ export function createCanvasServer(options = {}) {
     const id = newRunId();
     queue.push({ request: text, id, source, tool: meta.tool ?? null });
     recentRequests.set(text, { id, at: now });
+    requestLog.push({ id, request: text, source, at: now });
+    if (requestLog.length > REQUEST_LOG) requestLog.shift();
     stats.accepted += 1;
     // Deferred by one turn of the loop so the caller's acknowledgement is
     // written BEFORE the run's first stage event reaches the same socket.
@@ -274,6 +310,7 @@ export function createCanvasServer(options = {}) {
           agent,
           picked: run.pick?.agent ?? null,
           context: run.context,
+          earlier: run.earlier,
         });
         return sendJson(res, outcome.status, outcome);
       });

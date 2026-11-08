@@ -15,7 +15,10 @@
 //     main checkout is never touched, and nothing is committed or pushed.
 //   - Claude Code runs with `--setting-sources project,local`, so the user's own
 //     hooks (which restart this very canvas when a session opens in another
-//     directory) do not fire inside the child.
+//     directory) do not fire inside the child. That also drops the user's MCP
+//     servers, so the solumbe server is passed back with `--mcp-config`.
+//   - The worktree gets the main checkout's installed dependencies as links,
+//     so the agent can run the project's checks without installing anything.
 //   - The same honesty rules as the rest of the package: tokens are what the
 //     agent reported, cost stays null, and a CLI's own cost estimate travels in
 //     `data` labelled as the CLI's, never as `costUsd`.
@@ -25,6 +28,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 
 import { stageEvent } from "./schema.js";
 
@@ -122,16 +126,28 @@ export function modelFor(agent, tier) {
 /**
  * The instruction an agent receives. Paths only: solumbe's context is a hint
  * about where to look, not file contents.
- * @param {{ request: string, context?: any, branch: string }} input
+ *
+ * The canvas only ever sees single prompts, so a reply such as "Yes, fix
+ * formatting" arrives without the conversation it answers. The requests the
+ * same source sent just before travel with it, labelled for what they are, and
+ * the agent is told to stop rather than guess when the request still reads as
+ * a reply it cannot place.
+ * @param {{ request: string, context?: any, branch: string, earlier?: string[] }} input
  */
-export function buildAgentPrompt({ request, context, branch }) {
+export function buildAgentPrompt({ request, context, branch, earlier = [] }) {
   const files = (context?.topFiles ?? []).map((/** @type {any} */ file) => `- ${file.path ?? file}`);
   const risks = context?.riskPaths ?? [];
+  const before = earlier.map((text) => `- ${clip(text.replace(/\s+/g, " "), 300)}`);
   return [
     request,
     "",
     files.length ? `solumbe ranked these files as most relevant (paths only):\n${files.join("\n")}` : "solumbe ranked no files for this request.",
     risks.length ? `Risk flags: ${risks.join(", ")}` : "",
+    "",
+    before.length
+      ? `Requests the same source sent to the canvas just before this one, oldest first. They may be the conversation this request answers, or come from another session:\n${before.join("\n")}`
+      : "",
+    "If this request reads as a reply to a conversation you cannot see and its meaning is still unclear, do not guess: change nothing and say what you would need to know.",
     "",
     `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. Make the change in this directory.`,
     "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
@@ -144,10 +160,11 @@ export function buildAgentPrompt({ request, context, branch }) {
 /**
  * Command line for one agent. Exported so the tests can hold it still.
  * @param {AgentName} agent
- * @param {{ prompt: string, model: string|null, cwd: string }} input
+ * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null }} input
+ *   mcpConfig: the `--mcp-config` JSON that hands Claude the solumbe server (see solumbeMcpConfig)
  * @returns {string[]}
  */
-export function agentArgs(agent, { prompt, model, cwd }) {
+export function agentArgs(agent, { prompt, model, cwd, mcpConfig = null }) {
   if (agent === "claude") {
     return [
       "-p",
@@ -166,11 +183,16 @@ export function agentArgs(agent, { prompt, model, cwd }) {
       "Bash(npm test:*)",
       "Bash(npm run lint:*)",
       "Bash(npm run typecheck:*)",
+      "Bash(npm run format:*)",
+      "Bash(npm run quality:*)",
+      ...(mcpConfig ? ["mcp__solumbe"] : []),
       // User settings carry the hooks that re-pin this canvas to whatever
       // directory a session opens in. Inside the child that would kill the
-      // server that is watching it.
+      // server that is watching it. They also carry the user's MCP servers,
+      // solumbe among them, so solumbe is handed back explicitly below.
       "--setting-sources",
       "project,local",
+      ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
       ...(model ? ["--model", model] : []),
     ];
   }
@@ -436,6 +458,63 @@ export function resolveAgentBin(agent, options = {}) {
 }
 
 /**
+ * The `--mcp-config` JSON that gives a Claude child the solumbe MCP server,
+ * which `--setting-sources project,local` would otherwise leave out with the
+ * rest of the user's settings. Prefers the solumbe the user installed (the one
+ * their own sessions run), then the copy this package depends on. The script
+ * runs under this node, so a bare PATH in the child cannot break it.
+ * @param {{ env?: NodeJS.ProcessEnv, exists?: (file: string) => boolean, realpath?: (file: string) => string, fallback?: string|null }} [options]
+ * @returns {string|null} null when no solumbe can be found
+ */
+export function solumbeMcpConfig(options = {}) {
+  const env = options.env ?? process.env;
+  const exists = options.exists ?? ((/** @type {string} */ file) => fs.existsSync(file));
+  const realpath = options.realpath ?? ((/** @type {string} */ file) => fs.realpathSync(file));
+  const fallback = options.fallback === undefined ? bundledSolumbeCli() : options.fallback;
+  const override = env.SOLUMBE_MCP_BIN;
+  const dirs = [
+    ...String(env.PATH ?? "")
+      .split(path.delimiter)
+      .filter(Boolean),
+    path.dirname(process.execPath),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+  ];
+  const installed = override ? (exists(override) ? override : null) : (dirs.map((dir) => path.join(dir, "solumbe")).find(exists) ?? null);
+  const script = installed ? realpath(installed) : fallback && exists(fallback) ? fallback : null;
+  if (!script) return null;
+  return JSON.stringify({ mcpServers: { solumbe: { type: "stdio", command: process.execPath, args: [script, "mcp"], env: { SOLUMBE_HOST: "claude-code" } } } });
+}
+
+function bundledSolumbeCli() {
+  try {
+    return fileURLToPath(import.meta.resolve("@bashbop/solumbe/src/cli.js"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Give a fresh worktree the main checkout's installed dependencies, so the
+ * agent can run the project's checks without an install it is not allowed to
+ * do. `node_modules` is a real directory of links, not one link: a
+ * `node_modules/` ignore rule matches only a directory, so a single link would
+ * show up as an untracked file in the agent's diff.
+ * @param {string} repo the main checkout
+ * @param {string} worktree
+ * @returns {number} entries linked; 0 when the main checkout has none installed
+ */
+export function linkDependencies(repo, worktree) {
+  const source = path.join(repo, "node_modules");
+  const target = path.join(worktree, "node_modules");
+  if (!fs.existsSync(source) || fs.existsSync(target)) return 0;
+  const entries = fs.readdirSync(source);
+  fs.mkdirSync(target);
+  for (const entry of entries) fs.symlinkSync(path.join(source, entry), path.join(target, entry));
+  return entries.length;
+}
+
+/**
  * @typedef {object} LaunchInput
  * @property {string} id the pipeline run this launch belongs to
  * @property {string} request
@@ -444,6 +523,7 @@ export function resolveAgentBin(agent, options = {}) {
  * @property {string|null} [model]
  * @property {AgentName} [picked] what pickAgent chose, recorded beside what was launched
  * @property {any} [context] the context stage's summary (paths and risk flags)
+ * @property {string[]} [earlier] requests the same source sent just before this one, oldest first
  */
 
 /**
@@ -457,6 +537,8 @@ export function resolveAgentBin(agent, options = {}) {
  *   git?: (args: string[], cwd: string) => Promise<string>,
  *   resolveBin?: (agent: AgentName) => string|null,
  *   env?: NodeJS.ProcessEnv,
+ *   mcpConfig?: () => string|null,
+ *   linkDeps?: (repo: string, worktree: string) => number,
  * }} options
  */
 export function createAgentManager(options) {
@@ -469,6 +551,8 @@ export function createAgentManager(options) {
   const git = options.git ?? runGit;
   const resolveBin = options.resolveBin ?? ((/** @type {AgentName} */ agent) => resolveAgentBin(agent));
   const baseEnv = options.env ?? process.env;
+  const mcpConfigFor = options.mcpConfig ?? (() => solumbeMcpConfig({ env: baseEnv }));
+  const linkDeps = options.linkDeps ?? linkDependencies;
 
   /** @type {Map<string, { agent: AgentName, child: any, cancelled: boolean, phase: string }>} */
   const active = new Map();
@@ -533,8 +617,16 @@ export function createAgentManager(options) {
     }
 
     const baseCommit = await git(["rev-parse", "--short", "HEAD"], worktree).catch(() => null);
-    const prompt = buildAgentPrompt({ request: input.request, context: input.context, branch });
-    const args = agentArgs(agent, { prompt, model, cwd: worktree });
+    let dependencies = 0;
+    try {
+      dependencies = linkDeps(repo, worktree);
+    } catch {
+      // Best-effort: without them the agent can still edit, only not run checks.
+    }
+    // Codex reads its MCP servers from ~/.codex/config.toml; only Claude loses them.
+    const mcpConfig = agent === "claude" ? mcpConfigFor() : null;
+    const prompt = buildAgentPrompt({ request: input.request, context: input.context, branch, earlier: input.earlier });
+    const args = agentArgs(agent, { prompt, model, cwd: worktree, mcpConfig });
     const env = {
       ...baseEnv,
       // Codex is a node script; a hook-started canvas may not have node on PATH.
@@ -554,7 +646,15 @@ export function createAgentManager(options) {
     }
     record.child = child;
     record.phase = "running";
-    publish({ data: { phase: "running", baseCommit, command: `${AGENTS[agent].bin} ${args[0]} …` } });
+    publish({
+      data: {
+        phase: "running",
+        baseCommit,
+        command: `${AGENTS[agent].bin} ${args[0]} …`,
+        dependenciesLinked: dependencies,
+        solumbeMcp: agent === "claude" ? mcpConfig !== null : null,
+      },
+    });
 
     let published = 0;
     let suppressed = 0;

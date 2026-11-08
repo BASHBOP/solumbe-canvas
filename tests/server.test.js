@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createCanvasServer } from "../src/server/index.js";
+import { createCanvasServer, earlierRequests } from "../src/server/index.js";
 import { decodeFrame, encodeFrame } from "../src/server/websocket.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures/sample-repo");
@@ -480,4 +480,20 @@ test("evidence: a stored screenshot is served as an image; any other name is ref
     await canvas.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("earlierRequests: same source, before the run, inside the window, oldest first, capped", () => {
+  const log = [
+    { id: "r1", request: "too old", source: "s", at: 0 },
+    { id: "r2", request: "other session", source: "t", at: 9_000 },
+    { id: "r3", request: "one", source: "s", at: 9_100 },
+    { id: "r4", request: "two", source: "s", at: 9_200 },
+    { id: "r5", request: "three", source: "s", at: 9_300 },
+    { id: "r6", request: "Yes, fix formatting", source: "s", at: 9_400 },
+    { id: "r7", request: "after", source: "s", at: 9_500 },
+  ];
+  assert.deepEqual(earlierRequests(log, "r6", { windowMs: 1_000, limit: 2 }), ["two", "three"]);
+  assert.deepEqual(earlierRequests(log, "r6", { windowMs: 1_000 }), ["one", "two", "three"]);
+  assert.deepEqual(earlierRequests(log, "r1"), []);
+  assert.deepEqual(earlierRequests(log, "missing"), []);
 });
