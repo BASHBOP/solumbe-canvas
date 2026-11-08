@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// otito-canvas: serve the canvas, or drive the pipeline from a terminal.
+// solumbe-canvas: serve the canvas, or drive the pipeline from a terminal.
 //
 // Every subcommand runs offline. `serve` binds loopback, the pipeline calls no
 // vendor, and the model lanes are simulated until someone registers a real
@@ -95,8 +95,12 @@ function summariseData(event) {
       return `AX ${data.ax}, containment ${data.containment}, ${data.candidates} candidates${(data.riskPaths ?? []).length ? `, risk ${data.riskPaths.join("/")}` : ""}`;
     case "capability":
       return `${data.capability} (${data.why})`;
-    case "route":
-      return `${data.tier} @ ${data.score}${data.bumped ? ` (bumped from ${data.baseTier})` : ""} · ${data.source}${data.advisory ? " · advisory" : ""}`;
+    case "route": {
+      // The request read rides the route call; an unsure answer is marked, not hidden.
+      const intent = data.read?.intent;
+      const read = intent ? ` · read: ${intent.choice} ${intent.confidence ?? "?"}${intent.accepted ? "" : " (unsure)"}` : "";
+      return `${data.tier} @ ${data.score}${data.bumped ? ` (bumped from ${data.baseTier})` : ""} · ${data.source}${data.advisory ? " · advisory" : ""}${read}`;
+    }
     case "execute":
       return `${data.lane} · ${data.engine}${data.simulated ? " · SIMULATED, no model called" : ""}`;
     case "validate":
@@ -117,10 +121,18 @@ async function main() {
   if (command === "serve" || command === "emit" || command === "demo") await maybeGoLive(flags);
 
   if (command === "serve") {
-    const canvas = createCanvasServer({ repo, logPath, offline: flags.online !== true });
+    const canvas = createCanvasServer({ repo, logPath, offline: flags.online !== true, agents: flags.agents === true });
     const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
     process.stdout.write(`solumbe canvas on ${url}\n  repo: ${repo}\n  log:  ${logPath ?? "(not writing a stage log; pass --log <file>)"}\n`);
     process.stdout.write('  ingest: POST /ingest {"request":"…"}  ·  ws://…/ws  ·  stream: GET /events\n');
+    if (flags.agents === true) {
+      const available = canvas.agents?.status().available ?? {};
+      process.stdout.write(
+        `  AGENTS on: the canvas can launch ${Object.entries(available)
+          .map(([name, found]) => `${name}${found ? "" : " (not found)"}`)
+          .join(", ")} in a worktree per run under ${canvas.agents?.worktreeRoot}. They edit files there; nothing is committed or pushed.\n`,
+      );
+    }
     if (flags.demo) {
       for (const request of DEMO_REQUESTS) canvas.submit(request, "demo");
       process.stdout.write(`  seeded ${DEMO_REQUESTS.length} demo requests\n`);
@@ -130,7 +142,7 @@ async function main() {
 
   if (command === "emit" || command === "demo") {
     const requests = command === "demo" ? DEMO_REQUESTS : [positional.slice(1).join(" ")];
-    if (!requests[0]) throw new Error('emit needs a request: otito-canvas emit "fix the login redirect"');
+    if (!requests[0]) throw new Error('emit needs a request: solumbe-canvas emit "fix the login redirect"');
     const bus = new EventBus({ logPath });
     /** @type {any[]} */
     const results = [];
@@ -147,7 +159,7 @@ async function main() {
 
   if (command === "replay") {
     const file = positional[1];
-    if (!file) throw new Error("replay needs a stage log: otito-canvas replay .solumbe/canvas.jsonl");
+    if (!file) throw new Error("replay needs a stage log: solumbe-canvas replay .solumbe/canvas.jsonl");
     const bus = new EventBus({ buffer: 5000 });
     if (flags.serve) {
       const canvas = createCanvasServer({ repo, bus });
@@ -179,9 +191,9 @@ async function main() {
 
   process.stdout.write(
     [
-      "otito-canvas — an observable surface for solumbe's own decisions",
+      "solumbe-canvas — an observable surface for solumbe's own decisions",
       "",
-      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live [provider]]",
+      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live [provider]] [--agents]",
       '  emit    "<request>" [--repo .] [--log file] [--json] [--live [provider]]',
       "  demo    [--repo .] [--log file] [--live [provider]]  run the built-in request corpus",
       "  replay  <log.jsonl> [--speed 1] [--serve]",
@@ -194,6 +206,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  process.stderr.write(`otito-canvas: ${error?.message ?? error}\n`);
+  process.stderr.write(`solumbe-canvas: ${error?.message ?? error}\n`);
   process.exitCode = 1;
 });

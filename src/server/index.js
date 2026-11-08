@@ -11,12 +11,18 @@
 //      solumbe across the filesystem and read back what it found.
 //   3. Concurrency is bounded. Each run does real work, so an unbounded queue
 //      turns one noisy producer into a hung machine.
+//
+// With `agents` on, the canvas can also LAUNCH a coding agent for a finished
+// run. That endpoint edits files (in a worktree of its own), so it refuses
+// anything a browser on another origin could send: it wants a JSON body, a
+// loopback Host header, and either no Origin or this server's own.
 
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { AGENT_NAMES, EVIDENCE_TYPES, createAgentManager } from "../agents.js";
 import { EventBus } from "../bus.js";
 import { runPipeline } from "../pipeline.js";
 import { newRunId } from "../schema.js";
@@ -28,26 +34,44 @@ const publicDir = path.resolve(here, "../../public");
 export const DEFAULT_PORT = 7801;
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_CONCURRENCY = 2;
+/**
+ * An agent in an MCP host usually asks several solumbe tools about one request
+ * in the same turn (context, impact, route), and each forwards it. Within this
+ * window an identical request is folded into the run already showing it, so
+ * the canvas draws one run per request rather than one per tool call.
+ */
+export const DEDUPE_WINDOW_MS = 60_000;
+/** Agent runs publish one event per step, so the backfill buffer is larger than the bus default. */
+export const SERVER_BUFFER = 2000;
+/** Finished runs remembered for launching an agent. Older ones can still be read in the log, not launched. */
+export const LAUNCHABLE_RUNS = 200;
 
 /** @type {Record<string, string>} */
 const CONTENT_TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
 
 /**
- * @param {{ bus?: EventBus, repo?: string, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string }} [options]
+ * @param {{ bus?: EventBus, repo?: string, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, agentManager?: ReturnType<typeof createAgentManager> }} [options]
  */
 export function createCanvasServer(options = {}) {
-  const bus = options.bus ?? new EventBus({ logPath: options.logPath ?? null });
+  const bus = options.bus ?? new EventBus({ logPath: options.logPath ?? null, buffer: SERVER_BUFFER });
   const repo = path.resolve(options.repo ?? ".");
+  // Launching agents is opt-in: no manager, no launch endpoint that does anything.
+  const agents = options.agentManager ?? (options.agents ? createAgentManager({ bus, repo }) : null);
+  /** @type {Map<string, { request: string, source: string, pick: any, context: any }>} run id -> what a launch needs */
+  const launchable = new Map();
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
 
   /** @type {Set<import('node:http').ServerResponse>} */
   const streams = new Set();
   /** @type {Set<any>} */
   const sockets = new Set();
-  /** @type {{ request: string, id: string, source: string }[]} */
+  /** @type {{ request: string, id: string, source: string, tool: string|null }[]} */
   const queue = [];
   let running = 0;
-  const stats = { accepted: 0, completed: 0, failed: 0, rejected: 0 };
+  const stats = { accepted: 0, completed: 0, failed: 0, rejected: 0, deduplicated: 0 };
+  /** @type {Map<string, { id: string, at: number }>} request text -> the run showing it */
+  const recentRequests = new Map();
+  const dedupeWindowMs = options.dedupeWindowMs ?? DEDUPE_WINDOW_MS;
 
   bus.subscribe((event) => {
     const frame = `data: ${JSON.stringify(event)}\n\n`;
@@ -63,12 +87,19 @@ export function createCanvasServer(options = {}) {
 
   function pump() {
     while (running < concurrency && queue.length) {
-      const job = /** @type {{ request: string, id: string, source: string }} */ (queue.shift());
+      const job = /** @type {{ request: string, id: string, source: string, tool: string|null }} */ (queue.shift());
       running += 1;
-      runPipeline(job.request, { bus, repo, id: job.id, source: job.source, offline: options.offline, apiKey: options.apiKey })
+      runPipeline(job.request, { bus, repo, id: job.id, source: job.source, tool: job.tool, offline: options.offline, apiKey: options.apiKey })
         .then((result) => {
           stats.completed += 1;
           if (!result.ok) stats.failed += 1;
+          const routed = /** @type {any} */ (result).routing;
+          const context = /** @type {any} */ (result).context;
+          if (routed && context) {
+            const pick = result.events.find((event) => event.stage === "route")?.data?.agent ?? null;
+            launchable.set(job.id, { request: job.request, source: job.source, pick, context: { ...context.summary, tier: routed.tier } });
+            if (launchable.size > LAUNCHABLE_RUNS) launchable.delete(/** @type {string} */ (launchable.keys().next().value));
+          }
         })
         .catch(() => {
           stats.failed += 1;
@@ -83,20 +114,29 @@ export function createCanvasServer(options = {}) {
   /**
    * @param {string} request
    * @param {string} source
-   * @returns {{ accepted: boolean, id?: string, reason?: string, queued?: number }}
+   * @param {{ tool?: string|null, dedupe?: boolean }} [meta] `dedupe: false` for a person typing into the canvas, who means to run it again
+   * @returns {{ accepted: boolean, id?: string, reason?: string, queued?: number, duplicate?: boolean }}
    */
-  function submit(request, source) {
+  function submit(request, source, meta = {}) {
     const text = String(request ?? "").trim();
     if (!text) {
       stats.rejected += 1;
       return { accepted: false, reason: "request must be a non-empty string" };
+    }
+    const now = Date.now();
+    for (const [key, seen] of recentRequests) if (now - seen.at > dedupeWindowMs) recentRequests.delete(key);
+    const earlier = recentRequests.get(text);
+    if (earlier && meta.dedupe !== false) {
+      stats.deduplicated += 1;
+      return { accepted: true, duplicate: true, id: earlier.id, queued: queue.length };
     }
     if (queue.length >= concurrency * 20) {
       stats.rejected += 1;
       return { accepted: false, reason: "queue is full" };
     }
     const id = newRunId();
-    queue.push({ request: text, id, source });
+    queue.push({ request: text, id, source, tool: meta.tool ?? null });
+    recentRequests.set(text, { id, at: now });
     stats.accepted += 1;
     // Deferred by one turn of the loop so the caller's acknowledgement is
     // written BEFORE the run's first stage event reaches the same socket.
@@ -140,12 +180,16 @@ export function createCanvasServer(options = {}) {
       return sendJson(res, 200, {
         ok: true,
         repo,
+        // Whether the router may call a model. The flag is the operator's; the
+        // key is not reported, only whether a run could use one.
+        online: options.offline === false,
         stages: bus.seq,
         buffered: bus.recent.length,
         subscribers: streams.size + sockets.size,
         queue: queue.length,
         running,
         stats,
+        agents: agents ? agents.status() : { enabled: false },
         dropped: bus.dropped,
         logPath: bus.logPath,
       });
@@ -180,10 +224,59 @@ export function createCanvasServer(options = {}) {
           return sendJson(res, 400, { ok: false, error: "body must be JSON" });
         }
         // `repo` is intentionally ignored if present. See constraint 2.
-        const outcome = submit(body.request, body.source ? `http:${String(body.source).slice(0, 32)}` : "http");
+        const source = body.source ? `http:${String(body.source).slice(0, 32)}` : "http";
+        const tool = typeof body.tool === "string" && /^[a-z_]{1,40}$/.test(body.tool) ? body.tool : null;
+        const outcome = submit(body.request, source, { tool, dedupe: body.source !== "canvas" });
         return sendJson(res, outcome.accepted ? 202 : 400, { ok: outcome.accepted, ...outcome, repo });
       });
       return undefined;
+    }
+
+    // A screenshot an agent took or left behind. Read-only, images only, and the
+    // name is matched strictly so it cannot leave the run's evidence directory.
+    const evidenceRoute = req.method === "GET" ? /^\/runs\/(run_\w+)\/evidence\/(\d{2}-(?:tool|worktree)\.(?:png|jpg|gif|webp))$/.exec(url.pathname) : null;
+    if (evidenceRoute) {
+      if (!agents) return sendJson(res, 404, { ok: false, error: "no evidence: launching agents is off" });
+      const [, id, name] = evidenceRoute;
+      const ext = path.extname(name);
+      const type = Object.entries(EVIDENCE_TYPES).find(([, value]) => value === ext)?.[0] ?? "application/octet-stream";
+      return fs.readFile(path.join(agents.evidenceDir(id), name), (error, content) => {
+        if (error) return sendJson(res, 404, { ok: false, error: `no evidence ${name} for ${id}` });
+        res.writeHead(200, {
+          "content-type": type,
+          "content-length": content.length,
+          "x-content-type-options": "nosniff",
+          "cache-control": "private, max-age=3600",
+        });
+        return res.end(content);
+      });
+    }
+
+    const agentRoute = req.method === "POST" ? /^\/runs\/(run_[\w]+)\/(launch|cancel)$/.exec(url.pathname) : null;
+    if (agentRoute) {
+      const [, id, action] = agentRoute;
+      if (!agents) return sendJson(res, 403, { ok: false, error: "launching agents is off. Restart the canvas with --agents to turn it on." });
+      const refused = refuseCrossSite(req);
+      if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
+      return readJson(req, res, async (body) => {
+        if (action === "cancel") {
+          const outcome = agents.cancel(id);
+          return sendJson(res, outcome.status, outcome);
+        }
+        const run = launchable.get(id);
+        if (!run) return sendJson(res, 404, { ok: false, error: "no finished run with that id (it may still be running, or be older than this server)" });
+        const agent = body.agent ?? run.pick?.agent;
+        if (!AGENT_NAMES.includes(agent)) return sendJson(res, 400, { ok: false, error: `agent must be one of ${AGENT_NAMES.join(", ")}` });
+        const outcome = await agents.launch({
+          id,
+          request: run.request,
+          source: run.source,
+          agent,
+          picked: run.pick?.agent ?? null,
+          context: run.context,
+        });
+        return sendJson(res, outcome.status, outcome);
+      });
     }
 
     return sendJson(res, 404, { ok: false, error: `no route for ${req.method} ${url.pathname}` });
@@ -217,6 +310,7 @@ export function createCanvasServer(options = {}) {
     server,
     bus,
     repo,
+    agents,
     submit,
     stats,
     /** @param {{ port?: number, host?: string }} [listenOptions] */
@@ -250,6 +344,7 @@ export function createCanvasServer(options = {}) {
       });
     },
     close() {
+      agents?.stopAll();
       for (const stream of streams) {
         try {
           stream.end();
@@ -263,6 +358,52 @@ export function createCanvasServer(options = {}) {
       return new Promise((resolve) => server.close(() => resolve(undefined)));
     },
   };
+}
+
+/**
+ * The launch endpoints edit files, so a page on another origin must not be able
+ * to reach them. A JSON content type forces a CORS preflight this server never
+ * answers; the Host check stops DNS rebinding; the Origin check stops the rest.
+ * @param {import('node:http').IncomingMessage} req
+ * @returns {{ status: number, error: string }|null}
+ */
+export function refuseCrossSite(req) {
+  if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return { status: 415, error: "content-type must be application/json" };
+  const host = String(req.headers.host ?? "");
+  if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host)) return { status: 403, error: "host must be a loopback address" };
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${host}`) return { status: 403, error: "cross-origin requests cannot launch agents" };
+  return null;
+}
+
+/**
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ * @param {(body: any) => unknown} handle
+ */
+function readJson(req, res, handle) {
+  /** @type {Buffer[]} */
+  const chunks = [];
+  let size = 0;
+  req.on("data", (chunk) => {
+    size += chunk.length;
+    if (size > 16_000) {
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on("end", () => {
+    /** @type {any} */
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    } catch {
+      return sendJson(res, 400, { ok: false, error: "body must be JSON" });
+    }
+    Promise.resolve(handle(body ?? {})).catch((error) => sendJson(res, 500, { ok: false, error: String(error?.message ?? error) }));
+    return undefined;
+  });
 }
 
 /**

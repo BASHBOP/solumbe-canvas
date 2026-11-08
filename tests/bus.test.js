@@ -7,7 +7,7 @@ import test from "node:test";
 import { EventBus, readLog } from "../src/bus.js";
 import { stageEvent } from "../src/schema.js";
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "otito-canvas-"));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "solumbe-canvas-"));
 const event = (stage = "received") => stageEvent({ id: "run_1", stage, kind: "deterministic" });
 
 test("publish stamps a monotonic sequence", () => {

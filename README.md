@@ -36,16 +36,16 @@ node src/cli.js emit "fix the session cookie in auth middleware" --repo fixtures
 
 ## What actually runs
 
-| Stage        | Kind                     | What it does                                                                                             |
-| ------------ | ------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `received`   | deterministic            | an event arrived, from HTTP, a WebSocket, a replay or the CLI                                            |
-| `classify`   | deterministic            | action and topics, using solumbe's own tokenizer so both agree on what a word is                         |
-| `context`    | deterministic            | one solumbe impact pass: AX, containment, candidate files, risk flags                                    |
-| `capability` | deterministic            | which solumbe capability answers it, checked against the real MCP tool catalog                           |
-| `route`      | deterministic _or_ model | the tier, from `solumbe route`. Offline it is a labelled heuristic; with a key it is a calibrated answer |
-| `execute`    | any                      | the chosen lane runs                                                                                     |
-| `validate`   | deterministic            | shape and citations, never content                                                                       |
-| `result`     | inherits                 | terminal record, with measured totals                                                                    |
+| Stage | Kind | What it does |
+| --- | --- | --- |
+| `received` | deterministic | an event arrived, from HTTP, a WebSocket, a replay or the CLI |
+| `classify` | deterministic | action and topics, using solumbe's own tokenizer so both agree on what a word is |
+| `context` | deterministic | one solumbe impact pass: AX, containment, candidate files, risk flags |
+| `capability` | deterministic | which solumbe capability answers it, checked against the real MCP tool catalog |
+| `route` | deterministic _or_ model | the tier, from `solumbe route`. Offline it is a labelled heuristic; with `--online` and a key it is a calibrated answer, badged `model`, with its tokens and cost |
+| `execute` | any | the chosen lane runs |
+| `validate` | deterministic | shape and citations, never content |
+| `result` | inherits | terminal record, with measured totals |
 
 ### The three lanes
 
@@ -54,7 +54,7 @@ node src/cli.js emit "fix the session cookie in auth middleware" --repo fixtures
 `fast` and `reasoning` are the model lanes, and they ship as **simulated** stand-ins. Register a real one to spend real tokens:
 
 ```js
-import { registerExecutor } from "@bashbop/otito-canvas/src/executors.js";
+import { registerExecutor } from "@bashbop/solumbe-canvas/src/executors.js";
 
 registerExecutor(
   "reasoning",
@@ -81,18 +81,58 @@ ANTHROPIC_API_KEY=… node src/cli.js serve --live --demo
 
 Opt-in, and it refuses to start without a key rather than falling back to a simulation. The router's tier picks the model (cheap → Haiku 4.5, mid → Sonnet 5, premium → Opus 5). Tokens are what the API reports; cost stays "not measured" because the API returns no price. Only the request text, intent, relevant file **paths** and risk flags are sent, never file contents. Any client that can reach the loopback port can trigger a call, so keep it on `127.0.0.1`.
 
+### Launching a coding agent (`--agents`)
+
+```bash
+node src/cli.js serve --repo /path/to/repo --agents
+```
+
+The route stage now also picks a **coding agent** for every request and says which rule picked it:
+
+| Rule        | Agent       | When                                                               |
+| ----------- | ----------- | ------------------------------------------------------------------ |
+| `premium`   | Claude Code | the router put the request at the premium tier                     |
+| `risk`      | Claude Code | solumbe flagged a risk path                                        |
+| `broad`     | Claude Code | a migration, or more than 5 candidate files                        |
+| `contained` | Codex       | a fix, add or remove touching 3 files or fewer, with no risk flags |
+| `default`   | Claude Code | nothing else matched                                               |
+
+The split is a starting judgement, not a measured one. Every launch records what was picked beside what was actually launched, which is the evidence any change to these rules should be argued from.
+
+With `--agents`, the **Agent** panel offers to launch the pick (or the other agent) for a finished run. A launch asks for confirmation first. Then it:
+
+- cuts a git worktree from `HEAD` on branch `canvas/<run id>` under `~/.solumbe/worktrees/<repo>/`. Uncommitted changes in your checkout are not included, and nothing is committed or pushed;
+- runs `claude -p --output-format stream-json` (permission mode `acceptEdits`; shell limited to read-only git and the project's checks; `--setting-sources project,local`, so your user hooks, which restart this canvas when a session opens elsewhere, do not fire) or `codex exec --json --sandbox workspace-write`;
+- streams each step (messages, file reads and edits, commands, and their success or failure) to the canvas as `agent` records under the run's id, adds a ninth box to the flow diagram, and ends with the files changed and a `git diff` command to review them.
+
+**Screenshots as evidence.** Every image a tool hands back to the agent (a browser or Playwright screenshot, an image file it read), and every PNG, JPEG, GIF or WebP file it leaves in the worktree, is stored under `~/.solumbe/worktrees/<repo>/<run id>.evidence/` (beside the worktree, so storing one never shows in the diff). The agent is told to save its own checks under `evidence/`, which do show up in the diff. The Agent panel shows them as a gallery, the step that returned one is marked 📷, and `GET /runs/<id>/evidence/<name>` serves each full size. Only the file name travels on the event stream, never the image. At most 40 per launch and 10 MB each; anything over that is counted as not kept. SVG is never stored, because it can carry script.
+
+Cancel stops the agent's whole process group. A launch times out after 30 minutes, and at most two run at once. Tokens are what the agent reported. Claude Code's own cost estimate is shown labelled as its estimate and never counted as cost. If a CLI is not on the server's `PATH`, set `SOLUMBE_CLAUDE_BIN` or `SOLUMBE_CODEX_BIN`.
+
+The launch endpoints (`POST /runs/<id>/launch` with `{"agent"?: "claude"|"codex"}`, and `POST /runs/<id>/cancel`) edit files, so they refuse anything a page on another origin could send: they require a JSON body, a loopback `Host`, and no `Origin` or this server's own.
+
 ## Transports
 
-| Direction | Transport | Endpoint                                             |
-| --------- | --------- | ---------------------------------------------------- |
-| in        | HTTP      | `POST /ingest` with `{"request": "…"}`               |
-| in        | WebSocket | `ws://127.0.0.1:7801/ws`, one JSON message per event |
-| in        | replay    | `otito-canvas replay <log.jsonl>`                    |
-| out       | SSE       | `GET /events`, buffered backfill then live           |
-| out       | WebSocket | every connected socket receives stage events         |
-| out       | JSONL     | `GET /log`, or the file behind `--log`               |
+| Direction | Transport | Endpoint                                                   |
+| --------- | --------- | ---------------------------------------------------------- |
+| in        | HTTP      | `POST /ingest` with `{"request": "…", "source"?, "tool"?}` |
+| in        | WebSocket | `ws://127.0.0.1:7801/ws`, one JSON message per event       |
+| in        | replay    | `solumbe-canvas replay <log.jsonl>`                        |
+| out       | SSE       | `GET /events`, buffered backfill then live                 |
+| out       | WebSocket | every connected socket receives stage events               |
+| out       | JSONL     | `GET /log`, or the file behind `--log`                     |
 
 The WebSocket server is ~200 lines of `node:crypto` and buffer arithmetic in [`src/server/websocket.js`](src/server/websocket.js), because the package has no dependencies. Scope: text, binary and continuation frames, ping/pong, close. No extensions, no compression.
+
+### Every MCP host, not just Claude Code
+
+Claude Code reaches the canvas through a prompt hook. Any other MCP host (Cursor, VS Code, Claude Desktop, Codex) reaches it through solumbe's own MCP server: set `SOLUMBE_CANVAS_URL=http://127.0.0.1:7801` and `SOLUMBE_HOST=<label>` in that host's solumbe entry, and each request-bearing tool call arrives as `{ request, source: <label>, tool }`. Each run shows its host as a badge and the tool on its `received` stage. solumbe's [MCP guide](https://github.com/BASHBOP/solumbe/blob/main/docs/02-mcp-agent-workflows/README.md#realtime-canvas-and-model-routing-opt-in) has the configs.
+
+An agent usually asks several tools about one request in a turn, so an identical request inside 60 seconds is folded into the run already showing it (`"duplicate": true` and that run's `id`), and `/health` counts them under `stats.deduplicated`. A request typed into the canvas itself is never folded: whoever typed it means to run it again.
+
+### The request read (`--online`)
+
+`serve --online` lets the route stage call TypeSafe's Jev when `TYPESAFE_API_KEY` is set, and `/health` reports `online`. solumbe folds three more questions into that same call: what kind of work the request is, which solumbe tool answers it, and whether each ranked file matters. The route row shows them (`read: intent add 1, tool context_pack 0.37 (unsure), 1 file judged irrelevant`), and hovering it lists every file's score. The read is reported and never scored. An answer under its confidence floor is marked unsure, not hidden. It needs an solumbe that asks the read; an older one simply shows none.
 
 ### Three constraints, because this listens on a socket
 
@@ -121,7 +161,7 @@ That last one is the open question, and it is deliberately _not_ solved here. Th
 
 ```bash
 npm install
-npm run quality   # format:check, lint, typecheck, 65 tests, the whole gate
+npm run quality   # format:check, lint, typecheck, tests: the whole gate
 ```
 
 Run the pieces on their own with `npm test`, `npm run lint`, `npm run typecheck` and `npm run format` while working.

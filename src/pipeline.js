@@ -15,6 +15,7 @@
 // something breaks is worse than useless on an observability surface.
 
 import { classifyRequest, inspectContext, loadSolumbe, routeRequest, selectCapability } from "./adapters/solumbe.js";
+import { pickAgent } from "./agents.js";
 import { getExecutor, laneFor } from "./executors.js";
 import { newRunId, stageEvent } from "./schema.js";
 
@@ -31,6 +32,7 @@ export const DEFAULT_RETRIES = 1;
  * @property {boolean} [offline] false only when a caller means to spend money
  * @property {string} [apiKey]
  * @property {number} [retries] extra attempts for the execute stage
+ * @property {string|null} [tool] the solumbe tool call that delivered it, when an MCP host forwarded one
  */
 
 /**
@@ -66,18 +68,21 @@ export async function runPipeline(request, options) {
   };
 
   /**
-   * Run one stage, timing it, and publish whichever way it went.
+   * Run one stage, timing it, and publish whichever way it went. `measure`
+   * lets a stage whose producer is only known once it returns (the router,
+   * which may or may not have called a model) say so on the event itself.
    * @template T
    * @param {{ stage: any, kind: any, attempt?: number }} meta
    * @param {() => Promise<T>|T} work
    * @param {(value: T) => Record<string, any>} describe
+   * @param {(value: T) => { kind?: any, tokens?: number|null, costUsd?: number|null }} [measure]
    * @returns {Promise<T>}
    */
-  const stage = async (meta, work, describe) => {
+  const stage = async (meta, work, describe, measure) => {
     const stageStarted = performance.now();
     try {
       const value = await work();
-      emit({ ...meta, status: "ok", latencyMs: performance.now() - stageStarted, data: describe(value) });
+      emit({ ...meta, ...(measure ? measure(value) : {}), status: "ok", latencyMs: performance.now() - stageStarted, data: describe(value) });
       return value;
     } catch (error) {
       const message = String(/** @type {any} */ (error)?.message ?? error);
@@ -89,7 +94,7 @@ export async function runPipeline(request, options) {
   /** @type {"deterministic"|"model"|"simulated"} */
   let executionKind = "deterministic";
 
-  emit({ stage: "received", kind: "deterministic", latencyMs: 0, data: { request, repo, source } });
+  emit({ stage: "received", kind: "deterministic", latencyMs: 0, data: { request, repo, source, tool: options.tool ?? null } });
 
   try {
     const solumbe = await loadSolumbe();
@@ -118,8 +123,9 @@ export async function runPipeline(request, options) {
 
     // The routing stage is the only one whose kind is not fixed in advance:
     // offline it is a deterministic heuristic, and with a key and a reachable
-    // API it is a real model answer. The event reports which one happened
-    // rather than which one was hoped for.
+    // API it is a real model answer. The event is published after the router
+    // returns, so it reports which one happened rather than which one was hoped
+    // for, and a real call carries the tokens and cost the vendor reported.
     const routing = await stage(
       { stage: "route", kind: "deterministic" },
       () => routeRequest(request, { repo, top: options.top, offline: options.offline, apiKey: options.apiKey }),
@@ -135,12 +141,20 @@ export async function runPipeline(request, options) {
         model: value.model.model,
         confidence: value.scoring.confidence,
         fallbackReason: value.model.fallbackReason ?? null,
+        // What the same call read about the request: intent, the solumbe tool
+        // that answers it, and whether each ranked file matters. Reported by
+        // solumbe and never scored; null offline, and on an solumbe that predates it.
+        read: value.model.read ?? null,
+        // Which coding agent would take this, and the rule that picked it.
+        // Deterministic; nothing is launched until someone asks for it.
+        agent: pickAgent({ intent, context, routing: value }),
       }),
+      (value) =>
+        value.model.source === "jev"
+          ? { kind: "model", tokens: value.model.tokens ?? null, costUsd: value.costUsd ?? null }
+          : { kind: "deterministic", tokens: null, costUsd: null },
     );
 
-    // Correct the routing stage's kind after the fact is NOT an option: the
-    // event is already out. Instead the canvas reads `data.source`, which says
-    // "offline" or "jev", and badges the stage from that.
     const { lane, why } = laneFor(intent, capability, routing.tier);
     const { executor, simulated } = getExecutor(lane);
     // What a failure on this lane should be labelled. A live model lane that

@@ -25,6 +25,44 @@ const heatEl = document.getElementById("heat");
 const flowEl = document.getElementById("flow");
 const flowCaptionEl = document.getElementById("flow-caption");
 const flowLiveEl = document.getElementById("flow-live");
+const detailHeadEl = document.getElementById("detail-head");
+const detailTrackEl = document.getElementById("detail-track");
+const agentBodyEl = document.getElementById("agent-body");
+const agentCaptionEl = document.getElementById("agent-caption");
+const stagesNoteEl = document.getElementById("stages-note");
+const runCountEl = document.getElementById("run-count");
+const tabButtons = [...document.querySelectorAll(".tabs [data-tab]")];
+const introEl = document.getElementById("intro");
+const guideEl = /** @type {HTMLDialogElement} */ (document.getElementById("guide"));
+const trendsEl = /** @type {HTMLDetailsElement} */ (document.getElementById("trends"));
+
+/** Per-viewer conveniences only (intro dismissed, trends open, tiles expanded). Storage can be missing or throw. */
+const pref = {
+  get(key) {
+    try {
+      return window.localStorage.getItem(`canvas:${key}`);
+    } catch {
+      return null;
+    }
+  },
+  set(key, value) {
+    try {
+      window.localStorage.setItem(`canvas:${key}`, value);
+    } catch {
+      /* private mode: the preference just won't stick */
+    }
+  },
+};
+
+/** The detail tab the reader chose. null means pick for them: Agent once a run has one, else Stages. */
+let tab = null;
+let tilesExpanded = pref.get("tiles") === "open";
+
+/** What /health says about launching: off unless the server was started with --agents. */
+let agentsInfo = { enabled: false, available: {} };
+/** The run whose launch is waiting on a confirm click, and which agent it would launch. */
+let confirming = null;
+const AGENT_LABELS = { claude: "Claude Code", codex: "Codex" };
 
 /** The run the flow diagram shows. null means follow the newest run. */
 let pinned = null;
@@ -38,6 +76,7 @@ const STAGE_HELP = {
   execute: "The capability ran; a retry shows as a separate attempt",
   validate: "The output was checked for shape and citations, never correctness",
   result: "Terminal record for the run, with total time",
+  agent: "The coding agent launched for this run: dashed means picked but not launched",
 };
 const KIND_HELP = {
   deterministic: "Computed by solumbe from repo state, no model, replayable",
@@ -82,9 +121,68 @@ function ensureRun(event) {
   return run;
 }
 
+/** Fold one `agent` event into the run's agent state. Steps that share a stepId (a tool and its result) merge. */
+function applyAgent(run, event) {
+  const data = event.data ?? {};
+  const agent = (run.agent ??= { steps: new Map(), startedAt: Date.parse(event.ts) });
+  Object.assign(agent, {
+    name: data.agent,
+    label: data.label,
+    model: data.model ?? null,
+    picked: data.picked ?? null,
+    branch: data.branch,
+    worktree: data.worktree,
+    latencyMs: event.latencyMs,
+  });
+  if (data.phase === "step" && data.step) {
+    const step = data.step;
+    const earlier = agent.steps.get(step.stepId);
+    if (step.evidence?.length) {
+      agent.evidence ??= [];
+      for (const shot of step.evidence) if (!agent.evidence.some((seen) => seen.name === shot.name)) agent.evidence.push(shot);
+    }
+    if (earlier) {
+      if (step.evidence?.length) earlier.evidence = [...(earlier.evidence ?? []), ...step.evidence];
+      earlier.status = step.status ?? earlier.status;
+      if (step.status === "error" && step.label) earlier.error = step.label;
+      else if (step.label && !earlier.label) earlier.label = step.label;
+    } else {
+      agent.steps.set(step.stepId, { ...step });
+    }
+    if (step.model) agent.reportedModel = step.model;
+    if (agent.phase !== "running") agent.phase = "running";
+    return;
+  }
+  agent.phase = data.phase;
+  if (data.phase === "running") agent.baseCommit = data.baseCommit ?? null;
+  if (["done", "failed", "cancelled"].includes(data.phase)) {
+    agent.endedAt = Date.parse(event.ts);
+    agent.tokens = event.tokens;
+    agent.error = data.error ?? null;
+    agent.result = data.result ?? null;
+    agent.filesChanged = data.filesChanged ?? [];
+    agent.reportedModel = data.reportedModel ?? agent.reportedModel ?? null;
+    agent.reportedCostUsd = data.reportedCostUsd ?? null;
+    agent.suppressedSteps = data.suppressedSteps ?? 0;
+    agent.next = data.next ?? null;
+    agent.exitCode = data.exitCode;
+    // The closing record lists every screenshot, the worktree's image files included.
+    if (Array.isArray(data.evidence)) agent.evidence = data.evidence;
+    agent.evidenceDropped = data.evidenceDropped ?? 0;
+    // A step still marked running when the agent exits never finished.
+    for (const step of agent.steps.values()) if (step.status === "running") step.status = data.phase === "done" ? "ok" : "error";
+  }
+  if (data.phase === "failed" && data.error) agent.error = data.error;
+}
+
 function apply(event) {
   const run = ensureRun(event);
   run.source = event.source ?? run.source;
+  // Agent events ride the same run id but are not a pipeline stage: they never touch the strip, the heatmap or "failed".
+  if (event.stage === "agent") {
+    applyAgent(run, event);
+    return run;
+  }
   if (event.stage === "received") {
     run.request = event.data?.request ?? run.request;
     run.receivedAt = Date.parse(event.ts);
@@ -92,6 +190,7 @@ function apply(event) {
   if (event.stage === "route") {
     run.tier = event.data?.tier ?? null;
     run.routeSource = event.data?.source ?? null;
+    run.pick = event.data?.agent ?? null;
   }
   if (event.stage === "execute" && event.status === "ok") {
     run.lane = event.data?.lane ?? null;
@@ -121,7 +220,7 @@ function detailFor(event) {
   if (event.status === "error") return String(data.error ?? "failed");
   switch (event.stage) {
     case "received":
-      return `via ${event.source}`;
+      return `via ${event.source}${data.tool ? ` · ${data.tool}` : ""}`;
     case "classify":
       return `${data.action} · ${(data.topics ?? []).join(", ")}`;
     case "context":
@@ -131,7 +230,8 @@ function detailFor(event) {
     case "route": {
       const bumped = data.bumped ? `, bumped from ${data.baseTier}` : "";
       const advisory = data.advisory ? " · advisory" : "";
-      return `${data.tier} · score ${data.score}${bumped} · ${data.source}${advisory}`;
+      const agent = data.agent ? ` · agent ${AGENT_LABELS[data.agent.agent] ?? data.agent.agent}` : "";
+      return `${data.tier} · score ${data.score}${bumped} · ${data.source}${advisory}${agent}${readSummary(data.read)}`;
     }
     case "execute":
       return `${data.lane} · ${data.engine}${modelMismatch(data.requestedModel, data.engine) ? ` (asked ${data.requestedModel})` : ""}${data.willRetry ? " · retrying" : ""}`;
@@ -142,6 +242,37 @@ function detailFor(event) {
     default:
       return "";
   }
+}
+
+/** Under this, solumbe would demote the file from a context pack (`DEMOTE_BELOW`). */
+const WEAK_RELEVANCE = 0.2;
+
+/** The request read that rode the route call: reported by solumbe, never scored. Unsure answers say so. */
+function readSummary(read) {
+  if (!read) return "";
+  const choice = (label, answer) => (answer ? `${label} ${answer.choice} ${answer.confidence ?? "?"}${answer.accepted ? "" : " (unsure)"}` : null);
+  const weak = (read.relevance ?? []).filter((file) => typeof file.relevance === "number" && file.relevance < WEAK_RELEVANCE).length;
+  const parts = [choice("intent", read.intent), choice("tool", read.capability), weak ? `${weak} file${weak === 1 ? "" : "s"} judged irrelevant` : null].filter(
+    Boolean,
+  );
+  return parts.length ? ` · read: ${parts.join(", ")}` : "";
+}
+
+/** One line per ranked file: would the work need it? A dash is an answer that never came, not a zero. */
+function readTooltip(read) {
+  const files = read?.relevance ?? [];
+  if (!files.length) return "";
+  return [
+    "Would the work need this file? (the model's read, never scored)",
+    ...files.map((file) => `${typeof file.relevance === "number" ? file.relevance.toFixed(2) : " —  "}  ${file.path}`),
+  ].join("\n");
+}
+
+/** Which host sent a request: an MCP host's label, or the Claude Code hook's. Local transports need no badge. */
+function hostOf(source) {
+  if (typeof source !== "string" || !source.startsWith("http:")) return null;
+  const host = source.slice(5);
+  return host && host !== "canvas" ? host : null;
 }
 
 /** The API may answer with a dated alias of the model asked for; only a different model family/version is a mismatch. */
@@ -299,7 +430,7 @@ function carriedFor(event) {
     case "capability":
       return data.capability ?? "?";
     case "route":
-      return `tier ${data.tier ?? "?"}`;
+      return data.agent ? `${data.tier ?? "?"} → ${data.agent.agent}` : `tier ${data.tier ?? "?"}`;
     case "execute":
       return event.kind === "model" && data.engine ? data.engine : `${data.lane ?? "?"} lane`;
     case "validate":
@@ -315,6 +446,40 @@ const NODE_W = 104;
 const NODE_H = 54;
 const NODE_GAP = 28;
 
+/** Which tab to show: the reader's choice, else Agent once the run has a pick or a launch, else Stages. */
+function applyTab(run) {
+  const auto = run && (run.agent || (run.pick && run.done)) ? "agent" : "stages";
+  const active = tab ?? auto;
+  for (const button of tabButtons) {
+    const on = button.dataset.tab === active;
+    button.setAttribute("aria-selected", String(on));
+    button.tabIndex = on ? 0 : -1;
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !on;
+  }
+}
+
+/** The detail pane: the selected run's full summary, its stage track, and whichever tab is open. */
+function renderDetail(run) {
+  renderAgent(run);
+  applyTab(run);
+  for (const [id, node] of nodes) node.classList.toggle("selected", Boolean(run) && id === run?.id);
+  const node = run ? nodes.get(run.id) : undefined;
+  if (!node) {
+    const lede = el("div", "lede");
+    lede.append(el("b", null, "Nothing to show yet"), document.createTextNode("Send a request above and watch it travel through the eight stages below."));
+    detailHeadEl.replaceChildren(lede);
+    detailTrackEl.replaceChildren();
+    stagesNoteEl.textContent = "";
+    return;
+  }
+  detailHeadEl.replaceChildren(el("span", "request", run.request), pipelineStrip(run), ...runBadges(run, true), runMeta(run));
+  detailTrackEl.replaceChildren(...node.querySelector(".track").cloneNode(true).childNodes);
+  const reached = STAGES.filter((stage) =>
+    stage === "execute" ? [...run.stages.keys()].some((key) => key.startsWith("execute:")) : run.stages.has(stage),
+  ).length;
+  stagesNoteEl.textContent = `${reached}/${STAGES.length}`;
+}
+
 /** Redraws the flow diagram for the pinned run, or the newest one. `fresh` is the stage that just arrived, so only it pulses. */
 function renderFlow(fresh) {
   const all = [...runs.values()];
@@ -322,12 +487,13 @@ function renderFlow(fresh) {
   flowEl.replaceChildren();
   flowLiveEl.classList.toggle("on", !pinned);
   flowLiveEl.textContent = pinned ? "Follow live" : "Following live";
+  renderDetail(run);
   if (!run) {
     flowCaptionEl.textContent = "waiting for a run";
     return;
   }
   const state = run.failed ? "failed" : run.done ? "complete" : "in flight";
-  flowCaptionEl.textContent = `${clip(run.request, 60)} · ${state}`;
+  flowCaptionEl.textContent = `${state} · hover a box for what it did`;
 
   const defs = svg("defs");
   for (const name of ["arrow", "arrow-live"]) {
@@ -376,6 +542,40 @@ function renderFlow(fresh) {
       );
     }
   });
+  // The ninth box: the coding agent. Dashed while it is only a pick, lit once it is launched.
+  const ax = STAGES.length * (NODE_W + NODE_GAP);
+  const agent = run.agent;
+  const phase = agent?.phase;
+  const agentCls = !agent
+    ? run.pick && run.done
+      ? "offer"
+      : "pending"
+    : phase === "done"
+      ? "model"
+      : phase === "failed"
+        ? "error"
+        : phase === "cancelled"
+          ? "retry"
+          : "running";
+  flowEl.append(
+    svg("line", {
+      x1: ax - NODE_GAP + 2,
+      y1: 47,
+      x2: ax - 3,
+      y2: 47,
+      class: `edge ${agent ? (phase === "running" || phase === "preparing" ? "live" : "done") : "idle"}`,
+      "marker-end": `url(#${phase === "running" || phase === "preparing" ? "arrow-live" : "arrow"})`,
+    }),
+  );
+  const agentGroup = svg("g", { class: `fnode ${agentCls}${fresh === "agent" ? " fresh" : ""}`, transform: `translate(${ax} 20)` });
+  const agentName = agent ? (AGENT_LABELS[agent.name] ?? agent.name) : run.pick ? AGENT_LABELS[run.pick.agent] : null;
+  agentGroup.dataset.tip = `${STAGE_HELP.agent}${run.pick ? `\npicked ${AGENT_LABELS[run.pick.agent]}: ${run.pick.why}` : ""}`;
+  agentGroup.append(svg("rect", { width: NODE_W, height: NODE_H, rx: 8 }));
+  agentGroup.append(svg("text", { x: 10, y: 19, class: "n-name" }, "agent"));
+  agentGroup.append(svg("text", { x: 10, y: 34, class: "n-kind" }, agent ? phase : run.pick && run.done ? "picked" : "pending"));
+  agentGroup.append(svg("text", { x: 10, y: 48, class: "n-ms" }, agent ? `${agent.steps.size} steps` : ""));
+  flowEl.append(agentGroup);
+  if (agentName) flowEl.append(svg("text", { x: ax + NODE_W / 2, y: 100, class: "carried", "text-anchor": "middle" }, clip(agentName, 17)));
   flowEl.append(svg("text", { x: 0, y: 122, class: "carried-note" }, "under each box: what it handed to the next stage"));
 }
 
@@ -411,6 +611,65 @@ document.addEventListener("mouseout", hideTip);
 document.addEventListener("focusout", hideTip);
 document.addEventListener("scroll", hideTip, { passive: true });
 
+/**
+ * A run's badges. `full` is the detail pane: host, tier, lane, the model that ran, the agent.
+ * The list gets the essentials only: host, the agent if there is one (else the lane), and failure.
+ */
+function runBadges(run, full) {
+  const badges = [];
+  const host = hostOf(run.source);
+  if (host) {
+    const hostBadge = el("span", "badge host", host);
+    hostBadge.title = "The host that sent this request: an MCP host's SOLUMBE_HOST label, or the Claude Code hook.";
+    badges.push(hostBadge);
+  }
+  if (full && run.tier) {
+    const tierBadge = el("span", "badge tier", `tier ${run.tier}`);
+    tierBadge.title = "Model tier the router suggested. Advisory: graded, not yet shown to order outcomes.";
+    badges.push(tierBadge);
+  }
+  const hasAgent = Boolean(run.agent) || Boolean(run.pick && run.done);
+  if (run.lane && (full || !hasAgent)) {
+    const kind = run.simulated ? "simulated" : (run.kind ?? "deterministic");
+    const laneBadge = el("span", `badge ${kind}`, run.simulated ? `${run.lane} · simulated` : run.lane);
+    laneBadge.title = `Execution lane: ${KIND_HELP[kind]}`;
+    badges.push(laneBadge);
+    if (full && kind === "model" && run.engine) {
+      const wrong = modelMismatch(run.requestedModel, run.engine);
+      const modelBadge = el("span", `badge ${wrong ? "error" : "model"}`, wrong ? `asked ${run.requestedModel} · ran ${run.engine}` : `ran ${run.engine}`);
+      modelBadge.title = wrong
+        ? "The API answered with a different model than the tier's mapping asked for."
+        : "The model the API reported answering. This, not the tier badge, is what actually ran.";
+      badges.push(modelBadge);
+    }
+  }
+  if (run.agent) {
+    const phase = run.agent.phase;
+    const agentBadge = el("span", `badge agent ${phase === "preparing" ? "running" : phase}`, `${AGENT_LABELS[run.agent.name] ?? run.agent.name} · ${phase}`);
+    agentBadge.title = "The coding agent launched for this run, and where it is.";
+    badges.push(agentBadge);
+  } else if (run.pick && run.done) {
+    const pickBadge = el("span", "badge agent", `→ ${AGENT_LABELS[run.pick.agent] ?? run.pick.agent}`);
+    pickBadge.title = `Picked, not launched: ${run.pick.why}`;
+    badges.push(pickBadge);
+  }
+  if (run.failed) badges.push(el("span", "badge error", "failed"));
+  return badges;
+}
+
+/** Total time · tokens · cost, with — for anything not measured. */
+function runMeta(run) {
+  const meta = el("span", "meta");
+  meta.title = "Total time · tokens · cost. — means not measured (nothing billed), never zero.";
+  meta.append(
+    document.createTextNode(`${ms(run.totalMs)} · `),
+    measured(run.tokens, (v) => `${v} tok`),
+    document.createTextNode(" · "),
+    measured(run.costUsd, (v) => `$${v.toFixed(6)}`),
+  );
+  return meta;
+}
+
 let filter = "all";
 const matches = (run) =>
   filter === "all" ||
@@ -423,9 +682,9 @@ function render(run) {
   if (!node) {
     const empty = runsEl.querySelector(".empty");
     if (empty) empty.remove();
-    node = el("details", "run");
-    node.open = true;
-    const head = el("summary");
+    node = el("article", "run");
+    const head = el("button", "run-head");
+    head.type = "button";
     head.addEventListener("click", () => {
       pinned = run.id;
       renderFlow();
@@ -437,39 +696,9 @@ function render(run) {
   node.classList.toggle("failed", Boolean(run.failed));
   node.hidden = !matches(run);
 
-  const summary = node.querySelector("summary");
-  summary.replaceChildren();
-  summary.append(el("span", "request", run.request));
-  summary.append(pipelineStrip(run));
-  if (run.tier) {
-    const tierBadge = el("span", "badge tier", `tier ${run.tier}`);
-    tierBadge.title = "Model tier the router suggested. Advisory: graded, not yet shown to order outcomes.";
-    summary.append(tierBadge);
-  }
-  if (run.lane) {
-    const kind = run.simulated ? "simulated" : (run.kind ?? "deterministic");
-    const laneBadge = el("span", `badge ${kind}`, run.simulated ? `${run.lane} · simulated` : run.lane);
-    laneBadge.title = `Execution lane: ${KIND_HELP[kind]}`;
-    summary.append(laneBadge);
-    if (kind === "model" && run.engine) {
-      const wrong = modelMismatch(run.requestedModel, run.engine);
-      const modelBadge = el("span", `badge ${wrong ? "error" : "model"}`, wrong ? `asked ${run.requestedModel} · ran ${run.engine}` : `ran ${run.engine}`);
-      modelBadge.title = wrong
-        ? "The API answered with a different model than the tier's mapping asked for."
-        : "The model the API reported answering. This, not the tier badge, is what actually ran.";
-      summary.append(modelBadge);
-    }
-  }
-  if (run.failed) summary.append(el("span", "badge error", "failed"));
-  const meta = el("span", "meta");
-  meta.title = "Total time · tokens · cost. — means not measured (nothing billed), never zero.";
-  meta.append(
-    document.createTextNode(`${ms(run.totalMs)} · `),
-    measured(run.tokens, (v) => `${v} tok`),
-    document.createTextNode(" · "),
-    measured(run.costUsd, (v) => `$${v.toFixed(6)}`),
-  );
-  summary.append(meta);
+  // The list stays scannable: request, strip, and the one or two badges that say where the run is. The rest lives in the detail pane.
+  const summary = node.querySelector(".run-head");
+  summary.replaceChildren(el("span", "request", run.request), pipelineStrip(run), ...runBadges(run, false), runMeta(run));
 
   const track = node.querySelector(".track");
   track.replaceChildren();
@@ -488,11 +717,387 @@ function render(run) {
     const kindBadge = el("span", `badge ${event ? kindClass(event) : "tier"}`, event ? (event.status === "ok" ? event.kind : event.status) : "pending");
     kindBadge.title = KIND_HELP[event ? kindClass(event) : "pending"];
     row.append(kindBadge);
-    row.append(el("span", "detail", event ? detailFor(event) : "waiting"));
+    const detail = el("span", "detail", event ? detailFor(event) : "waiting");
+    if (event?.stage === "route" && event.data?.read) detail.title = readTooltip(event.data.read);
+    row.append(detail);
     row.append(waterfall(event, span));
     row.append(el("span", "ms", event ? ms(event.latencyMs) : ""));
     track.append(row);
   }
+}
+
+const elapsed = (from, to) => {
+  if (!Number.isFinite(from)) return "—";
+  const seconds = Math.max(0, Math.round(((Number.isFinite(to) ? to : Date.now()) - from) / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+};
+
+function button(label, className, onClick, { disabled = false, tip } = {}) {
+  const node = el("button", `agent-btn ${className ?? ""}`, label);
+  node.type = "button";
+  node.disabled = disabled;
+  if (tip) node.title = tip;
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+async function agentCall(run, action, body = {}) {
+  try {
+    const response = await fetch(`/runs/${encodeURIComponent(run.id)}/${action}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const outcome = await response.json().catch(() => ({}));
+    if (!response.ok) run.agentError = outcome.error ?? `${action} failed (${response.status})`;
+    else run.agentError = null;
+  } catch (error) {
+    run.agentError = String(error?.message ?? error);
+  }
+  refreshHealth();
+  renderAgent(run);
+}
+
+/**
+ * The agent's closing report is Markdown. Render the subset agents actually
+ * write (headings, paragraphs, lists, tables, quotes, code, bold, italics,
+ * links) with DOM calls only: the text came from a model, so none of it is
+ * ever parsed as HTML, and only http(s) links become anchors.
+ */
+function renderMarkdown(source) {
+  const root = document.createDocumentFragment();
+  const lines = String(source ?? "").split("\n");
+  let paragraph = [];
+  let list = null;
+
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      const p = el("p");
+      inlineMarkdown(p, paragraph.join(" "));
+      root.append(p);
+    }
+    paragraph = [];
+  };
+  const closeList = () => {
+    list = null;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith("```")) {
+      flushParagraph();
+      closeList();
+      const code = [];
+      for (i += 1; i < lines.length && !lines[i].trim().startsWith("```"); i += 1) code.push(lines[i]);
+      const pre = el("pre");
+      pre.append(el("code", null, code.join("\n")));
+      root.append(pre);
+      continue;
+    }
+    if (!trimmed) {
+      flushParagraph();
+      closeList();
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (heading) {
+      flushParagraph();
+      closeList();
+      const h = el(heading[1].length <= 2 ? "h4" : "h5");
+      inlineMarkdown(h, heading[2].replace(/\s+#+$/, ""));
+      root.append(h);
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushParagraph();
+      closeList();
+      root.append(el("hr"));
+      continue;
+    }
+    if (trimmed.startsWith("|")) {
+      flushParagraph();
+      closeList();
+      const table = el("table");
+      const cells = (row) =>
+        row
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((cell) => cell.trim());
+      let header = true;
+      for (; i < lines.length && lines[i].trim().startsWith("|"); i += 1) {
+        if (/^\|?[\s:|-]+\|?$/.test(lines[i].trim())) continue; // the |---|---| separator
+        const tr = el("tr");
+        for (const cell of cells(lines[i])) {
+          const td = el(header ? "th" : "td");
+          inlineMarkdown(td, cell);
+          tr.append(td);
+        }
+        table.append(tr);
+        header = false;
+      }
+      i -= 1;
+      const wrap = el("div", "md-table");
+      wrap.append(table);
+      root.append(wrap);
+      continue;
+    }
+    const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    if (item) {
+      flushParagraph();
+      const ordered = /\d/.test(item[2]);
+      if (!list || list.ordered !== ordered) {
+        list = { ordered, node: el(ordered ? "ol" : "ul") };
+        root.append(list.node);
+      }
+      const li = el("li");
+      inlineMarkdown(li, item[3]);
+      list.node.append(li);
+      continue;
+    }
+    if (trimmed.startsWith(">")) {
+      flushParagraph();
+      closeList();
+      const quote = el("blockquote");
+      inlineMarkdown(quote, trimmed.replace(/^>\s?/, ""));
+      root.append(quote);
+      continue;
+    }
+    if (list && /^\s{2,}/.test(line)) {
+      // a wrapped list item continues the last bullet
+      const last = list.node.lastElementChild;
+      last.append(document.createTextNode(" "));
+      inlineMarkdown(last, trimmed);
+      continue;
+    }
+    closeList();
+    paragraph.push(trimmed);
+  }
+  flushParagraph();
+  return root;
+}
+
+/** Inline Markdown: `code`, **bold**, *italic* / _italic_, and [text](http…) links. Everything else stays text. */
+function inlineMarkdown(parent, text) {
+  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*([^*\s][^*]*)\*|\b_([^_]+)_\b/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+    const [, code, bold, bold2, linkText, href, em, em2] = match;
+    if (code !== undefined) parent.append(el("code", null, code));
+    else if (bold !== undefined || bold2 !== undefined) {
+      const strong = el("strong");
+      inlineMarkdown(strong, bold ?? bold2);
+      parent.append(strong);
+    } else if (linkText !== undefined) {
+      const a = el("a", null, linkText);
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      parent.append(a);
+    } else parent.append(el("em", null, em ?? em2));
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+
+/** Asking to launch pins the run, so a newer run arriving cannot swap the panel out from under the confirm. */
+function startConfirm(run, agent) {
+  confirming = { id: run.id, agent };
+  pinned = run.id;
+  renderFlow();
+}
+
+/** The Agent panel for the selected run: the pick and its launch, or the launched agent's live steps. */
+function renderAgent(run) {
+  // Keep the step list where the reader left it: pinned to the bottom if they were following, else where they scrolled to.
+  const oldList = agentBodyEl.querySelector(".agent-steps");
+  const following = !oldList || oldList.scrollTop + oldList.clientHeight >= oldList.scrollHeight - 8;
+  const oldScroll = oldList?.scrollTop ?? 0;
+  agentBodyEl.replaceChildren();
+  agentCaptionEl.classList.remove("live");
+  if (!run) {
+    agentCaptionEl.textContent = "";
+    agentBodyEl.append(el("div", "agent-note", "No run selected."));
+    return;
+  }
+  const pick = run.pick;
+  const agent = run.agent;
+  if (run.agentError) agentBodyEl.append(el("div", "agent-note s-err", run.agentError));
+
+  if (!agent) {
+    if (!pick) {
+      agentCaptionEl.textContent = run.done ? "no pick" : "waiting for the route stage";
+      agentBodyEl.append(el("div", "agent-note", run.done ? "This run ended before an agent was picked." : "The agent is picked at the route stage."));
+      return;
+    }
+    const name = AGENT_LABELS[pick.agent] ?? pick.agent;
+    const other = AGENT_LABELS[pick.alternative] ?? pick.alternative;
+    agentCaptionEl.textContent = run.done ? "picked · not launched" : "picked · run still finishing";
+    const head = el("div", "agent-pick");
+    head.append(
+      el("span", "agent-name", name),
+      el("span", "badge tier", pick.model ? `model ${pick.model}` : "model: agent's default"),
+      el("span", "badge tier", `rule ${pick.rule}`),
+    );
+    head.append(el("span", "agent-why", pick.why));
+    agentBodyEl.append(head);
+
+    const available = agentsInfo.available ?? {};
+    if (!agentsInfo.enabled) {
+      const note = el("div", "agent-note");
+      note.append(
+        document.createTextNode("Launching is off. Restart the canvas with "),
+        el("code", null, "--agents"),
+        document.createTextNode(" to run the picked agent from here."),
+      );
+      agentBodyEl.append(note);
+      return;
+    }
+    if (confirming?.id === run.id) {
+      const box = el("div", "agent-confirm");
+      const label = AGENT_LABELS[confirming.agent];
+      const text = el("div");
+      text.append(
+        document.createTextNode(`${label} will run headless in a new git worktree on branch `),
+        el("code", null, `canvas/${run.id}`),
+        document.createTextNode(
+          ", cut from HEAD, and may edit files there. Uncommitted changes in your checkout are not included. Nothing is committed or pushed.",
+        ),
+      );
+      const row = el("div", "agent-actions");
+      row.append(
+        button(`Confirm: launch ${label}`, "primary", () => {
+          const chosen = confirming.agent;
+          confirming = null;
+          agentCall(run, "launch", { agent: chosen });
+        }),
+        button("Back", "", () => {
+          confirming = null;
+          renderAgent(run);
+        }),
+      );
+      box.append(text, row);
+      agentBodyEl.append(box);
+      return;
+    }
+    const row = el("div", "agent-actions");
+    const missing = (key) => (available[key] === false ? `${AGENT_LABELS[key]} CLI was not found on this machine` : undefined);
+    row.append(
+      button(`Launch ${name}`, "primary", () => startConfirm(run, pick.agent), {
+        disabled: !run.done || available[pick.agent] === false,
+        tip: missing(pick.agent) ?? (run.done ? undefined : "wait for the run to finish"),
+      }),
+      button(`Use ${other} instead`, "", () => startConfirm(run, pick.alternative), {
+        disabled: !run.done || available[pick.alternative] === false,
+        tip: missing(pick.alternative),
+      }),
+    );
+    agentBodyEl.append(row);
+    return;
+  }
+
+  const phase = agent.phase ?? "preparing";
+  const live = phase === "running" || phase === "preparing";
+  agentCaptionEl.textContent = phase;
+  agentCaptionEl.classList.toggle("live", live);
+  const status = el("div", "agent-status");
+  status.append(el("span", `agent-pill ${phase}`, phase), el("span", "agent-name", agent.label ?? agent.name));
+  if (agent.picked && agent.picked !== agent.name) status.append(el("span", "badge tier", `picked ${AGENT_LABELS[agent.picked] ?? agent.picked}, switched`));
+  const asked = agent.model ?? "agent default";
+  const ran = agent.reportedModel;
+  // An alias ("haiku") resolving to its full id ("claude-haiku-5-5") is the same model, not a switch.
+  const differs = Boolean(ran) && Boolean(agent.model) && !ran.includes(agent.model);
+  const modelBadge = el("span", `badge ${differs ? "error" : "tier"}`, differs ? `asked ${asked} · ran ${ran}` : `model ${ran ?? asked}`);
+  modelBadge.title = "The model asked for, and the one the agent reported running.";
+  status.append(modelBadge);
+  const meta = el("span", "agent-meta");
+  meta.append(el("span", null, `⏱ ${elapsed(agent.startedAt, agent.endedAt)}`), el("span", null, `${agent.steps.size} steps`));
+  const tok = el("span");
+  tok.append(measured(agent.tokens, (v) => `${v} tok`));
+  tok.title = "Tokens the agent reported. — means none reported yet.";
+  meta.append(tok);
+  if (typeof agent.reportedCostUsd === "number") {
+    const cost = el("span", null, `~$${agent.reportedCostUsd.toFixed(4)} (CLI estimate)`);
+    cost.title = "Claude Code's own estimate from a price list. Not a billed figure, so it is not counted in Cost.";
+    meta.append(cost);
+  }
+  status.append(meta);
+  if (live) status.append(button("Cancel", "danger", () => agentCall(run, "cancel")));
+  agentBodyEl.append(status);
+
+  const where = el("div", "agent-meta");
+  if (agent.branch) where.append(el("code", null, agent.branch));
+  if (agent.worktree) where.append(el("code", null, agent.worktree));
+  agentBodyEl.append(where);
+
+  const list = el("ul", "agent-steps");
+  const steps = [...agent.steps.values()];
+  if (!steps.length) list.append(el("li", "running", phase === "preparing" ? "creating worktree…" : "waiting for the agent's first step…"));
+  for (const step of steps) {
+    const item = el("li", `${step.status ?? "ok"} ${step.type}`);
+    // An MCP tool's full name (mcp__playwright__browser_take_screenshot) overruns the column; its last part says what it did.
+    const type = el("span", "s-type", String(step.tool ?? step.type).replace(/^mcp__.+__/, ""));
+    if (step.tool) type.title = step.tool;
+    item.append(el("span", "s-dot"), type);
+    const label = el("span", "s-label", step.label || step.type);
+    if (step.error) label.append(el("span", "s-err", step.error));
+    if (step.evidence?.length) label.append(el("span", "s-shot", ` 📷 ${step.evidence.length}`));
+    item.append(label);
+    list.append(item);
+  }
+  if (agent.suppressedSteps) list.append(el("li", "", `… ${agent.suppressedSteps} more steps not shown`));
+  agentBodyEl.append(list);
+  list.scrollTop = following ? list.scrollHeight : oldScroll;
+
+  if (phase === "failed" && agent.error) agentBodyEl.append(el("div", "agent-result failed", agent.error));
+  else if (agent.result) {
+    const report = el("div", "agent-result md");
+    report.append(renderMarkdown(agent.result));
+    agentBodyEl.append(report);
+  }
+  if (agent.evidence?.length || agent.evidenceDropped) agentBodyEl.append(evidenceGallery(run, agent));
+  if (agent.filesChanged?.length) {
+    const files = el("div", "agent-files");
+    files.append(el("span", "agent-note", `${agent.filesChanged.length} file(s) changed:`));
+    for (const file of agent.filesChanged) files.append(el("code", null, file));
+    agentBodyEl.append(files);
+  } else if (!live) agentBodyEl.append(el("div", "agent-note", "No files changed in the worktree."));
+  if (agent.next) {
+    const next = el("div", "agent-note");
+    next.append(document.createTextNode("Review it: "), el("code", null, agent.next));
+    agentBodyEl.append(next);
+  }
+}
+
+/** Screenshots the agent took (a tool's result) or left in the worktree, each opening full size in a new tab. */
+function evidenceGallery(run, agent) {
+  const box = el("div", "agent-evidence");
+  const count = agent.evidence?.length ?? 0;
+  const head = el("span", "agent-note", `${count} screenshot${count === 1 ? "" : "s"} as evidence`);
+  if (agent.evidenceDropped) head.append(document.createTextNode(` · ${agent.evidenceDropped} not kept (over the limit or unreadable)`));
+  box.append(head);
+  const grid = el("div", "evidence-grid");
+  for (const shot of agent.evidence ?? []) {
+    const href = `/runs/${encodeURIComponent(run.id)}/evidence/${encodeURIComponent(shot.name)}`;
+    const link = el("a", "evidence-item");
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener";
+    const img = el("img");
+    img.src = href;
+    img.loading = "lazy";
+    const caption = shot.from === "worktree" ? shot.path : `from ${String(agent.steps.get(shot.stepId)?.tool ?? "a tool").replace(/^mcp__.+__/, "")}`;
+    img.alt = `Screenshot ${shot.name}, ${caption}`;
+    link.title = `${caption} · ${Math.max(1, Math.round(shot.bytes / 1024))} KB`;
+    link.append(img, el("span", "evidence-cap", caption));
+    grid.append(link);
+  }
+  box.append(grid);
+  return box;
 }
 
 function percentile(values, p) {
@@ -514,6 +1119,7 @@ function renderTiles() {
   const modelRuns = done.filter((run) => run.kind === "model").length;
   const tiers = done.reduce((acc, run) => ((acc[run.tier ?? "?"] = (acc[run.tier ?? "?"] ?? 0) + 1), acc), {});
 
+  // Four headline numbers; the rest sit behind "more". Errors jump to the front the moment there is one.
   const tiles = [
     {
       label: "Runs",
@@ -540,18 +1146,6 @@ function renderTiles() {
       ]),
     },
     {
-      label: "Simulated",
-      tip: "Runs where a stand-in lane was reached instead of a model. Nothing was called, so nothing is measured for them.",
-      value: String(simulated),
-      sub: simulated ? "no model was called" : "none",
-    },
-    {
-      label: "Tokens",
-      tip: "Tokens a provider reported as billed. — means none were billed, not zero.",
-      node: measured(tokens.length ? tokens.reduce((a, b) => a + b, 0) : null),
-      sub: tokens.length ? "billed" : modelRuns ? "not reported" : "none billed",
-    },
-    {
       label: "Cost",
       tip: "Only when tokens and a price were both known. — means nothing was spent, or spend exists but could not be priced (the API returns no price). Never an estimate.",
       node: measured(costs.length ? costs.reduce((a, b) => a + b, 0) : null, (v) => `$${v.toFixed(4)}`),
@@ -562,8 +1156,25 @@ function renderTiles() {
       tip: "Runs where any stage failed. Failed runs get a red outline; use the Failed filter to isolate them.",
       value: String(failed),
       sub: failed ? "see failed runs" : "none",
+      secondary: !failed,
+      alert: failed > 0,
     },
     {
+      label: "Simulated",
+      tip: "Runs where a stand-in lane was reached instead of a model. Nothing was called, so nothing is measured for them.",
+      value: String(simulated),
+      sub: simulated ? "no model was called" : "none",
+      secondary: true,
+    },
+    {
+      label: "Tokens",
+      tip: "Tokens a provider reported as billed. — means none were billed, not zero.",
+      node: measured(tokens.length ? tokens.reduce((a, b) => a + b, 0) : null),
+      sub: tokens.length ? "billed" : modelRuns ? "not reported" : "none billed",
+      secondary: true,
+    },
+    {
+      secondary: true,
       label: "Tier mix",
       tip: "How completed runs were routed: c = cheap, m = mid, p = premium. Advisory: graded against outcomes, but no tier arithmetic has yet been shown to order them.",
       small: true,
@@ -577,8 +1188,11 @@ function renderTiles() {
   ];
 
   tilesEl.replaceChildren();
+  tilesEl.classList.toggle("expanded", tilesExpanded);
+  runCountEl.textContent = all.length ? String(all.length) : "";
+  const hidden = tiles.filter((tile) => tile.secondary).length;
   for (const tile of tiles) {
-    const node = el("div", "tile");
+    const node = el("div", `tile${tile.secondary ? " secondary" : ""}${tile.alert ? " alert" : ""}`);
     node.title = tile.tip ?? "";
     node.append(el("div", "label", tile.label));
     const value = el("div", tile.small ? "value small" : "value");
@@ -588,6 +1202,17 @@ function renderTiles() {
     if (tile.extra) node.append(tile.extra);
     tilesEl.append(node);
   }
+  const more = el("button", "tile-more");
+  more.type = "button";
+  more.setAttribute("aria-expanded", String(tilesExpanded));
+  more.append(el("b", null, tilesExpanded ? "–" : `+${hidden}`), document.createTextNode(tilesExpanded ? "fewer" : "more totals"));
+  more.addEventListener("click", () => {
+    tilesExpanded = !tilesExpanded;
+    pref.set("tiles", tilesExpanded ? "open" : "closed");
+    renderTiles();
+    tilesEl.querySelector(".tile-more")?.focus();
+  });
+  tilesEl.append(more);
 }
 
 let source = null;
@@ -633,24 +1258,113 @@ formEl.addEventListener("submit", async (submitEvent) => {
   try {
     await fetch("/ingest", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request, source: "canvas" }) });
     inputEl.value = "";
+    // Whoever just typed a request wants to watch it, not whatever run was pinned before.
+    pinned = null;
+    confirming = null;
   } finally {
     button.disabled = false;
   }
 });
 
-fetch("/health")
-  .then((response) => response.json())
-  .then((health) => {
-    repoEl.textContent = `· ${health.repo}`;
-  })
-  .catch(() => {
-    repoEl.textContent = "· repo unknown";
-  });
+function refreshHealth() {
+  return fetch("/health")
+    .then((response) => response.json())
+    .then((health) => {
+      repoEl.textContent = `· ${health.repo}`;
+      const changed = Boolean(health.agents?.enabled) !== agentsInfo.enabled;
+      agentsInfo = { enabled: Boolean(health.agents?.enabled), available: health.agents?.available ?? {} };
+      if (changed) renderFlow();
+    })
+    .catch(() => {
+      repoEl.textContent = "· repo unknown";
+    });
+}
+refreshHealth();
+
+/** While an agent runs, its elapsed clock ticks even when no event arrives. */
+window.setInterval(() => {
+  const all = [...runs.values()];
+  const run = pinned ? runs.get(pinned) : all[all.length - 1];
+  if (run?.agent && (run.agent.phase === "running" || run.agent.phase === "preparing") && confirming === null) renderAgent(run);
+}, 1000);
 
 flowLiveEl.addEventListener("click", () => {
   pinned = null;
   renderFlow();
 });
+
+/** The run on screen right now: the pinned one, else the newest. */
+const currentRun = () => {
+  const all = [...runs.values()];
+  return pinned ? runs.get(pinned) : all[all.length - 1];
+};
+
+function selectTab(name) {
+  tab = name;
+  applyTab(currentRun());
+}
+for (const button of tabButtons) button.addEventListener("click", () => selectTab(button.dataset.tab));
+document.querySelector(".tabs").addEventListener("keydown", (keyEvent) => {
+  if (keyEvent.key !== "ArrowLeft" && keyEvent.key !== "ArrowRight") return;
+  const index = tabButtons.findIndex((button) => button.getAttribute("aria-selected") === "true");
+  const next = tabButtons[(index + (keyEvent.key === "ArrowRight" ? 1 : tabButtons.length - 1)) % tabButtons.length];
+  selectTab(next.dataset.tab);
+  next.focus();
+});
+
+/** j / k walk the visible list, newest first, the same order it is drawn in. */
+function step(delta) {
+  const visible = [...runsEl.querySelectorAll(".run:not([hidden])")];
+  if (!visible.length) return;
+  const ids = visible.map((node) => [...nodes].find(([, value]) => value === node)?.[0]);
+  const at = ids.indexOf(currentRun()?.id);
+  const id = ids[Math.min(ids.length - 1, Math.max(0, at === -1 ? 0 : at + delta))];
+  pinned = id;
+  renderFlow();
+  nodes.get(id)?.scrollIntoView({ block: "nearest" });
+}
+
+const openGuide = () => {
+  if (!guideEl.open) guideEl.showModal();
+};
+document.getElementById("guide-open").addEventListener("click", openGuide);
+document.getElementById("guide-close").addEventListener("click", () => guideEl.close());
+guideEl.addEventListener("click", (clickEvent) => {
+  if (clickEvent.target === guideEl) guideEl.close(); // a click on the backdrop
+});
+
+document.addEventListener("keydown", (keyEvent) => {
+  if (keyEvent.metaKey || keyEvent.ctrlKey || keyEvent.altKey || guideEl.open) return;
+  const typing = typeof keyEvent.target?.closest === "function" && keyEvent.target.closest("input, textarea, [contenteditable]");
+  if (typing) {
+    if (keyEvent.key === "Escape") inputEl.blur();
+    return;
+  }
+  const actions = {
+    "/": () => inputEl.focus(),
+    "?": openGuide,
+    j: () => step(1),
+    k: () => step(-1),
+    l: () => flowLiveEl.click(),
+    1: () => selectTab("agent"),
+    2: () => selectTab("stages"),
+  };
+  const action = actions[keyEvent.key];
+  if (!action) return;
+  keyEvent.preventDefault();
+  action();
+});
+
+// First visit: a three-step intro, until the reader says "Got it".
+if (pref.get("intro") !== "done") introEl.hidden = false;
+document.getElementById("intro-close").addEventListener("click", () => {
+  introEl.hidden = true;
+  pref.set("intro", "done");
+});
+document.getElementById("intro-guide").addEventListener("click", openGuide);
+
+if (pref.get("trends") === "open") trendsEl.open = true;
+trendsEl.addEventListener("toggle", () => pref.set("trends", trendsEl.open ? "open" : "closed"));
 
 renderTiles();
 renderRate();

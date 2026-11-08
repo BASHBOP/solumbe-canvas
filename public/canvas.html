@@ -7,35 +7,134 @@
     <link rel="stylesheet" href="/canvas.css" />
   </head>
   <body>
-    <header>
-      <h1>Solumbe Realtime Canvas <span id="repo">connecting…</span></h1>
-      <div class="status"><span class="dot" id="dot"></span><span id="conn">connecting</span></div>
+    <header class="bar">
+      <h1>
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Solumbe <b>Realtime Canvas</b>
+      </h1>
+      <span class="repo" id="repo">connecting…</span>
+      <div class="bar-end">
+        <button type="button" class="ghost-btn" id="guide-open" aria-haspopup="dialog" title="What every colour, box and number means. Shortcut: ?">
+          <span aria-hidden="true">?</span> Guide
+        </button>
+        <div class="status"><span class="dot" id="dot"></span><span id="conn">connecting</span></div>
+      </div>
     </header>
 
-    <main>
+    <main class="deck">
       <form class="ask" id="ask">
+        <label for="request" class="prompt" aria-hidden="true">›</label>
         <input id="request" name="request" autocomplete="off" placeholder='Describe a change, e.g. "fix the session cookie in auth middleware"' />
-        <button type="submit">Send event</button>
+        <kbd class="hint" aria-hidden="true">/</kbd>
+        <button type="submit">Send</button>
       </form>
 
-      <section class="panel flow-panel">
-        <div class="section-head">
-          <h2
-            title="How one run's context travelled from request to result. Boxes light up as stage events arrive; the moving dashes show the hand-off the run is waiting on."
-          >
-            Flow
-          </h2>
-          <span class="caption" id="flow-caption">waiting for a run</span>
-          <button type="button" id="flow-live" class="on" title="Follow the newest run. Click any run below to pin the diagram to it.">Following live</button>
+      <!-- First visit only: the one paragraph a newcomer needs. Dismissed for good with "Got it". -->
+      <section class="intro" id="intro" hidden aria-label="How to read this canvas">
+        <ol class="intro-steps">
+          <li>
+            <b>1 · Ask</b><span>Type a change above. It becomes a <em>run</em>.</span>
+          </li>
+          <li><b>2 · Watch</b><span>The run moves through 8 stages. Each box lights up as it finishes.</span></li>
+          <li>
+            <b>3 · Read the colour</b
+            ><span
+              ><i class="sw deterministic"></i>no model <i class="sw model"></i>real model call <i class="sw simulated"></i>stand-in, nothing measured</span
+            >
+          </li>
+        </ol>
+        <div class="intro-actions">
+          <button type="button" class="ghost-btn" id="intro-guide">Full guide</button>
+          <button type="button" class="solid-btn" id="intro-close">Got it</button>
         </div>
-        <div class="flow-scroll"><svg id="flow" viewBox="0 0 1028 132" role="img" aria-label="Pipeline flow for the selected run"></svg></div>
       </section>
 
-      <section class="tiles" id="tiles"></section>
+      <section class="tiles" id="tiles" aria-label="Totals"></section>
 
-      <details class="panel legend" open>
-        <summary>Legend</summary>
-        <div class="legend-grid">
+      <div class="split-view">
+        <aside class="panel list-pane" aria-label="Runs">
+          <div class="section-head">
+            <h2 title="Newest first. Pick a run to open it on the right. Shortcut: j / k">Runs <span class="count" id="run-count"></span></h2>
+            <div class="filters" id="filters" role="group" aria-label="Filter runs">
+              <button type="button" data-filter="all" class="on">All</button>
+              <button type="button" data-filter="deterministic">No model</button>
+              <button type="button" data-filter="simulated">Simulated</button>
+              <button type="button" data-filter="failed">Failed</button>
+            </div>
+          </div>
+          <div class="runs" id="runs">
+            <div class="empty">
+              <b>No runs yet</b>
+              <span>Send a request above, or POST to <code>/ingest</code>.</span>
+            </div>
+          </div>
+        </aside>
+
+        <section class="panel detail-pane" aria-label="Selected run">
+          <div class="detail-top">
+            <div class="detail-head" id="detail-head"></div>
+            <button type="button" id="flow-live" class="on" title="Follow the newest run. Pick any run in the list to pin the view to it.">
+              Following live
+            </button>
+          </div>
+
+          <div class="flow-block">
+            <div class="flow-scroll"><svg id="flow" viewBox="0 0 1160 132" role="img" aria-label="Pipeline flow for the selected run"></svg></div>
+            <span class="caption" id="flow-caption">waiting for a run</span>
+          </div>
+
+          <div class="tabs" role="tablist" aria-label="Run detail">
+            <button type="button" role="tab" id="tab-agent" aria-controls="pane-agent" data-tab="agent">
+              Agent <span class="tab-note" id="agent-caption"></span>
+            </button>
+            <button type="button" role="tab" id="tab-stages" aria-controls="pane-stages" data-tab="stages">
+              Stages <span class="tab-note" id="stages-note"></span>
+            </button>
+          </div>
+
+          <div class="tab-pane" role="tabpanel" id="pane-agent" aria-labelledby="tab-agent" aria-live="polite">
+            <div class="agent-body" id="agent-body"></div>
+          </div>
+          <div class="tab-pane" role="tabpanel" id="pane-stages" aria-labelledby="tab-stages" hidden>
+            <p class="pane-lede">Every stage of this run: who produced it, what it found, when it ran inside the run, and how long it took.</p>
+            <div class="track" id="detail-track"></div>
+          </div>
+        </section>
+      </div>
+
+      <details class="panel trends" id="trends">
+        <summary>
+          <h2>Trends</h2>
+          <span class="caption">throughput and stage latency across recent runs</span>
+        </summary>
+        <div class="insights">
+          <div class="chart">
+            <div class="section-head">
+              <h3 title="Runs received per 4-second bucket over the last 2 minutes. A count, not an estimate.">Throughput</h3>
+              <span class="caption" id="rate-caption">last 2 min</span>
+            </div>
+            <div class="rate" id="rate"></div>
+          </div>
+          <div class="chart">
+            <div class="section-head">
+              <h3 title="Measured time per stage for recent runs. Brighter is slower relative to that stage's own slowest run; hatched means not measured.">
+                Stage latency
+              </h3>
+              <span class="caption">last 20 runs · each row scaled to its own max</span>
+            </div>
+            <div class="heat" id="heat"></div>
+          </div>
+        </div>
+      </details>
+    </main>
+
+    <dialog class="guide" id="guide" aria-labelledby="guide-title">
+      <div class="guide-head">
+        <h2 id="guide-title">Reading the canvas</h2>
+        <button type="button" class="ghost-btn" id="guide-close" aria-label="Close guide">Esc</button>
+      </div>
+      <div class="guide-body">
+        <section>
+          <h3>Colour is provenance</h3>
           <dl>
             <dt><i class="sw deterministic"></i>Deterministic</dt>
             <dd>Computed by solumbe from repository state. No model involved; replayable.</dd>
@@ -48,81 +147,59 @@
             <dt><span class="unmeasured">—</span> Not measured</dt>
             <dd>Nothing was measured. This is never the same as zero.</dd>
           </dl>
+        </section>
+        <section>
+          <h3>What you are looking at</h3>
           <dl>
-            <dt>Flow diagram</dt>
+            <dt>Flow</dt>
             <dd>
               One box per stage, lit as its event arrives. The text under a box is what it handed to the next stage; moving dashes mark the hand-off in
-              progress. Click a run to pin it.
+              progress.
             </dd>
             <dt>Segment strip</dt>
+            <dd>Eight segments per run, left to right: received, classify, context, capability, route, execute, validate, result.</dd>
+            <dt>Agent</dt>
             <dd>
-              Eight segments per run, left to right: received, classify, context, capability, route, execute, validate, result. Colour is who produced the
-              stage.
+              The coding agent picked for a run (Claude Code or Codex) and the rule that picked it. Launching runs it in its own git worktree; nothing is
+              committed or pushed.
             </dd>
-            <dt>Waterfall bar</dt>
-            <dd>Where the stage sat inside the run (left edge) and how long it took (width). No bar means latency wasn't measured.</dd>
-            <dt>Tier badge</dt>
+            <dt>Stages</dt>
+            <dd>The bar shows where a stage sat inside the run (left edge) and how long it took (width). No bar means latency wasn't measured.</dd>
+            <dt>Tier</dt>
             <dd>The model tier the router suggested. Advisory: it has been graded against outcomes, and no tier yet predicts them better than another.</dd>
-            <dt>Heatmap</dt>
-            <dd>Darker is slower, relative to the slowest run of that stage. Hatched is not measured; red is an error.</dd>
-            <dt>Throughput</dt>
-            <dd>Runs received per 4 seconds over the last 2 minutes.</dd>
+            <dt>Trends</dt>
+            <dd>Throughput counts runs per 4 seconds. The heatmap is brighter where a stage was slower; hatched is not measured.</dd>
           </dl>
-        </div>
-      </details>
-
-      <section class="insights">
-        <div class="panel chart">
-          <div class="section-head">
-            <h2 title="Runs received per 4-second bucket over the last 2 minutes. A count, not an estimate.">Throughput</h2>
-            <span class="caption" id="rate-caption">last 2 min</span>
-          </div>
-          <div class="rate" id="rate"></div>
-        </div>
-        <div class="panel chart">
-          <div class="section-head">
-            <h2 title="Measured time per stage for recent runs. Darker is slower relative to that stage's own slowest run; hatched means not measured.">
-              Stage latency
-            </h2>
-            <span class="caption">last 20 runs · each row scaled to its own max</span>
-          </div>
-          <div class="heat" id="heat"></div>
-        </div>
-      </section>
-
-      <section>
-        <div class="section-head">
-          <h2 title="Newest first. Click a run to expand its stages.">Runs</h2>
-          <div class="filters" id="filters">
-            <button type="button" data-filter="all" class="on">All</button>
-            <button type="button" data-filter="deterministic">Deterministic</button>
-            <button type="button" data-filter="simulated">Simulated</button>
-            <button type="button" data-filter="failed">Failed</button>
-          </div>
-        </div>
-        <div class="runs" id="runs">
-          <div class="empty">No events yet. Send one above, or POST to <code>/ingest</code>.</div>
-        </div>
-      </section>
-
-      <details class="panel limits">
-        <summary>What this canvas cannot show</summary>
-        <ul>
-          <li>Whether a model's answer was <em>correct</em>. Validation checks shape and citations, never content.</li>
-          <li>
-            Anything about a <strong>simulated</strong> lane beyond the fact that it was reached — no model was called, so there is no latency, token count or
-            cost to report.
-          </li>
-          <li>
-            Token counts and cost for a stage no provider billed. Those render as <span class="unmeasured">—</span>, which means "not measured", never zero.
-          </li>
-          <li>
-            Whether a routing tier was the <em>right</em> one. The router is advisory: it has been graded, and no tier has yet been shown to order outcomes.
-          </li>
-          <li>Runs from before this page connected, beyond the server's buffer. The full history is in the stage log.</li>
-        </ul>
-      </details>
-    </main>
+        </section>
+        <section>
+          <h3>What this canvas cannot show</h3>
+          <ul>
+            <li>Whether a model's answer was <em>correct</em>. Validation checks shape and citations, never content.</li>
+            <li>Anything about a <strong>simulated</strong> lane beyond the fact that it was reached.</li>
+            <li>Token counts and cost for a stage no provider billed. Those render as <span class="unmeasured">—</span>, never zero.</li>
+            <li>
+              Whether a routing tier was the <em>right</em> one. The router is advisory: it has been graded, and no tier has yet been shown to order outcomes.
+            </li>
+            <li>Runs from before this page connected, beyond the server's buffer. The full history is in the stage log.</li>
+          </ul>
+        </section>
+        <section>
+          <h3>Keyboard</h3>
+          <dl class="keys">
+            <dt><kbd>/</kbd></dt>
+            <dd>Write a request</dd>
+            <dt><kbd>j</kbd> <kbd>k</kbd></dt>
+            <dd>Next / previous run</dd>
+            <dt><kbd>l</kbd></dt>
+            <dd>Follow live</dd>
+            <dt><kbd>1</kbd> <kbd>2</kbd></dt>
+            <dd>Agent / Stages tab</dd>
+            <dt><kbd>?</kbd></dt>
+            <dd>This guide</dd>
+          </dl>
+        </section>
+      </div>
+    </dialog>
 
     <script src="/canvas.js" type="module"></script>
   </body>
