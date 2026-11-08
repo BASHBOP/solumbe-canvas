@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { EventBus } from "../src/bus.js";
 import { registerExecutor, resetExecutors } from "../src/executors.js";
 import { runPipeline, summarise, validateExecution } from "../src/pipeline.js";
-import { STAGES } from "../src/schema.js";
+import { PIPELINE_STAGES } from "../src/schema.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures/sample-repo");
 
@@ -20,7 +20,7 @@ test("a run emits every stage, in order, under one id", async () => {
   assert.equal(ids.size, 1, "every stage of a run shares its correlation id");
   assert.deepEqual(
     result.events.map((event) => event.stage),
-    STAGES,
+    PIPELINE_STAGES,
   );
   assert.ok(
     result.events.every((event, index) => index === 0 || event.t >= result.events[index - 1].t),
@@ -44,6 +44,76 @@ test("the offline router says it is offline rather than implying a model answere
   const route = result.events.find((event) => event.stage === "route");
   assert.equal(route?.data.source, "offline");
   assert.equal(route?.data.confidence, null, "an offline estimate carries no confidence to report");
+});
+
+/**
+ * A TypeSafe reply for the route call, stubbed on globalThis.fetch, which is
+ * where solumbe's client reaches the network. Answers every question it is sent,
+ * so the same stub serves an solumbe with or without the request read.
+ */
+function stubJev(t) {
+  const realFetch = globalThis.fetch;
+  /** @type {any[]} */
+  const calls = [];
+  globalThis.fetch = /** @type {any} */ (
+    async (/** @type {any} */ _url, /** @type {any} */ init) => {
+      const body = JSON.parse(init.body);
+      calls.push(body);
+      /** @type {Record<string, any>} */
+      const answers = {};
+      for (const [key, question] of Object.entries(/** @type {Record<string, any>} */ (body.questions))) {
+        if (question.type === "score") answers[key] = { type: "score", score: 0.2, confidence: 0.9, probabilities: [0.85, 0.1, 0.05] };
+        else if (question.type === "noul") answers[key] = { type: "noul", noul: 0.1 };
+        else answers[key] = { type: "choice", choice: key === "read_intent" ? "add" : "context_pack", confidence: 0.92, probabilities: {} };
+      }
+      return { ok: true, json: async () => ({ model: "jev-test", usage: { input_tokens: 1000 }, answers }) };
+    }
+  );
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  return calls;
+}
+
+test("a route that called the model is labelled a model stage, with what it billed", async (t) => {
+  const calls = stubJev(t);
+  const bus = new EventBus();
+  const result = await runPipeline("add a receipt email to billing", { bus, repo, offline: false, apiKey: "test-key" });
+  const route = result.events.find((event) => event.stage === "route");
+  assert.equal(calls.length, 1, "one call for the route, whatever it asks");
+  assert.equal(route?.data.source, "jev");
+  assert.equal(route?.kind, "model", "a vendor call really happened, so the stage says model");
+  assert.equal(route?.tokens, 1000);
+  assert.equal(route?.costUsd, 0.000042);
+  const totals = summarise(result.events);
+  assert.ok((totals.tokens ?? 0) >= 1000, "the run's totals include what the router spent");
+});
+
+// Only an solumbe that asks the read questions can report a read. The published
+// release the scheduled CI installs may predate it, and says so by skipping.
+const readSupported = Boolean(await import("@bashbop/solumbe/src/lib/jev.js").catch(() => null));
+
+test(
+  "the route stage carries the request read that rode the same call",
+  { skip: !readSupported && "installed solumbe predates the request read" },
+  async (t) => {
+    stubJev(t);
+    const bus = new EventBus();
+    const result = await runPipeline("add a receipt email to billing", { bus, repo, offline: false, apiKey: "test-key" });
+    const read = result.events.find((event) => event.stage === "route")?.data.read;
+    assert.equal(read?.intent?.choice, "add");
+    assert.equal(read?.intent?.accepted, true);
+    assert.ok(Array.isArray(read?.relevance));
+  },
+);
+
+test("an offline route has no read and bills nothing", async () => {
+  const bus = new EventBus();
+  const result = await runPipeline("add a receipt email to billing", { bus, repo });
+  const route = result.events.find((event) => event.stage === "route");
+  assert.equal(route?.kind, "deterministic");
+  assert.equal(route?.data.read, null);
+  assert.equal(route?.tokens, null, "not measured, never zero");
 });
 
 test("a request solumbe can answer outright never reaches a model lane", async () => {

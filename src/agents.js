@@ -1,0 +1,778 @@
+// Coding agents the canvas can hand a request to: Claude Code and Codex.
+//
+// Two jobs live here, and they are kept apart on purpose:
+//
+//   1. PICK. `pickAgent` is a pure function of what the pipeline already
+//      decided (intent, context, tier). It names one agent, the model it would
+//      ask for, and the rule that fired. It never launches anything.
+//   2. LAUNCH. `createAgentManager` runs the picked agent's CLI headless in a
+//      git worktree of its own and publishes what the agent does, step by step,
+//      as `agent` stage events on the same bus the pipeline uses.
+//
+// Launching edits files, so the rules are strict:
+//   - It is opt-in. The server only builds a manager when `--agents` is passed.
+//   - Every launch gets a fresh worktree on its own branch, cut from HEAD. The
+//     main checkout is never touched, and nothing is committed or pushed.
+//   - Claude Code runs with `--setting-sources project,local`, so the user's own
+//     hooks (which restart this very canvas when a session opens in another
+//     directory) do not fire inside the child.
+//   - The same honesty rules as the rest of the package: tokens are what the
+//     agent reported, cost stays null, and a CLI's own cost estimate travels in
+//     `data` labelled as the CLI's, never as `costUsd`.
+
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+
+import { stageEvent } from "./schema.js";
+
+/** What each agent is, and the model it asks for at each routing tier. */
+export const AGENTS = {
+  claude: { label: "Claude Code", bin: "claude", env: "SOLUMBE_CLAUDE_BIN", modelByTier: { cheap: "haiku", mid: "sonnet", premium: "opus" } },
+  // Codex picks its own model from ~/.codex/config.toml; the canvas does not
+  // second-guess it, so the requested model is null and the canvas shows the
+  // model Codex reports.
+  codex: { label: "Codex", bin: "codex", env: "SOLUMBE_CODEX_BIN", modelByTier: null },
+};
+
+/** @typedef {keyof typeof AGENTS} AgentName */
+
+export const AGENT_NAMES = /** @type {AgentName[]} */ (Object.keys(AGENTS));
+
+export const DEFAULT_AGENT_TIMEOUT_MS = 30 * 60_000;
+export const DEFAULT_MAX_AGENTS = 2;
+/** A launch that streams more steps than this keeps running, but stops publishing each one. */
+export const MAX_PUBLISHED_STEPS = 400;
+/** Screenshots kept per launch, and the largest one kept. Past either, the image is counted, not stored. */
+export const MAX_EVIDENCE = 40;
+export const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024;
+
+/** Image types the canvas stores and serves as evidence. SVG is left out: it can carry script. */
+export const EVIDENCE_TYPES = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
+const EVIDENCE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+
+/** True when a path is an image the canvas would show as evidence. */
+export const isEvidenceFile = (/** @type {string} */ file) => EVIDENCE_EXTENSIONS.has(path.extname(file).toLowerCase());
+
+/**
+ * Images inside a tool result. Two shapes exist: the Anthropic content block
+ * (`{ type: "image", source: { type: "base64", media_type, data } }`, which is
+ * what Claude Code streams) and the MCP one (`{ type: "image", data, mimeType }`,
+ * which Codex passes through). Anything else is not an image.
+ * @param {unknown} content
+ * @returns {{ mediaType: string, data: string }[]}
+ */
+export function imagesIn(content) {
+  if (!Array.isArray(content)) return [];
+  /** @type {{ mediaType: string, data: string }[]} */
+  const images = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object" || block.type !== "image") continue;
+    const mediaType = String(block.source?.media_type ?? block.mimeType ?? "");
+    const data = block.source?.type === "base64" ? block.source.data : block.data;
+    if (mediaType in EVIDENCE_TYPES && typeof data === "string" && data) images.push({ mediaType, data });
+  }
+  return images;
+}
+
+/**
+ * Which agent should take this request. Deterministic, and the rule that fired
+ * is returned with the pick so the canvas can say why.
+ *
+ * The split is a starting judgement, not a measured one: Claude Code for broad,
+ * risky or premium work, Codex for small contained edits. Every launch records
+ * the pick and what was actually launched, which is the evidence a later change
+ * to these rules should be argued from.
+ * @param {{ intent?: any, context?: any, routing?: any }} input
+ * @returns {{ agent: AgentName, label: string, model: string|null, tier: string, rule: string, why: string, alternative: AgentName }}
+ */
+export function pickAgent({ intent, context, routing }) {
+  const summary = context?.summary ?? {};
+  const risk = /** @type {string[]} */ (summary.riskPaths ?? []);
+  const candidates = Number(summary.candidates ?? 0);
+  const tier = String(routing?.tier ?? "mid");
+  const action = String(intent?.action ?? "change");
+
+  /** @type {[AgentName, string, string]} */
+  let decision;
+  if (tier === "premium") decision = ["claude", "premium", "the router put this at the premium tier"];
+  else if (risk.length) decision = ["claude", "risk", `solumbe flagged risk: ${risk.join(", ")}`];
+  else if (action === "migrate" || candidates > 5) decision = ["claude", "broad", `broad change: ${action}, ${candidates} candidate files`];
+  else if (["fix", "add", "remove"].includes(action) && candidates <= 3)
+    decision = ["codex", "contained", `small contained ${action}: ${candidates} candidate file${candidates === 1 ? "" : "s"}, tier ${tier}, no risk flags`];
+  else decision = ["claude", "default", `no rule matched (${action}, ${candidates} files); Claude Code is the default`];
+
+  const [agent, rule, why] = decision;
+  return { agent, label: AGENTS[agent].label, model: modelFor(agent, tier), tier, rule, why, alternative: agent === "claude" ? "codex" : "claude" };
+}
+
+/**
+ * @param {AgentName} agent
+ * @param {string} tier
+ * @returns {string|null}
+ */
+export function modelFor(agent, tier) {
+  const map = AGENTS[agent]?.modelByTier;
+  if (!map) return null;
+  return map[/** @type {keyof typeof map} */ (tier)] ?? map.mid;
+}
+
+/**
+ * The instruction an agent receives. Paths only: solumbe's context is a hint
+ * about where to look, not file contents.
+ * @param {{ request: string, context?: any, branch: string }} input
+ */
+export function buildAgentPrompt({ request, context, branch }) {
+  const files = (context?.topFiles ?? []).map((/** @type {any} */ file) => `- ${file.path ?? file}`);
+  const risks = context?.riskPaths ?? [];
+  return [
+    request,
+    "",
+    files.length ? `solumbe ranked these files as most relevant (paths only):\n${files.join("\n")}` : "solumbe ranked no files for this request.",
+    risks.length ? `Risk flags: ${risks.join(", ")}` : "",
+    "",
+    `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. Make the change in this directory.`,
+    "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
+    "Do not commit, push or open a pull request; the person reviewing will do that. Finish with a short summary of what you changed and anything you could not verify.",
+  ]
+    .filter((line, index, all) => line !== "" || all[index - 1] !== "")
+    .join("\n");
+}
+
+/**
+ * Command line for one agent. Exported so the tests can hold it still.
+ * @param {AgentName} agent
+ * @param {{ prompt: string, model: string|null, cwd: string }} input
+ * @returns {string[]}
+ */
+export function agentArgs(agent, { prompt, model, cwd }) {
+  if (agent === "claude") {
+    return [
+      "-p",
+      prompt,
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      // Edits are allowed (the worktree is disposable); shell commands are not,
+      // apart from read-only git and the project's own checks.
+      "--permission-mode",
+      "acceptEdits",
+      "--allowedTools",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(npm test:*)",
+      "Bash(npm run lint:*)",
+      "Bash(npm run typecheck:*)",
+      // User settings carry the hooks that re-pin this canvas to whatever
+      // directory a session opens in. Inside the child that would kill the
+      // server that is watching it.
+      "--setting-sources",
+      "project,local",
+      ...(model ? ["--model", model] : []),
+    ];
+  }
+  return ["exec", "--json", "--sandbox", "workspace-write", "-C", cwd, ...(model ? ["-m", model] : []), prompt];
+}
+
+const clip = (/** @type {unknown} */ value, max = 240) => {
+  const text = String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+};
+
+/** The agent's closing report keeps its line breaks: it is Markdown, and the canvas renders it as such. */
+export const MAX_REPORT_CHARS = 8000;
+const keepBlock = (/** @type {unknown} */ value, max = MAX_REPORT_CHARS) => {
+  const text = String(value ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+};
+
+/**
+ * @typedef {object} AgentStep
+ * @property {string} type session | message | thinking | tool | command | file | usage | final | error
+ * @property {string} label one line for the canvas
+ * @property {string} [text] a message's full text, line breaks kept (the last one is the agent's report)
+ * @property {string} [stepId] when a later line updates this step (a tool's result)
+ * @property {"running"|"ok"|"error"} [status]
+ * @property {string} [tool]
+ * @property {string|null} [model]
+ * @property {number|null} [tokens]
+ * @property {number|null} [reportedCostUsd] the CLI's own estimate, never a billed figure
+ * @property {string[]} [files]
+ * @property {{ mediaType: string, data: string }[]} [images] screenshots a tool returned; stored by the manager, never published
+ * @property {Evidence[]} [evidence] what the manager stored for this step
+ */
+
+/**
+ * One stored screenshot. `name` is the file under the run's evidence directory
+ * and the last segment of `/runs/<id>/evidence/<name>`.
+ * @typedef {object} Evidence
+ * @property {string} name
+ * @property {string} mediaType
+ * @property {number} bytes
+ * @property {"tool"|"worktree"} from a tool's result, or an image file the agent left in the worktree
+ * @property {string} [path] for `worktree`, the file's path in the worktree
+ * @property {string} [stepId] for `tool`, the step that returned it
+ */
+
+/** @param {string} name @param {any} input @param {string} cwd */
+function describeTool(name, input, cwd) {
+  const rel = (/** @type {unknown} */ file) => (typeof file === "string" ? path.relative(cwd, path.resolve(cwd, file)) || file : "");
+  switch (name) {
+    case "Read":
+    case "Edit":
+    case "Write":
+    case "MultiEdit":
+    case "NotebookEdit":
+      return `${name} ${rel(input?.file_path ?? input?.notebook_path)}`;
+    case "Bash":
+      return `$ ${clip(input?.command, 160)}`;
+    case "Grep":
+      return `Grep ${clip(input?.pattern, 80)}${input?.path ? ` in ${rel(input.path)}` : ""}`;
+    case "Glob":
+      return `Glob ${clip(input?.pattern, 80)}`;
+    case "TodoWrite":
+      return `Plan: ${(input?.todos ?? []).length} item(s)`;
+    default:
+      return clip(`${name} ${input?.description ?? input?.query ?? input?.url ?? ""}`, 160);
+  }
+}
+
+/**
+ * Claude Code `--output-format stream-json` lines to steps.
+ * @param {any} line
+ * @param {string} [cwd]
+ * @returns {AgentStep[]}
+ */
+export function parseClaudeLine(line, cwd = ".") {
+  if (!line || typeof line !== "object") return [];
+  if (line.type === "system" && line.subtype === "init") {
+    return [{ type: "session", label: `session started · ${line.model ?? "model not reported"}`, model: line.model ?? null }];
+  }
+  if (line.type === "assistant") {
+    /** @type {AgentStep[]} */
+    const steps = [];
+    for (const block of line.message?.content ?? []) {
+      if (block.type === "text" && String(block.text ?? "").trim()) steps.push({ type: "message", label: clip(block.text), text: keepBlock(block.text) });
+      else if (block.type === "thinking") steps.push({ type: "thinking", label: "thinking" });
+      else if (block.type === "tool_use") {
+        const writes = ["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(block.name);
+        steps.push({
+          type: "tool",
+          tool: block.name,
+          stepId: block.id,
+          status: "running",
+          label: describeTool(block.name, block.input, cwd),
+          files: writes && typeof block.input?.file_path === "string" ? [path.relative(cwd, path.resolve(cwd, block.input.file_path))] : undefined,
+        });
+      }
+    }
+    return steps;
+  }
+  if (line.type === "user") {
+    return (line.message?.content ?? [])
+      .filter((/** @type {any} */ block) => block.type === "tool_result")
+      .map((/** @type {any} */ block) => {
+        const images = imagesIn(block.content);
+        return {
+          type: "tool",
+          stepId: block.tool_use_id,
+          status: block.is_error ? "error" : "ok",
+          label: block.is_error
+            ? clip(Array.isArray(block.content) ? block.content.map((/** @type {any} */ c) => c.text ?? "").join(" ") : block.content, 160)
+            : "",
+          ...(images.length ? { images } : {}),
+        };
+      });
+  }
+  if (line.type === "result") {
+    const usage = line.usage ?? {};
+    const measured = typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number";
+    const failed = Boolean(line.is_error) || (line.subtype && line.subtype !== "success");
+    return [
+      {
+        type: "final",
+        status: failed ? "error" : "ok",
+        label: keepBlock(line.result ?? line.subtype ?? "finished"),
+        tokens: measured ? usage.input_tokens + usage.output_tokens : null,
+        reportedCostUsd: typeof line.total_cost_usd === "number" ? line.total_cost_usd : null,
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * Codex `exec --json` lines to steps. Two event shapes exist across Codex
+ * releases (`item.*` events, and the older `{ msg: { type } }` envelope); both
+ * are read, and anything unrecognised is ignored rather than guessed at.
+ * @param {any} line
+ * @returns {AgentStep[]}
+ */
+export function parseCodexLine(line) {
+  if (!line || typeof line !== "object") return [];
+
+  // Current shape: thread.started, item.started/updated/completed, turn.completed, turn.failed, error.
+  if (typeof line.type === "string") {
+    if (line.type === "thread.started") return [{ type: "session", label: "session started", model: line.model ?? null }];
+    if (line.type === "turn.completed") {
+      const usage = line.usage ?? {};
+      const measured = typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number";
+      return [{ type: "usage", label: "turn completed", tokens: measured ? usage.input_tokens + usage.output_tokens : null }];
+    }
+    if (line.type === "turn.failed" || line.type === "error") {
+      return [{ type: "error", status: "error", label: clip(line.error?.message ?? line.message ?? "Codex reported an error") }];
+    }
+    if (line.type.startsWith("item.") && line.item) {
+      const item = line.item;
+      const done = line.type === "item.completed";
+      const failed = item.status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0);
+      const status = done ? (failed ? "error" : "ok") : "running";
+      switch (item.type) {
+        case "agent_message":
+          return done ? [{ type: "message", label: clip(item.text), text: keepBlock(item.text) }] : [];
+        case "reasoning":
+          return done ? [{ type: "thinking", label: clip(item.text || "thinking", 160) }] : [];
+        case "command_execution":
+          return [{ type: "command", stepId: item.id, status, label: `$ ${clip(item.command, 160)}` }];
+        case "file_change": {
+          const files = (item.changes ?? []).map((/** @type {any} */ change) => String(change.path));
+          return [{ type: "file", stepId: item.id, status, label: `edit ${files.join(", ") || "files"}`, files }];
+        }
+        case "mcp_tool_call": {
+          const images = done ? imagesIn(item.result?.content) : [];
+          return [
+            {
+              type: "tool",
+              stepId: item.id,
+              status,
+              tool: item.tool,
+              label: `${item.server ?? "mcp"}.${item.tool ?? "?"}`,
+              ...(images.length ? { images } : {}),
+            },
+          ];
+        }
+        case "web_search":
+          return [{ type: "tool", stepId: item.id, status, tool: "web_search", label: `search ${clip(item.query, 120)}` }];
+        case "error":
+          return [{ type: "error", status: "error", label: clip(item.message) }];
+        default:
+          return [];
+      }
+    }
+    return [];
+  }
+
+  // Older shape: { id, msg: { type, ... } }.
+  const msg = line.msg;
+  if (!msg || typeof msg !== "object") return [];
+  switch (msg.type) {
+    case "session_configured":
+      return [{ type: "session", label: `session started · ${msg.model ?? "model not reported"}`, model: msg.model ?? null }];
+    case "agent_message":
+      return [{ type: "message", label: clip(msg.message), text: keepBlock(msg.message) }];
+    case "agent_reasoning":
+      return [{ type: "thinking", label: clip(msg.text || "thinking", 160) }];
+    case "exec_command_begin":
+      return [{ type: "command", stepId: msg.call_id, status: "running", label: `$ ${clip([].concat(msg.command ?? []).join(" "), 160)}` }];
+    case "exec_command_end":
+      return [{ type: "command", stepId: msg.call_id, status: msg.exit_code === 0 ? "ok" : "error", label: "" }];
+    case "patch_apply_begin": {
+      const files = Object.keys(msg.changes ?? {});
+      return [{ type: "file", stepId: msg.call_id, status: "running", label: `edit ${files.join(", ") || "files"}`, files }];
+    }
+    case "patch_apply_end":
+      return [{ type: "file", stepId: msg.call_id, status: msg.success === false ? "error" : "ok", label: "" }];
+    case "token_count": {
+      const usage = msg.info?.total_token_usage ?? msg;
+      const measured = typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number";
+      return measured ? [{ type: "usage", label: "tokens reported", tokens: usage.input_tokens + usage.output_tokens }] : [];
+    }
+    case "error":
+    case "stream_error":
+      return [{ type: "error", status: "error", label: clip(msg.message) }];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Find an agent's binary. The canvas is usually started by a hook outside any
+ * login shell, so PATH may not include where npm or the installer put it.
+ * @param {AgentName} agent
+ * @param {{ env?: NodeJS.ProcessEnv, exists?: (file: string) => boolean }} [options]
+ * @returns {string|null}
+ */
+export function resolveAgentBin(agent, options = {}) {
+  const env = options.env ?? process.env;
+  const exists = options.exists ?? ((/** @type {string} */ file) => fs.existsSync(file));
+  const spec = AGENTS[agent];
+  const override = env[spec.env];
+  if (override) return exists(override) ? override : null;
+  const home = os.homedir();
+  const dirs = [
+    ...String(env.PATH ?? "")
+      .split(path.delimiter)
+      .filter(Boolean),
+    path.dirname(process.execPath),
+    path.join(home, ".local/bin"),
+    path.join(home, ".npm-global/bin"),
+    path.join(home, ".claude/local"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+  ];
+  for (const dir of dirs) {
+    const candidate = path.join(dir, spec.bin);
+    if (exists(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * @typedef {object} LaunchInput
+ * @property {string} id the pipeline run this launch belongs to
+ * @property {string} request
+ * @property {string} [source]
+ * @property {AgentName} agent
+ * @property {string|null} [model]
+ * @property {AgentName} [picked] what pickAgent chose, recorded beside what was launched
+ * @property {any} [context] the context stage's summary (paths and risk flags)
+ */
+
+/**
+ * @param {{
+ *   bus: import('./bus.js').EventBus,
+ *   repo: string,
+ *   worktreeRoot?: string,
+ *   maxConcurrent?: number,
+ *   timeoutMs?: number,
+ *   spawnImpl?: typeof spawn,
+ *   git?: (args: string[], cwd: string) => Promise<string>,
+ *   resolveBin?: (agent: AgentName) => string|null,
+ *   env?: NodeJS.ProcessEnv,
+ * }} options
+ */
+export function createAgentManager(options) {
+  const { bus } = options;
+  const repo = path.resolve(options.repo);
+  const worktreeRoot = options.worktreeRoot ?? path.join(os.homedir(), ".solumbe", "worktrees", path.basename(repo));
+  const maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_AGENTS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS;
+  const spawnImpl = options.spawnImpl ?? spawn;
+  const git = options.git ?? runGit;
+  const resolveBin = options.resolveBin ?? ((/** @type {AgentName} */ agent) => resolveAgentBin(agent));
+  const baseEnv = options.env ?? process.env;
+
+  /** @type {Map<string, { agent: AgentName, child: any, cancelled: boolean, phase: string }>} */
+  const active = new Map();
+  /** Run ids that have launched at least once, so a second click does not start a second agent on the same run. */
+  const launched = new Set();
+
+  /**
+   * Where a run's screenshots live: beside its worktree, not inside it, so
+   * storing one never shows up as a change in the agent's diff.
+   * @param {string} id
+   */
+  const evidenceDir = (id) => path.join(worktreeRoot, `${id}.evidence`);
+
+  /**
+   * @param {LaunchInput} input
+   * @returns {Promise<{ ok: boolean, status: number, error?: string, agent?: AgentName, branch?: string, worktree?: string }>}
+   */
+  async function launch(input) {
+    const agent = input.agent;
+    if (!AGENTS[agent]) return { ok: false, status: 400, error: `unknown agent ${JSON.stringify(agent)}; known: ${AGENT_NAMES.join(", ")}` };
+    if (active.has(input.id) || launched.has(input.id)) return { ok: false, status: 409, error: "an agent has already been launched for this run" };
+    if (active.size >= maxConcurrent) return { ok: false, status: 429, error: `${active.size} agents already running (limit ${maxConcurrent})` };
+    const bin = resolveBin(agent);
+    if (!bin) return { ok: false, status: 503, error: `${AGENTS[agent].label} CLI not found. Install it, or set ${AGENTS[agent].env} to its path.` };
+
+    const model = input.model === undefined ? modelFor(agent, input.context?.tier ?? "mid") : input.model;
+    const branch = `canvas/${input.id}`;
+    const worktree = path.join(worktreeRoot, input.id);
+    const started = performance.now();
+    const source = input.source ?? "canvas";
+    const record = { agent, child: /** @type {any} */ (null), cancelled: false, phase: "preparing" };
+    active.set(input.id, record);
+    launched.add(input.id);
+
+    const base = { agent, label: AGENTS[agent].label, model, picked: input.picked ?? null, branch, worktree };
+    /** @param {{ status?: "ok"|"error"|"skipped", tokens?: number|null, data: Record<string, any> }} event */
+    const publish = (event) =>
+      bus.publish(
+        stageEvent({
+          id: input.id,
+          stage: "agent",
+          kind: "model",
+          source,
+          status: event.status ?? "ok",
+          t: performance.now() - started,
+          latencyMs: performance.now() - started,
+          tokens: event.tokens ?? null,
+          data: { ...base, ...event.data },
+        }),
+      );
+
+    publish({ data: { phase: "preparing", note: "creating a worktree from HEAD; uncommitted changes in the main checkout are not included" } });
+
+    try {
+      fs.mkdirSync(worktreeRoot, { recursive: true });
+      await git(["worktree", "add", "-b", branch, worktree, "HEAD"], repo);
+    } catch (error) {
+      active.delete(input.id);
+      const message = `could not create the worktree: ${String(/** @type {any} */ (error)?.message ?? error).slice(0, 300)}`;
+      publish({ status: "error", data: { phase: "failed", error: message } });
+      return { ok: false, status: 500, error: message };
+    }
+
+    const baseCommit = await git(["rev-parse", "--short", "HEAD"], worktree).catch(() => null);
+    const prompt = buildAgentPrompt({ request: input.request, context: input.context, branch });
+    const args = agentArgs(agent, { prompt, model, cwd: worktree });
+    const env = {
+      ...baseEnv,
+      // Codex is a node script; a hook-started canvas may not have node on PATH.
+      PATH: [path.dirname(process.execPath), baseEnv.PATH ?? ""].filter(Boolean).join(path.delimiter),
+      SOLUMBE_CANVAS_CHILD: "1",
+    };
+
+    /** @type {any} */
+    let child;
+    try {
+      child = spawnImpl(bin, args, { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    } catch (error) {
+      active.delete(input.id);
+      const message = `could not start ${AGENTS[agent].label}: ${String(/** @type {any} */ (error)?.message ?? error)}`;
+      publish({ status: "error", data: { phase: "failed", error: message } });
+      return { ok: false, status: 500, error: message };
+    }
+    record.child = child;
+    record.phase = "running";
+    publish({ data: { phase: "running", baseCommit, command: `${AGENTS[agent].bin} ${args[0]} …` } });
+
+    let published = 0;
+    let suppressed = 0;
+    /** @type {number|null} */
+    let tokens = null;
+    /** @type {number|null} */
+    let reportedCostUsd = null;
+    /** @type {string|null} */
+    let finalText = null;
+    /** @type {string|null} Codex has no final record; its last message is its report. */
+    let lastMessage = null;
+    let agentError = false;
+    /** @type {string|null} the agent's own words for what went wrong, preferred over stderr noise */
+    let agentErrorText = null;
+    /** @type {string|null} */
+    let reportedModel = null;
+    const touched = new Set();
+    let seq = 0;
+    /** @type {Evidence[]} */
+    const evidence = [];
+    let evidenceDropped = 0;
+
+    /**
+     * Keep one screenshot. Returns what was stored, or null when it was over a
+     * limit or could not be written; either way it is counted, never invented.
+     * @param {Buffer} bytes
+     * @param {string} mediaType
+     * @param {Omit<Evidence, "name"|"mediaType"|"bytes">} meta
+     * @returns {Evidence|null}
+     */
+    const keepEvidence = (bytes, mediaType, meta) => {
+      if (evidence.length >= MAX_EVIDENCE || !bytes.length || bytes.length > MAX_EVIDENCE_BYTES) {
+        evidenceDropped += 1;
+        return null;
+      }
+      const ext = EVIDENCE_TYPES[/** @type {keyof typeof EVIDENCE_TYPES} */ (mediaType)] ?? ".png";
+      const name = `${String(evidence.length + 1).padStart(2, "0")}-${meta.from}${ext}`;
+      try {
+        fs.mkdirSync(evidenceDir(input.id), { recursive: true });
+        fs.writeFileSync(path.join(evidenceDir(input.id), name), bytes);
+      } catch {
+        evidenceDropped += 1;
+        return null;
+      }
+      const stored = { name, mediaType, bytes: bytes.length, ...meta };
+      evidence.push(stored);
+      return stored;
+    };
+
+    const lines = readline.createInterface({ input: child.stdout });
+    lines.on("line", (raw) => {
+      /** @type {any} */
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return; // a non-JSON line (a banner, a warning) is not an event
+      }
+      const steps = agent === "claude" ? parseClaudeLine(parsed, worktree) : parseCodexLine(parsed);
+      for (const step of steps) {
+        if (step.model) reportedModel = step.model;
+        for (const file of step.files ?? []) touched.add(file);
+        if (typeof step.tokens === "number") tokens = agent === "codex" ? (tokens ?? 0) + step.tokens : step.tokens;
+        if (typeof step.reportedCostUsd === "number") reportedCostUsd = step.reportedCostUsd;
+        if (step.type === "message" && step.text) lastMessage = step.text;
+        if (step.type === "final") {
+          finalText = step.label;
+          if (step.status === "error") agentError = true;
+          continue;
+        }
+        if (step.type === "error") {
+          agentError = true;
+          agentErrorText = step.label || agentErrorText;
+        }
+        if (published >= MAX_PUBLISHED_STEPS) {
+          suppressed += 1;
+          continue;
+        }
+        published += 1;
+        seq += 1;
+        const stepId = step.stepId ?? `s${seq}`;
+        // Images are stored, then published by name: base64 on the bus would bloat every backfill and the log.
+        const { text: _full, images, ...shown } = step; // the full text only matters for the report; steps stay one line
+        const stored = (images ?? [])
+          .map((image) => keepEvidence(Buffer.from(image.data, "base64"), image.mediaType, { from: "tool", stepId }))
+          .filter((item) => item !== null);
+        publish({ data: { phase: "step", step: { ...shown, stepId, ...(stored.length ? { evidence: stored } : {}) } } });
+      }
+    });
+
+    /** @type {string[]} */
+    const stderr = [];
+    child.stderr?.on("data", (/** @type {Buffer} */ chunk) => {
+      if (stderr.join("").length < 4000) stderr.push(chunk.toString("utf8"));
+    });
+
+    const timer = setTimeout(() => {
+      record.cancelled = true;
+      killGroup(child, "SIGTERM");
+      publish({
+        status: "error",
+        data: { phase: "step", step: { type: "error", status: "error", label: `timed out after ${Math.round(timeoutMs / 60_000)} min`, stepId: "timeout" } },
+      });
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.on("error", (/** @type {Error} */ error) => {
+      stderr.push(String(error.message));
+    });
+
+    child.on("close", async (/** @type {number|null} */ code, /** @type {string|null} */ signal) => {
+      clearTimeout(timer);
+      lines.close();
+      // Every untracked file, not just its directory, so a new evidence/ folder lists the screenshots in it.
+      const changed = await git(["status", "--porcelain", "--untracked-files=all"], worktree)
+        .then((out) =>
+          out
+            .split("\n")
+            .map((row) => row.slice(3).trim())
+            .filter(Boolean),
+        )
+        .catch(() => [...touched]);
+      for (const file of changed.filter(isEvidenceFile)) {
+        try {
+          const ext = path.extname(file).toLowerCase();
+          const mediaType = ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : `image/${ext.slice(1)}`;
+          keepEvidence(fs.readFileSync(path.join(worktree, file)), mediaType, { from: "worktree", path: file });
+        } catch {
+          evidenceDropped += 1; // deleted, or a directory
+        }
+      }
+      active.delete(input.id);
+      const summary = {
+        exitCode: code,
+        signal,
+        reportedModel,
+        filesChanged: changed,
+        steps: published,
+        suppressedSteps: suppressed,
+        evidence,
+        evidenceDropped,
+        result: finalText ?? lastMessage,
+        // Claude Code's own estimate from a price list, labelled as such. Not a billed figure.
+        reportedCostUsd,
+        next: changed.length ? `cd ${worktree} && git diff` : null,
+      };
+      if (record.cancelled && !agentError && code !== 0) {
+        publish({ status: "skipped", tokens, data: { phase: "cancelled", ...summary } });
+      } else if (code === 0 && !agentError) {
+        publish({ status: "ok", tokens, data: { phase: "done", ...summary } });
+      } else {
+        const reason = clip(agentErrorText || stderr.join("").trim() || finalText || `exited with ${signal ?? code}`, 400);
+        publish({ status: "error", tokens, data: { phase: "failed", error: reason, ...summary } });
+      }
+    });
+
+    return { ok: true, status: 202, agent, branch, worktree };
+  }
+
+  /** @param {string} id */
+  function cancel(id) {
+    const record = active.get(id);
+    if (!record) return { ok: false, status: 404, error: "no agent is running for this run" };
+    if (!record.child) return { ok: false, status: 409, error: "the agent is still being prepared; try again in a moment" };
+    record.cancelled = true;
+    killGroup(record.child, "SIGTERM");
+    const hard = setTimeout(() => killGroup(record.child, "SIGKILL"), 5000);
+    hard.unref?.();
+    return { ok: true, status: 202 };
+  }
+
+  return {
+    launch,
+    cancel,
+    worktreeRoot,
+    evidenceDir,
+    status() {
+      return {
+        enabled: true,
+        running: active.size,
+        limit: maxConcurrent,
+        available: Object.fromEntries(AGENT_NAMES.map((name) => [name, Boolean(resolveBin(name))])),
+      };
+    },
+    /** Stop every agent this manager started; used when the server closes. */
+    stopAll() {
+      for (const record of active.values()) {
+        record.cancelled = true;
+        if (record.child) killGroup(record.child, "SIGTERM");
+      }
+    },
+  };
+}
+
+/** Kill the agent and everything it started (it runs in its own process group). */
+function killGroup(/** @type {any} */ child, /** @type {NodeJS.Signals} */ signal) {
+  try {
+    if (typeof child.pid === "number") process.kill(-child.pid, signal);
+    else child.kill?.(signal);
+  } catch {
+    try {
+      child.kill?.(signal);
+    } catch {
+      // already gone
+    }
+  }
+}
+
+/**
+ * @param {string[]} args
+ * @param {string} cwd
+ * @returns {Promise<string>}
+ */
+function runGit(args, cwd) {
+  return new Promise((resolve, reject) => {
+    execFile("git", args, { cwd, timeout: 30_000 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(String(stderr || error.message).trim()));
+      else resolve(String(stdout).trim());
+    });
+  });
+}

@@ -23,16 +23,23 @@ export const SCHEMA_VERSION = 1;
  * an error, and it may repeat `execute` when a retry fires, but it never
  * reorders. The canvas draws this list as a track, so order is a contract.
  */
-export const STAGES = /** @type {const} */ ([
+export const PIPELINE_STAGES = /** @type {const} */ ([
   "received", // an event arrived from a transport
   "classify", // what is being asked for
   "context", // what the repository says that request touches
   "capability", // which solumbe capability answers it
-  "route", // which model tier should spend on it
+  "route", // which model tier, and which coding agent, should spend on it
   "execute", // the capability ran
   "validate", // the output was checked
   "result", // terminal record for the run
 ]);
+
+/**
+ * Every stage a record may carry. `agent` is not part of a pipeline run: it is
+ * published later, only when someone launches a coding agent for a finished
+ * run, once per step the agent takes, under the same run id.
+ */
+export const STAGES = /** @type {const} */ ([...PIPELINE_STAGES, "agent"]);
 
 /** What produced a stage's payload. See rule 2 above. */
 export const KINDS = /** @type {const} */ (["deterministic", "model", "simulated"]);

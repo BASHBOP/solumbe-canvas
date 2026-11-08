@@ -178,6 +178,82 @@ test("an ingested request runs the pipeline and streams every stage", async () =
   });
 });
 
+/** POST one ingest body and return the parsed reply. */
+async function ingest(url, body) {
+  const response = await fetch(`${url}/ingest`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return response.json();
+}
+
+test("an MCP host's forwarded call carries its host and tool onto the run", async () => {
+  await withServer(async ({ url }) => {
+    const stream = collectEvents(url, (events) => events.some((event) => event.stage === "received"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const accepted = await ingest(url, { request: "explain how the auth middleware reads a session", source: "cursor", tool: "context_pack" });
+    assert.equal(accepted.ok, true);
+
+    const received = (await stream).find((event) => event.stage === "received");
+    assert.equal(received.source, "http:cursor");
+    assert.equal(received.data.tool, "context_pack");
+  });
+});
+
+test("a tool name that is not a tool name is dropped, not echoed", async () => {
+  await withServer(async ({ url }) => {
+    const stream = collectEvents(url, (events) => events.some((event) => event.stage === "received"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await ingest(url, { request: "explain the session cookie", source: "cursor", tool: "<img src=x onerror=alert(1)>" });
+    const received = (await stream).find((event) => event.stage === "received");
+    assert.equal(received.data.tool, null);
+  });
+});
+
+test("one request asked by several tools in one turn is one run", async () => {
+  await withServer(async ({ canvas, url }) => {
+    const request = "explain how the auth middleware reads a session";
+    const first = await ingest(url, { request, source: "cursor", tool: "context_pack" });
+    const second = await ingest(url, { request, source: "cursor", tool: "change_impact" });
+    const third = await ingest(url, { request: `  ${request}  `, source: "cursor", tool: "model_route" });
+    assert.equal(first.duplicate, undefined);
+    assert.equal(second.duplicate, true);
+    assert.equal(second.id, first.id, "a duplicate points at the run already showing it");
+    assert.equal(third.id, first.id, "surrounding whitespace is not a different request");
+    assert.equal(canvas.stats.accepted, 1);
+    assert.equal(canvas.stats.deduplicated, 2);
+
+    // A person typing into the canvas means to run it again.
+    const typed = await ingest(url, { request, source: "canvas" });
+    assert.notEqual(typed.id, first.id);
+    assert.equal(canvas.stats.accepted, 2);
+
+    const health = await (await fetch(`${url}/health`)).json();
+    assert.equal(health.stats.deduplicated, 2);
+  });
+});
+
+test("a request repeated after the window is a new run", async () => {
+  const canvas = createCanvasServer({ repo, concurrency: 1, dedupeWindowMs: 20 });
+  const first = canvas.submit("explain the session cookie", "http:cursor");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const again = canvas.submit("explain the session cookie", "http:cursor");
+  assert.notEqual(again.id, first.id);
+  assert.equal(again.duplicate, undefined);
+  await canvas.close();
+});
+
+test("health says whether the router may call a model", async () => {
+  await withServer(async ({ url }) => {
+    const health = await (await fetch(`${url}/health`)).json();
+    assert.equal(health.online, false, "offline unless the operator passed --online");
+  });
+  const online = createCanvasServer({ repo, offline: false });
+  const { url } = await online.listen({ port: 0 });
+  try {
+    assert.equal((await (await fetch(`${url}/health`)).json()).online, true);
+  } finally {
+    await online.close();
+  }
+});
+
 test("an ingested event cannot choose which repository solumbe reads", async () => {
   await withServer(async ({ url }) => {
     const response = await fetch(`${url}/ingest`, {
@@ -305,5 +381,103 @@ test("a port already in use is explained, not thrown as a raw stack trace", asyn
     });
   } finally {
     await first.close();
+  }
+});
+
+test("agent launch is off unless the server was started with agents", async () => {
+  const canvas = createCanvasServer({ repo });
+  const { url } = await canvas.listen({ port: 0 });
+  try {
+    const health = await (await fetch(`${url}/health`)).json();
+    assert.equal(health.agents.enabled, false);
+    const response = await fetch(`${url}/runs/run_abc/launch`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    assert.equal(response.status, 403);
+    assert.match((await response.json()).error, /--agents/);
+  } finally {
+    await canvas.close();
+  }
+});
+
+test("a finished run can launch its picked agent; cross-site requests cannot", async () => {
+  /** @type {any[]} */
+  const launches = [];
+  const agentManager = /** @type {any} */ ({
+    launch: async (/** @type {any} */ input) => {
+      launches.push(input);
+      return { ok: true, status: 202, agent: input.agent, branch: `canvas/${input.id}` };
+    },
+    cancel: () => ({ ok: false, status: 404, error: "no agent is running for this run" }),
+    status: () => ({ enabled: true, running: 0, limit: 2, available: { claude: true, codex: true } }),
+    stopAll: () => {},
+    worktreeRoot: "/tmp/x",
+  });
+  const canvas = createCanvasServer({ repo, agentManager });
+  const { url } = await canvas.listen({ port: 0 });
+  try {
+    const { id } = canvas.submit("fix the session cookie in auth middleware", "test");
+    const events = await collectEvents(url, (seen) => seen.some((event) => event.id === id && event.stage === "result"));
+    const route = events.find((event) => event.id === id && event.stage === "route");
+    assert.ok(["claude", "codex"].includes(route.data.agent.agent), "the route stage names an agent");
+    assert.ok(route.data.agent.why, "and says why");
+    // The server records the run after the pipeline resolves, a tick after `result` is published.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const post = (/** @type {string} */ path, /** @type {Record<string, string>} */ headers, body = "{}") =>
+      fetch(`${url}${path}`, { method: "POST", headers, body });
+    const json = { "content-type": "application/json" };
+
+    assert.equal((await post(`/runs/${id}/launch`, { "content-type": "text/plain" })).status, 415, "a simple (no-preflight) request is refused");
+    assert.equal((await post(`/runs/${id}/launch`, { ...json, origin: "http://evil.example" })).status, 403, "another origin is refused");
+    assert.equal((await post(`/runs/run_nope/launch`, json)).status, 404);
+    assert.equal((await post(`/runs/${id}/launch`, json, JSON.stringify({ agent: "cursor" }))).status, 400);
+    assert.equal(launches.length, 0, "nothing launched for a refused request");
+
+    const ok = await post(`/runs/${id}/launch`, { ...json, origin: url });
+    assert.equal(ok.status, 202);
+    assert.equal(launches.length, 1);
+    assert.equal(launches[0].agent, route.data.agent.agent, "with no agent named, the picked one launches");
+    assert.equal(launches[0].request, "fix the session cookie in auth middleware");
+    assert.equal(launches[0].picked, route.data.agent.agent);
+
+    await post(`/runs/${id}/launch`, json, JSON.stringify({ agent: "codex" }));
+    assert.equal(launches[1].agent, "codex", "the canvas can switch agents");
+
+    assert.equal((await post(`/runs/${id}/cancel`, json)).status, 404);
+    assert.equal((await (await fetch(`${url}/health`)).json()).agents.enabled, true);
+  } finally {
+    await canvas.close();
+  }
+});
+
+test("evidence: a stored screenshot is served as an image; any other name is refused", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-evidence-"));
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  fs.writeFileSync(path.join(dir, "01-tool.png"), png);
+  fs.writeFileSync(path.join(dir, "secret.txt"), "no");
+  const agentManager = /** @type {any} */ ({
+    launch: async () => ({ ok: false, status: 500 }),
+    cancel: () => ({ ok: false, status: 404 }),
+    status: () => ({ enabled: true, running: 0, limit: 2, available: {} }),
+    stopAll: () => {},
+    worktreeRoot: dir,
+    evidenceDir: (/** @type {string} */ id) => (id === "run_shots" ? dir : path.join(dir, "missing")),
+  });
+  const canvas = createCanvasServer({ repo, agentManager });
+  const { url } = await canvas.listen({ port: 0 });
+  try {
+    const ok = await fetch(`${url}/runs/run_shots/evidence/01-tool.png`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get("content-type"), "image/png");
+    assert.equal(ok.headers.get("x-content-type-options"), "nosniff");
+    assert.deepEqual(Buffer.from(await ok.arrayBuffer()), png);
+    assert.equal((await fetch(`${url}/runs/run_shots/evidence/02-tool.png`)).status, 404, "not stored");
+    assert.equal((await fetch(`${url}/runs/run_other/evidence/01-tool.png`)).status, 404, "another run's directory");
+    assert.equal((await fetch(`${url}/runs/run_shots/evidence/secret.txt`)).status, 404, "not an evidence name");
+    assert.equal((await fetch(`${url}/runs/run_shots/evidence/..%2F..%2Fetc%2Fpasswd`)).status, 404, "no walking out");
+  } finally {
+    await canvas.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

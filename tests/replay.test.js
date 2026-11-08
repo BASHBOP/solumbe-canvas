@@ -8,7 +8,7 @@ import { EventBus } from "../src/bus.js";
 import { fromUsageLog, replayLog, replayUsage } from "../src/replay.js";
 import { stageEvent } from "../src/schema.js";
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "otito-canvas-replay-"));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "solumbe-canvas-replay-"));
 
 function writeStageLog(dir) {
   const file = path.join(dir, "canvas.jsonl");
