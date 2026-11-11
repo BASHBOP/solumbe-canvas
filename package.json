@@ -25,6 +25,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "tauri": "tauri",
     "app:node": "node scripts/fetch-node.mjs",
     "app:dev": "npm run app:node && tauri dev",
     "app:build": "npm run app:node && tauri build",
