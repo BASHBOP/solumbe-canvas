@@ -11,14 +11,33 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # A release tag is v<version>, and the version is semantic: v1.4.0, v2.0.0-rc.1.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  # Before anything is built: the tag must be the version the files carry.
+  # A tag that says one thing on an app that says another is not a release.
+  version:
+    name: Version matches the tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check
+        run: node scripts/version.mjs check ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      - id: read
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -71,9 +90,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev', github.run_number) }}
-          releaseName: Solumbe Canvas ${{ github.ref_type == 'tag' && github.ref_name || format('dev build {0}', github.run_number) }}
+          # A run started by hand is not a release: it gets a prerelease tag of its own, v1.4.0-dev.57.
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', needs.version.outputs.version, github.run_number) }}
+          releaseName: Solumbe Canvas ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', needs.version.outputs.version, github.run_number) }}
           releaseBody: "Unsigned build. On macOS, allow it in System Settings ▸ Privacy & Security after the first open is blocked. On Windows, choose More info ▸ Run anyway."
           releaseDraft: true
-          prerelease: ${{ github.ref_type != 'tag' }}
+          # A semantic prerelease (anything with a hyphen) is published as one.
+          prerelease: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}
           args: --target ${{ matrix.target }}
