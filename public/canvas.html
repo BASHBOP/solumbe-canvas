@@ -5,11 +5,28 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Solumbe Realtime Canvas</title>
     <link rel="stylesheet" href="/canvas.css" />
+    <link rel="stylesheet" href="/shell.css" />
   </head>
   <body>
     <header class="bar">
+      <button type="button" class="icon-btn" id="side-toggle" aria-controls="side" aria-label="Toggle the side panel">
+        <svg
+          viewBox="0 0 20 20"
+          width="18"
+          height="18"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+          <path d="M7.5 3.5v13" />
+        </svg>
+      </button>
       <h1>
-        <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Solumbe <b>Realtime Canvas</b>
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Solumbe <b>Canvas</b>
       </h1>
       <span class="repo" id="repo">connecting…</span>
       <div class="bar-end">
@@ -20,40 +37,77 @@
       </div>
     </header>
 
-    <main class="deck">
-      <form class="ask" id="ask">
-        <label for="request" class="prompt" aria-hidden="true">›</label>
-        <input id="request" name="request" autocomplete="off" placeholder='Describe a change, e.g. "fix the session cookie in auth middleware"' />
-        <kbd class="hint" aria-hidden="true">/</kbd>
-        <button type="submit">Send</button>
-      </form>
+    <div class="frame" id="frame">
+      <nav class="rail" aria-label="Side panel views">
+        <button type="button" data-view="runs" title="Runs">
+          <svg
+            viewBox="0 0 20 20"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 5h14M3 10h14M3 15h9" /></svg
+          ><span class="rail-label">Runs</span><span class="rail-badge" id="run-count"></span>
+        </button>
+        <button type="button" data-view="files" title="Explorer: the files of the repository or of an agent's worktree">
+          <svg
+            viewBox="0 0 20 20"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M2.5 6.5v8a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-6A1.5 1.5 0 0 0 16 7H10L8.2 4.8A1.5 1.5 0 0 0 7 4.2H4A1.5 1.5 0 0 0 2.5 5.7z"
+            /></svg
+          ><span class="rail-label">Files</span>
+        </button>
+        <button type="button" data-view="changes" title="Changes: what differs from HEAD">
+          <svg
+            viewBox="0 0 20 20"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M6 3v6M3 6h6M11 14h6" />
+            <path d="M16.5 3.5l-13 13" /></svg
+          ><span class="rail-label">Changes</span><span class="rail-badge"></span>
+        </button>
+        <button type="button" data-view="trends" title="Trends: throughput and stage latency">
+          <svg
+            viewBox="0 0 20 20"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 16.5h14M5.5 13.5v-4M10 13.5v-8M14.5 13.5v-6" /></svg
+          ><span class="rail-label">Trends</span>
+        </button>
+      </nav>
 
-      <!-- First visit only: the one paragraph a newcomer needs. Dismissed for good with "Got it". -->
-      <section class="intro" id="intro" hidden aria-label="How to read this canvas">
-        <ol class="intro-steps">
-          <li>
-            <b>1 · Ask</b><span>Type a change above. It becomes a <em>run</em>.</span>
-          </li>
-          <li><b>2 · Watch</b><span>The run moves through 8 stages. Each box lights up as it finishes.</span></li>
-          <li>
-            <b>3 · Read the colour</b
-            ><span
-              ><i class="sw deterministic"></i>no model <i class="sw model"></i>real model call <i class="sw simulated"></i>stand-in, nothing measured</span
-            >
-          </li>
-        </ol>
-        <div class="intro-actions">
-          <button type="button" class="ghost-btn" id="intro-guide">Full guide</button>
-          <button type="button" class="solid-btn" id="intro-close">Got it</button>
-        </div>
-      </section>
-
-      <section class="tiles" id="tiles" aria-label="Totals"></section>
-
-      <div class="split-view">
-        <aside class="panel list-pane" aria-label="Runs">
+      <aside class="side" id="side" aria-label="Side panel">
+        <section class="side-view" data-view="runs" aria-label="Runs">
           <div class="section-head">
-            <h2 title="Newest first. Pick a run to open it on the right. Shortcut: j / k">Runs <span class="count" id="run-count"></span></h2>
+            <h2 title="Newest first. Pick a run to open it on the right. Shortcut: j / k">Runs</h2>
             <div class="filters" id="filters" role="group" aria-label="Filter runs">
               <button type="button" data-filter="all" class="on">All</button>
               <button type="button" data-filter="deterministic">No model</button>
@@ -67,65 +121,129 @@
               <span>Send a request above, or POST to <code>/ingest</code>.</span>
             </div>
           </div>
-        </aside>
+        </section>
 
-        <section class="panel detail-pane" aria-label="Selected run">
-          <div class="detail-top">
-            <div class="detail-head" id="detail-head"></div>
-            <button type="button" id="flow-live" class="on" title="Follow the newest run. Pick any run in the list to pin the view to it.">
-              Following live
-            </button>
+        <section class="side-view" data-view="files" aria-label="Explorer" hidden>
+          <div class="side-head">
+            <h2>Explorer</h2>
+            <button type="button" class="icon-btn" data-refresh title="Reload the file list" aria-label="Reload the file list">↻</button>
           </div>
+          <div class="seg root-switch" data-root-switch role="group" aria-label="Which files to show"></div>
+          <div class="root-label" data-root-label></div>
+          <input class="side-filter" id="tree-filter" type="search" autocomplete="off" placeholder="Filter files by name" aria-label="Filter files by name" />
+          <div class="tree" id="tree" role="tree" aria-label="Files"></div>
+          <div class="side-note" id="tree-note"></div>
+        </section>
 
-          <div class="flow-block">
-            <div class="flow-scroll"><svg id="flow" viewBox="0 0 1160 132" role="img" aria-label="Pipeline flow for the selected run"></svg></div>
-            <span class="caption" id="flow-caption">waiting for a run</span>
+        <section class="side-view" data-view="changes" aria-label="Changes" hidden>
+          <div class="side-head">
+            <h2>Changes</h2>
+            <button type="button" class="icon-btn" data-refresh title="Reload the changes" aria-label="Reload the changes">↻</button>
           </div>
+          <div class="seg root-switch" data-root-switch role="group" aria-label="Which changes to show"></div>
+          <div class="root-label" data-root-label></div>
+          <div class="changes" id="changes" aria-label="Changed files"></div>
+          <div class="side-note" id="changes-note"></div>
+        </section>
 
-          <div class="tabs" role="tablist" aria-label="Run detail">
-            <button type="button" role="tab" id="tab-agent" aria-controls="pane-agent" data-tab="agent">
-              Agent <span class="tab-note" id="agent-caption"></span>
-            </button>
-            <button type="button" role="tab" id="tab-stages" aria-controls="pane-stages" data-tab="stages">
-              Stages <span class="tab-note" id="stages-note"></span>
-            </button>
+        <section class="side-view trends" data-view="trends" aria-label="Trends" hidden>
+          <div class="side-head">
+            <h2>Trends</h2>
           </div>
-
-          <div class="tab-pane" role="tabpanel" id="pane-agent" aria-labelledby="tab-agent" aria-live="polite">
-            <div class="agent-body" id="agent-body"></div>
-          </div>
-          <div class="tab-pane" role="tabpanel" id="pane-stages" aria-labelledby="tab-stages" hidden>
-            <p class="pane-lede">Every stage of this run: who produced it, what it found, when it ran inside the run, and how long it took.</p>
-            <div class="track" id="detail-track"></div>
+          <div class="insights">
+            <div class="chart">
+              <div class="section-head">
+                <h3 title="Runs received per 4-second bucket over the last 2 minutes. A count, not an estimate.">Throughput</h3>
+                <span class="caption" id="rate-caption">last 2 min</span>
+              </div>
+              <div class="rate" id="rate"></div>
+            </div>
+            <div class="chart">
+              <div class="section-head">
+                <h3 title="Measured time per stage for recent runs. Brighter is slower relative to that stage's own slowest run; hatched means not measured.">
+                  Stage latency
+                </h3>
+                <span class="caption">last 20 runs · each row scaled to its own max</span>
+              </div>
+              <div class="heat" id="heat"></div>
+            </div>
           </div>
         </section>
-      </div>
 
-      <details class="panel trends" id="trends">
-        <summary>
-          <h2>Trends</h2>
-          <span class="caption">throughput and stage latency across recent runs</span>
-        </summary>
-        <div class="insights">
-          <div class="chart">
-            <div class="section-head">
-              <h3 title="Runs received per 4-second bucket over the last 2 minutes. A count, not an estimate.">Throughput</h3>
-              <span class="caption" id="rate-caption">last 2 min</span>
+        <div class="side-resize" id="side-resize" role="separator" aria-orientation="vertical" aria-label="Resize the side panel" tabindex="0"></div>
+      </aside>
+      <div class="side-scrim" id="side-scrim"></div>
+
+      <main class="main">
+        <div class="doc-tabs" id="doc-tabs" role="tablist" aria-label="Open tabs"></div>
+
+        <section class="doc-pane" id="doc-run" aria-label="Selected run">
+          <!-- First visit only: the one paragraph a newcomer needs. Dismissed for good with "Got it". -->
+          <section class="intro" id="intro" hidden aria-label="How to read this canvas">
+            <ol class="intro-steps">
+              <li>
+                <b>1 · Ask</b><span>Type a change in the box below. It becomes a <em>run</em>.</span>
+              </li>
+              <li><b>2 · Watch</b><span>The run moves through 8 stages. Each box lights up as it finishes.</span></li>
+              <li>
+                <b>3 · Read the colour</b
+                ><span
+                  ><i class="sw deterministic"></i>no model <i class="sw model"></i>real model call <i class="sw simulated"></i>stand-in, nothing measured</span
+                >
+              </li>
+            </ol>
+            <div class="intro-actions">
+              <button type="button" class="ghost-btn" id="intro-guide">Full guide</button>
+              <button type="button" class="solid-btn" id="intro-close">Got it</button>
             </div>
-            <div class="rate" id="rate"></div>
-          </div>
-          <div class="chart">
-            <div class="section-head">
-              <h3 title="Measured time per stage for recent runs. Brighter is slower relative to that stage's own slowest run; hatched means not measured.">
-                Stage latency
-              </h3>
-              <span class="caption">last 20 runs · each row scaled to its own max</span>
+          </section>
+
+          <div class="detail-pane">
+            <div class="detail-top">
+              <div class="detail-head" id="detail-head"></div>
+              <button type="button" id="flow-live" class="on" title="Follow the newest run. Pick any run in the list to pin the view to it.">
+                Following live
+              </button>
             </div>
-            <div class="heat" id="heat"></div>
+
+            <div class="flow-block">
+              <div class="flow-scroll"><svg id="flow" viewBox="0 0 1160 132" role="img" aria-label="Pipeline flow for the selected run"></svg></div>
+              <span class="caption" id="flow-caption">waiting for a run</span>
+            </div>
+
+            <div class="tabs" role="tablist" aria-label="Run detail">
+              <button type="button" role="tab" id="tab-agent" aria-controls="pane-agent" data-tab="agent">
+                Agent <span class="tab-note" id="agent-caption"></span>
+              </button>
+              <button type="button" role="tab" id="tab-stages" aria-controls="pane-stages" data-tab="stages">
+                Stages <span class="tab-note" id="stages-note"></span>
+              </button>
+            </div>
+
+            <div class="tab-pane" role="tabpanel" id="pane-agent" aria-labelledby="tab-agent" aria-live="polite">
+              <div class="agent-body" id="agent-body"></div>
+            </div>
+            <div class="tab-pane" role="tabpanel" id="pane-stages" aria-labelledby="tab-stages" hidden>
+              <p class="pane-lede">Every stage of this run: who produced it, what it found, when it ran inside the run, and how long it took.</p>
+              <div class="track" id="detail-track"></div>
+            </div>
           </div>
-        </div>
-      </details>
-    </main>
+        </section>
+
+        <section class="doc-pane doc-view" id="doc-view" aria-label="Open file" hidden></section>
+
+        <form class="ask" id="ask">
+          <label for="request" class="prompt" aria-hidden="true">›</label>
+          <input id="request" name="request" autocomplete="off" placeholder='Describe a change, e.g. "fix the session cookie in auth middleware"' />
+          <kbd class="hint" aria-hidden="true">/</kbd>
+          <button type="submit">Send</button>
+        </form>
+      </main>
+    </div>
+
+    <footer class="statusbar" aria-label="Totals">
+      <section class="tiles" id="tiles"></section>
+    </footer>
 
     <dialog class="guide" id="guide" aria-labelledby="guide-title">
       <div class="guide-head">
@@ -167,6 +285,11 @@
             <dd>The bar shows where a stage sat inside the run (left edge) and how long it took (width). No bar means latency wasn't measured.</dd>
             <dt>Tier</dt>
             <dd>The model tier the router suggested. Advisory: it has been graded against outcomes, and no tier yet predicts them better than another.</dd>
+            <dt>Files and Changes</dt>
+            <dd>
+              The side panel lists the files of the main checkout or of the selected run's agent worktree, and what differs from HEAD. A file, a diff, a
+              Markdown preview or a screenshot opens in a tab beside Run. Nothing here can edit a file.
+            </dd>
             <dt>Trends</dt>
             <dd>Throughput counts runs per 4 seconds. The heatmap is brighter where a stage was slower; hatched is not measured.</dd>
           </dl>
@@ -194,6 +317,8 @@
             <dd>Follow live</dd>
             <dt><kbd>1</kbd> <kbd>2</kbd></dt>
             <dd>Agent / Stages tab</dd>
+            <dt><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>B</kbd></dt>
+            <dd>Show or hide the side panel</dd>
             <dt><kbd>?</kbd></dt>
             <dd>This guide</dd>
           </dl>

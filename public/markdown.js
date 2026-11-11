@@ -1,0 +1,178 @@
+import { el } from "/dom.js";
+
+/**
+ * Render the subset of Markdown agents and READMEs actually write (headings,
+ * paragraphs, lists, tables, quotes, code, bold, italics, links, images) with
+ * DOM calls only. The text came from a model or a file, so none of it is ever
+ * parsed as HTML: a `<script>` in the source is shown as the text it is.
+ *
+ * With no options this is the agent's closing report: small headings, and only
+ * http(s) links become anchors. A document preview passes:
+ *   - `document: true` for real heading levels;
+ *   - `resolveImage(src)` giving the URL to load a relative image from, or null
+ *     to show its alt text instead (a remote image is never loaded);
+ *   - `onLink(href)` to open a relative link inside the canvas.
+ * @param {string} source
+ * @param {{ document?: boolean, resolveImage?: (src: string) => string|null, onLink?: (href: string) => void }} [options]
+ */
+export function renderMarkdown(source, options = {}) {
+  const root = document.createDocumentFragment();
+  const lines = String(source ?? "").split("\n");
+  let paragraph = [];
+  let list = null;
+
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      const p = el("p");
+      inlineMarkdown(p, paragraph.join(" "), options);
+      root.append(p);
+    }
+    paragraph = [];
+  };
+  const closeList = () => {
+    list = null;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith("```")) {
+      flushParagraph();
+      closeList();
+      const code = [];
+      for (i += 1; i < lines.length && !lines[i].trim().startsWith("```"); i += 1) code.push(lines[i]);
+      const pre = el("pre");
+      pre.append(el("code", null, code.join("\n")));
+      root.append(pre);
+      continue;
+    }
+    if (!trimmed) {
+      flushParagraph();
+      closeList();
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (heading) {
+      flushParagraph();
+      closeList();
+      const h = el(options.document ? `h${heading[1].length}` : heading[1].length <= 2 ? "h4" : "h5");
+      inlineMarkdown(h, heading[2].replace(/\s+#+$/, ""), options);
+      root.append(h);
+      continue;
+    }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushParagraph();
+      closeList();
+      root.append(el("hr"));
+      continue;
+    }
+    if (trimmed.startsWith("|")) {
+      flushParagraph();
+      closeList();
+      const table = el("table");
+      const cells = (row) =>
+        row
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((cell) => cell.trim());
+      let header = true;
+      for (; i < lines.length && lines[i].trim().startsWith("|"); i += 1) {
+        if (/^\|?[\s:|-]+\|?$/.test(lines[i].trim())) continue; // the |---|---| separator
+        const tr = el("tr");
+        for (const cell of cells(lines[i])) {
+          const td = el(header ? "th" : "td");
+          inlineMarkdown(td, cell, options);
+          tr.append(td);
+        }
+        table.append(tr);
+        header = false;
+      }
+      i -= 1;
+      const wrap = el("div", "md-table");
+      wrap.append(table);
+      root.append(wrap);
+      continue;
+    }
+    const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    if (item) {
+      flushParagraph();
+      const ordered = /\d/.test(item[2]);
+      if (!list || list.ordered !== ordered) {
+        list = { ordered, node: el(ordered ? "ol" : "ul") };
+        root.append(list.node);
+      }
+      const li = el("li");
+      inlineMarkdown(li, item[3], options);
+      list.node.append(li);
+      continue;
+    }
+    if (trimmed.startsWith(">")) {
+      flushParagraph();
+      closeList();
+      const quote = el("blockquote");
+      inlineMarkdown(quote, trimmed.replace(/^>\s?/, ""), options);
+      root.append(quote);
+      continue;
+    }
+    if (list && /^\s{2,}/.test(line)) {
+      // a wrapped list item continues the last bullet
+      const last = list.node.lastElementChild;
+      last.append(document.createTextNode(" "));
+      inlineMarkdown(last, trimmed, options);
+      continue;
+    }
+    closeList();
+    paragraph.push(trimmed);
+  }
+  flushParagraph();
+  return root;
+}
+
+/**
+ * Inline Markdown: `code`, **bold**, *italic* / _italic_, [text](href) links and ![alt](src) images.
+ * Everything else stays text.
+ * @param {Node} parent
+ * @param {string} text
+ * @param {{ resolveImage?: (src: string) => string|null, onLink?: (href: string) => void }} [options]
+ */
+export function inlineMarkdown(parent, text, options = {}) {
+  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)\)|\*([^*\s][^*]*)\*|\b_([^_]+)_\b/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+    const [whole, code, bold, bold2, alt, src, linkText, href, em, em2] = match;
+    if (code !== undefined) parent.append(el("code", null, code));
+    else if (bold !== undefined || bold2 !== undefined) {
+      const strong = el("strong");
+      inlineMarkdown(strong, bold ?? bold2, options);
+      parent.append(strong);
+    } else if (src !== undefined) {
+      const url = /^[a-z][a-z0-9+.-]*:|^\/\//i.test(src) ? null : (options.resolveImage?.(src) ?? null);
+      if (url) {
+        const img = el("img");
+        img.src = url;
+        img.alt = alt;
+        img.loading = "lazy";
+        parent.append(img);
+      } else parent.append(el("span", "md-image-skipped", alt ? `[image: ${alt}]` : "[image]"));
+    } else if (linkText !== undefined) {
+      if (/^https?:\/\//i.test(href)) {
+        const a = el("a", null, linkText);
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.append(a);
+      } else if (options.onLink && !/^[a-z][a-z0-9+.-]*:|^\/\/|^#/i.test(href)) {
+        const open = el("button", "md-link", linkText);
+        open.type = "button";
+        open.addEventListener("click", () => options.onLink?.(href));
+        parent.append(open);
+      } else parent.append(document.createTextNode(whole));
+    } else parent.append(el("em", null, em ?? em2));
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
