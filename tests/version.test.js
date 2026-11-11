@@ -128,6 +128,10 @@ test("createTag tags origin/main as v<version>, once, and refuses anything else"
     git(origin, "init", "-q", "--bare", "-b", "main");
     git(copy.dir, "init", "-q", "-b", "main");
     git(copy.dir, "remote", "add", "origin", origin);
+    // createTag runs git itself, so the identity an annotated tag needs lives in this repository's own config. A CI runner has none.
+    git(copy.dir, "config", "user.name", "test");
+    git(copy.dir, "config", "user.email", "test@example.com");
+    git(copy.dir, "config", "tag.gpgsign", "false");
     git(copy.dir, "add", "-A");
     git(copy.dir, "commit", "-q", "-m", "first");
     const version = String(checkVersions(copy.dir).version);
