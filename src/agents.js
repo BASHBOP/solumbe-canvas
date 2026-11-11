@@ -28,13 +28,14 @@
 //     agent reported, cost stays null, and a CLI's own cost estimate travels in
 //     `data` labelled as the CLI's, never as `costUsd`.
 
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import { runGit } from "./git.js";
 import { stageEvent } from "./schema.js";
 
 /** What each agent is, and the model it asks for at each routing tier. */
@@ -995,6 +996,29 @@ export function createAgentManager(options) {
     cancel,
     worktreeRoot,
     evidenceDir,
+    /**
+     * The worktree a run's agent worked in, or null when the run never had one.
+     * @param {string} id
+     */
+    worktree(id) {
+      if (!/^run_\w+$/.test(id)) return null;
+      const dir = path.join(worktreeRoot, id);
+      return fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? dir : null;
+    },
+    /** Run ids that have a worktree on disk, newest first, at most 50. */
+    worktrees() {
+      try {
+        return fs
+          .readdirSync(worktreeRoot, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && /^run_\w+$/.test(entry.name))
+          .map((entry) => ({ id: entry.name, at: fs.statSync(path.join(worktreeRoot, entry.name)).mtimeMs }))
+          .sort((a, b) => b.at - a.at)
+          .slice(0, 50)
+          .map((entry) => entry.id);
+      } catch {
+        return [];
+      }
+    },
     status() {
       return {
         enabled: true,
@@ -1025,18 +1049,4 @@ function killGroup(/** @type {any} */ child, /** @type {NodeJS.Signals} */ signa
       // already gone
     }
   }
-}
-
-/**
- * @param {string[]} args
- * @param {string} cwd
- * @returns {Promise<string>}
- */
-function runGit(args, cwd) {
-  return new Promise((resolve, reject) => {
-    execFile("git", args, { cwd, timeout: 30_000 }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr || error.message).trim()));
-      else resolve(String(stdout).trim());
-    });
-  });
 }

@@ -568,3 +568,23 @@ test("a launch from a Claude Code session: Claude forks it, Codex reads its tran
   assert.ok(!gone.spawned[0].args.includes("--resume"), "no transcript on disk, nothing to resume");
   assert.match(gone.spawned[0].args[1], /the login page is blank/, "the earlier requests are the fallback");
 });
+
+test("the manager finds a run's worktree by id and lists the ones on disk, and nothing else", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-worktrees-"));
+  try {
+    fs.mkdirSync(path.join(root, "run_abc_001_x1"));
+    fs.mkdirSync(path.join(root, "run_abc_001_x1.evidence"));
+    fs.mkdirSync(path.join(root, "notes"));
+    fs.writeFileSync(path.join(root, "run_file_002"), "not a directory");
+    const manager = createAgentManager({ bus: new EventBus(), repo: ".", worktreeRoot: root });
+    assert.equal(manager.worktree("run_abc_001_x1"), path.join(root, "run_abc_001_x1"));
+    assert.equal(manager.worktree("run_missing"), null);
+    assert.equal(manager.worktree("run_file_002"), null, "a file is not a worktree");
+    assert.equal(manager.worktree("../notes"), null, "only a run id is looked up");
+    assert.equal(manager.worktree("notes"), null);
+    assert.deepEqual(manager.worktrees(), ["run_abc_001_x1"]);
+    assert.deepEqual(createAgentManager({ bus: new EventBus(), repo: ".", worktreeRoot: path.join(root, "absent") }).worktrees(), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

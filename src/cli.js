@@ -124,7 +124,15 @@ async function main() {
     // --auto-launch implies --agents: there is nothing to launch without them.
     const autoLaunch = flags["auto-launch"] === true;
     const agentsOn = flags.agents === true || autoLaunch;
-    const canvas = createCanvasServer({ repo, logPath, offline: flags.online !== true, agents: agentsOn, autoLaunch });
+    // The desktop app sets SOLUMBE_CANVAS_APP=1 on the server it starts; /health reports it.
+    const canvas = createCanvasServer({
+      repo,
+      logPath,
+      offline: flags.online !== true,
+      agents: agentsOn,
+      autoLaunch,
+      app: process.env.SOLUMBE_CANVAS_APP === "1",
+    });
     const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
     process.stdout.write(`solumbe canvas on ${url}\n  repo: ${repo}\n  log:  ${logPath ?? "(not writing a stage log; pass --log <file>)"}\n`);
     process.stdout.write('  ingest: POST /ingest {"request":"…"}  ·  ws://…/ws  ·  stream: GET /events\n');
