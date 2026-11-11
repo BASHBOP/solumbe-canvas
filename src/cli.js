@@ -12,7 +12,7 @@ import path from "node:path";
 import { EventBus } from "./bus.js";
 import { runPipeline } from "./pipeline.js";
 import { replayLog, replayUsage, usageLogPath } from "./replay.js";
-import { createCanvasServer, DEFAULT_HOST, DEFAULT_PORT } from "./server/index.js";
+import { createCanvasServer, DEFAULT_HOST, DEFAULT_PORT, VERSION } from "./server/index.js";
 
 /** `--live` picks Anthropic; `--live deepseek` picks DeepSeek. Both need that provider's key. */
 const LIVE_PROVIDERS = {
@@ -114,6 +114,10 @@ function summariseData(event) {
 
 async function main() {
   const { positional, flags } = parseArgs(process.argv.slice(2));
+  if (flags.version === true || positional[0] === "version") {
+    process.stdout.write(`${VERSION}\n`);
+    return;
+  }
   const command = positional[0] ?? "help";
   const repo = path.resolve(String(flags.repo ?? "."));
   const logPath = flags.log === undefined ? null : path.resolve(String(flags.log));
@@ -237,7 +241,7 @@ async function main() {
 
   process.stdout.write(
     [
-      "solumbe-canvas — an observable surface for solumbe's own decisions",
+      `solumbe-canvas ${VERSION} — an observable surface for solumbe's own decisions`,
       "",
       "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live [provider]] [--agents] [--auto-launch]",
       '  emit    "<request>" [--repo .] [--log file] [--json] [--live [provider]]',
