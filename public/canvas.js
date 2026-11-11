@@ -8,6 +8,7 @@
 
 import { el, pref } from "/dom.js";
 import { renderMarkdown } from "/markdown.js";
+import { startTour } from "/tour.js";
 import { workbench } from "/workbench.js";
 
 const STAGES = ["received", "classify", "context", "capability", "route", "execute", "validate", "result"];
@@ -36,7 +37,6 @@ const agentCaptionEl = document.getElementById("agent-caption");
 const stagesNoteEl = document.getElementById("stages-note");
 const runCountEl = document.getElementById("run-count");
 const tabButtons = [...document.querySelectorAll(".tabs [data-tab]")];
-const introEl = document.getElementById("intro");
 const guideEl = /** @type {HTMLDialogElement} */ (document.getElementById("guide"));
 
 /** The detail tab the reader chose. null means pick for them: Agent once a run has one, else Stages. */
@@ -1289,13 +1289,11 @@ document.addEventListener("keydown", (keyEvent) => {
   action();
 });
 
-// First visit: a three-step intro, until the reader says "Got it".
-if (pref.get("intro") !== "done") introEl.hidden = false;
-document.getElementById("intro-close").addEventListener("click", () => {
-  introEl.hidden = true;
-  pref.set("intro", "done");
+// First visit: a short show-and-tell tour. The Guide can replay it.
+document.getElementById("guide-tour").addEventListener("click", () => {
+  guideEl.close();
+  startTour({ force: true });
 });
-document.getElementById("intro-guide").addEventListener("click", openGuide);
 
 renderTiles();
 renderRate();
@@ -1303,3 +1301,6 @@ renderHeat();
 renderFlow();
 window.setInterval(renderRate, 2000);
 connect();
+// A moment after load, so the parts it points at are where they will stay. A
+// timer, not an animation frame: a window that is not being painted never gets one.
+window.setTimeout(() => startTour(), 300);

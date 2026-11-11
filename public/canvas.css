@@ -393,55 +393,6 @@ h3 {
 
 /* ── First-visit intro ──────────────────────────────────────────────── */
 
-.intro {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  padding: 14px 16px;
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-  border-radius: var(--radius);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 9%, var(--panel-solid)), var(--panel-solid));
-  animation: arrive 0.3s ease-out;
-}
-.intro[hidden] {
-  display: none;
-}
-.intro-steps {
-  flex: 1;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.intro-steps li {
-  display: grid;
-  gap: 4px;
-  font-size: 13px;
-  color: var(--muted);
-}
-.intro-steps b {
-  font: 600 11px/1.2 var(--mono);
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
-  color: var(--accent);
-}
-.intro-steps em {
-  color: var(--ink);
-  font-style: normal;
-}
-.intro-steps .sw {
-  margin: 0 4px 0 0;
-}
-.intro-steps .sw:not(:first-child) {
-  margin-left: 10px;
-}
-.intro-actions {
-  display: flex;
-  gap: 8px;
-}
-
 /* ── Command bar ────────────────────────────────────────────────────── */
 
 form.ask {
@@ -1368,19 +1319,6 @@ marker .arrow-live {
 @media (max-width: 1100px) {
   .insights {
     grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 1000px) {
-  .intro {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .intro-steps {
-    grid-template-columns: 1fr;
-    gap: 10px;
-  }
-  .intro-actions {
-    justify-content: flex-end;
   }
 }
 @media (max-width: 900px) {
