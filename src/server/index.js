@@ -36,6 +36,8 @@ import { handleUpgrade } from "./websocket.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, "../../public");
+/** This package's version, from the one place it is written. */
+export const VERSION = String(JSON.parse(fs.readFileSync(path.resolve(here, "../../package.json"), "utf8")).version);
 
 export const DEFAULT_PORT = 7801;
 export const DEFAULT_HOST = "127.0.0.1";
@@ -290,6 +292,7 @@ export function createCanvasServer(options = {}) {
       return void workspace.branch().then((branch) =>
         sendJson(res, 200, {
           ok: true,
+          version: VERSION,
           repo,
           // The branch the repository is on, or null when detached or not a git repository.
           branch,

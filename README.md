@@ -215,6 +215,33 @@ Replaying solumbe's `~/.solumbe/usage.jsonl` is lossy and the mapping says so: t
 
 That last one is the open question, and it is deliberately _not_ solved here. The roadmap item it belongs to, "solumbe uses its own telemetry to improve routing", would have solumbe tuning a heuristic on its own output before any arithmetic has been shown to order outcomes. It needs the treatment `solumbe calibrate` gives the gate: replay history, join to outcomes, measure **regret**, and change a weight as a reviewed code change. The canvas's job is to produce the evidence that backtest will need, not to close the loop on its own.
 
+## Versions and releases
+
+The version follows [Semantic Versioning](https://semver.org). It is written once, in `package.json`; the desktop app reads it from there, and `/health` and `solumbe-canvas --version` report it. A release tag is that version with a `v` in front (`v1.4.0`, `v2.0.0-rc.1`) and nothing else.
+
+What each part means for this package:
+
+| Bump | When | Examples |
+| --- | --- | --- |
+| **major** | something a caller relies on is removed or changes meaning | an HTTP or WebSocket endpoint, a field of a stage event or of `/health`, a CLI command or flag, the `--repo` handoff between the app and a second launch |
+| **minor** | something is added and nothing existing changes | a new endpoint, event field, CLI command or side view |
+| **patch** | a fix or an internal change with no new surface | a bug fix, a styling fix, a dependency update |
+
+While the version is `0.x`, a breaking change bumps the **minor** and everything else bumps the patch, as semver allows before 1.0.
+
+To release:
+
+```bash
+npm run version:bump -- minor     # or major, patch, prerelease, or an exact version. Writes every file that carries it.
+# commit that on a branch, open a pull request, merge it. Then, on the merged main:
+npm run version:tag               # tags HEAD as v<version>. Local only.
+git push origin v0.2.0            # starts the Release workflow
+```
+
+`version:tag` refuses unless the tag would be true: the version files agree, nothing is uncommitted, `HEAD` is exactly `origin/main`, the tag is new, and the version is higher than the newest tag. The Release workflow checks the same thing from its side before it builds anything: a tag that does not match the version in the files fails the run. It then builds the installers into a **draft** release for a person to publish. A tag with a prerelease part (`-rc.1`) is published as a prerelease.
+
+`npm run version:check` is part of `npm run quality`, so a pull request in which one copy of the version has drifted from the others fails CI.
+
 ## Tests
 
 ```bash
