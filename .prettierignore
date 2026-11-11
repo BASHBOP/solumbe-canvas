@@ -1,3 +1,7 @@
 node_modules
 package-lock.json
 .solumbe
+src-tauri/target
+src-tauri/gen
+src-tauri/binaries
+src-tauri/icons

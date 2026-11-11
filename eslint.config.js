@@ -37,9 +37,9 @@ const rules = {
 };
 
 export default [
-  { ignores: [".solumbe/**", "coverage/**", "fixtures/**", "node_modules/**", "package-lock.json"] },
+  { ignores: [".solumbe/**", "coverage/**", "fixtures/**", "node_modules/**", "package-lock.json", "src-tauri/target/**", "src-tauri/gen/**"] },
   {
-    files: ["src/**/*.js", "tests/**/*.js"],
+    files: ["src/**/*.js", "tests/**/*.js", "scripts/**/*.mjs"],
     languageOptions: { ecmaVersion: 2022, globals: nodeGlobals, sourceType: "module" },
     rules,
   },
