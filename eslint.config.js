@@ -25,6 +25,9 @@ const browserGlobals = {
   document: "readonly",
   EventSource: "readonly",
   fetch: "readonly",
+  navigator: "readonly",
+  URL: "readonly",
+  URLSearchParams: "readonly",
   window: "readonly",
 };
 

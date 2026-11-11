@@ -6,6 +6,10 @@
 // goes in through textContent. An observability surface displays strings from
 // wherever the events came from, which is precisely the wrong place to trust.
 
+import { el, pref } from "/dom.js";
+import { renderMarkdown } from "/markdown.js";
+import { workbench } from "/workbench.js";
+
 const STAGES = ["received", "classify", "context", "capability", "route", "execute", "validate", "result"];
 
 /** @type {Map<string, any>} */
@@ -34,25 +38,6 @@ const runCountEl = document.getElementById("run-count");
 const tabButtons = [...document.querySelectorAll(".tabs [data-tab]")];
 const introEl = document.getElementById("intro");
 const guideEl = /** @type {HTMLDialogElement} */ (document.getElementById("guide"));
-const trendsEl = /** @type {HTMLDetailsElement} */ (document.getElementById("trends"));
-
-/** Per-viewer conveniences only (intro dismissed, trends open, tiles expanded). Storage can be missing or throw. */
-const pref = {
-  get(key) {
-    try {
-      return window.localStorage.getItem(`canvas:${key}`);
-    } catch {
-      return null;
-    }
-  },
-  set(key, value) {
-    try {
-      window.localStorage.setItem(`canvas:${key}`, value);
-    } catch {
-      /* private mode: the preference just won't stick */
-    }
-  },
-};
 
 /** The detail tab the reader chose. null means pick for them: Agent once a run has one, else Stages. */
 let tab = null;
@@ -95,13 +80,6 @@ const TIER_ORDER = ["cheap", "mid", "premium"];
 const RATE_BUCKETS = 30;
 const RATE_BUCKET_MS = 4000;
 const HEAT_RUNS = 20;
-
-const el = (tag, className, text) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-};
 
 const ms = (value) => (typeof value === "number" ? `${value < 10 ? value.toFixed(1) : Math.round(value)}ms` : "—");
 
@@ -502,6 +480,7 @@ function renderFlow(fresh) {
   flowLiveEl.classList.toggle("on", !pinned);
   flowLiveEl.textContent = pinned ? "Follow live" : "Following live";
   renderDetail(run);
+  workbench.setRun(run ?? null);
   if (!run) {
     flowCaptionEl.textContent = "waiting for a run";
     return;
@@ -702,6 +681,7 @@ function render(run) {
     head.addEventListener("click", () => {
       pinned = run.id;
       renderFlow();
+      workbench.showRun();
     });
     node.append(head, el("div", "track"));
     nodes.set(run.id, node);
@@ -815,152 +795,6 @@ async function agentCall(run, action, body = {}) {
   }
   refreshHealth();
   renderAgent(run);
-}
-
-/**
- * The agent's closing report is Markdown. Render the subset agents actually
- * write (headings, paragraphs, lists, tables, quotes, code, bold, italics,
- * links) with DOM calls only: the text came from a model, so none of it is
- * ever parsed as HTML, and only http(s) links become anchors.
- */
-function renderMarkdown(source) {
-  const root = document.createDocumentFragment();
-  const lines = String(source ?? "").split("\n");
-  let paragraph = [];
-  let list = null;
-
-  const flushParagraph = () => {
-    if (paragraph.length) {
-      const p = el("p");
-      inlineMarkdown(p, paragraph.join(" "));
-      root.append(p);
-    }
-    paragraph = [];
-  };
-  const closeList = () => {
-    list = null;
-  };
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (trimmed.startsWith("```")) {
-      flushParagraph();
-      closeList();
-      const code = [];
-      for (i += 1; i < lines.length && !lines[i].trim().startsWith("```"); i += 1) code.push(lines[i]);
-      const pre = el("pre");
-      pre.append(el("code", null, code.join("\n")));
-      root.append(pre);
-      continue;
-    }
-    if (!trimmed) {
-      flushParagraph();
-      closeList();
-      continue;
-    }
-    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
-    if (heading) {
-      flushParagraph();
-      closeList();
-      const h = el(heading[1].length <= 2 ? "h4" : "h5");
-      inlineMarkdown(h, heading[2].replace(/\s+#+$/, ""));
-      root.append(h);
-      continue;
-    }
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      flushParagraph();
-      closeList();
-      root.append(el("hr"));
-      continue;
-    }
-    if (trimmed.startsWith("|")) {
-      flushParagraph();
-      closeList();
-      const table = el("table");
-      const cells = (row) =>
-        row
-          .trim()
-          .replace(/^\|/, "")
-          .replace(/\|$/, "")
-          .split("|")
-          .map((cell) => cell.trim());
-      let header = true;
-      for (; i < lines.length && lines[i].trim().startsWith("|"); i += 1) {
-        if (/^\|?[\s:|-]+\|?$/.test(lines[i].trim())) continue; // the |---|---| separator
-        const tr = el("tr");
-        for (const cell of cells(lines[i])) {
-          const td = el(header ? "th" : "td");
-          inlineMarkdown(td, cell);
-          tr.append(td);
-        }
-        table.append(tr);
-        header = false;
-      }
-      i -= 1;
-      const wrap = el("div", "md-table");
-      wrap.append(table);
-      root.append(wrap);
-      continue;
-    }
-    const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
-    if (item) {
-      flushParagraph();
-      const ordered = /\d/.test(item[2]);
-      if (!list || list.ordered !== ordered) {
-        list = { ordered, node: el(ordered ? "ol" : "ul") };
-        root.append(list.node);
-      }
-      const li = el("li");
-      inlineMarkdown(li, item[3]);
-      list.node.append(li);
-      continue;
-    }
-    if (trimmed.startsWith(">")) {
-      flushParagraph();
-      closeList();
-      const quote = el("blockquote");
-      inlineMarkdown(quote, trimmed.replace(/^>\s?/, ""));
-      root.append(quote);
-      continue;
-    }
-    if (list && /^\s{2,}/.test(line)) {
-      // a wrapped list item continues the last bullet
-      const last = list.node.lastElementChild;
-      last.append(document.createTextNode(" "));
-      inlineMarkdown(last, trimmed);
-      continue;
-    }
-    closeList();
-    paragraph.push(trimmed);
-  }
-  flushParagraph();
-  return root;
-}
-
-/** Inline Markdown: `code`, **bold**, *italic* / _italic_, and [text](http…) links. Everything else stays text. */
-function inlineMarkdown(parent, text) {
-  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*([^*\s][^*]*)\*|\b_([^_]+)_\b/g;
-  let last = 0;
-  for (const match of text.matchAll(pattern)) {
-    if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
-    const [, code, bold, bold2, linkText, href, em, em2] = match;
-    if (code !== undefined) parent.append(el("code", null, code));
-    else if (bold !== undefined || bold2 !== undefined) {
-      const strong = el("strong");
-      inlineMarkdown(strong, bold ?? bold2);
-      parent.append(strong);
-    } else if (linkText !== undefined) {
-      const a = el("a", null, linkText);
-      a.href = href;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      parent.append(a);
-    } else parent.append(el("em", null, em ?? em2));
-    last = match.index + match[0].length;
-  }
-  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
 }
 
 /** Asking to launch pins the run, so a newer run arriving cannot swap the panel out from under the confirm. */
@@ -1141,17 +975,27 @@ function renderAgent(run) {
   if (agent.filesChanged?.length) {
     const files = el("div", "agent-files");
     files.append(el("span", "agent-note", `${agent.filesChanged.length} file(s) changed:`));
-    for (const file of agent.filesChanged) files.append(el("code", null, file));
+    // Each file opens its diff in that run's worktree.
+    for (const file of agent.filesChanged) {
+      const open = el("button", "file-link", file);
+      open.type = "button";
+      open.title = `Open the diff of ${file} in this run's worktree`;
+      open.addEventListener("click", () => workbench.openDiff(run.id, file));
+      files.append(open);
+    }
     agentBodyEl.append(files);
   } else if (!live) agentBodyEl.append(el("div", "agent-note", "No files changed in the worktree."));
   if (agent.next) {
     const next = el("div", "agent-note");
-    next.append(document.createTextNode("Review it: "), el("code", null, agent.next));
+    const review = el("button", "file-link", "Open Changes");
+    review.type = "button";
+    review.addEventListener("click", () => workbench.showChanges(run.id));
+    next.append(review, document.createTextNode(" or in a terminal: "), el("code", null, agent.next));
     agentBodyEl.append(next);
   }
 }
 
-/** Screenshots the agent took (a tool's result) or left in the worktree, each opening full size in a new tab. */
+/** Screenshots the agent took (a tool's result) or left in the worktree, each opening in a preview tab. */
 function evidenceGallery(run, agent) {
   const box = el("div", "agent-evidence");
   const count = agent.evidence?.length ?? 0;
@@ -1163,8 +1007,12 @@ function evidenceGallery(run, agent) {
     const href = `/runs/${encodeURIComponent(run.id)}/evidence/${encodeURIComponent(shot.name)}`;
     const link = el("a", "evidence-item");
     link.href = href;
-    link.target = "_blank";
-    link.rel = "noopener";
+    // A plain click previews it in a tab here; a modified click still opens the file itself.
+    link.addEventListener("click", (clickEvent) => {
+      if (clickEvent.metaKey || clickEvent.ctrlKey || clickEvent.shiftKey || clickEvent.button !== 0) return;
+      clickEvent.preventDefault();
+      workbench.openImage(href, shot.from === "worktree" ? shot.path : shot.name);
+    });
     const img = el("img");
     img.src = href;
     img.loading = "lazy";
@@ -1312,6 +1160,7 @@ function connect() {
       return;
     }
     render(apply(event));
+    if (event.stage === "agent") workbench.agentEvent(event);
     renderTiles();
     renderRate();
     renderHeat();
@@ -1348,13 +1197,20 @@ function refreshHealth() {
   return fetch("/health")
     .then((response) => response.json())
     .then((health) => {
-      repoEl.textContent = `· ${health.repo}`;
+      const name =
+        String(health.repo ?? "")
+          .split(/[\\/]/)
+          .filter(Boolean)
+          .pop() ?? "repo";
+      repoEl.textContent = health.branch ? `${name} ▸ ${health.branch}` : name;
+      repoEl.title = health.repo ?? "";
+      workbench.setRepo(name, health.branch ?? null);
       const changed = Boolean(health.agents?.enabled) !== agentsInfo.enabled || Boolean(health.agents?.auto) !== agentsInfo.auto;
       agentsInfo = { enabled: Boolean(health.agents?.enabled), available: health.agents?.available ?? {}, auto: Boolean(health.agents?.auto) };
       if (changed) renderFlow();
     })
     .catch(() => {
-      repoEl.textContent = "· repo unknown";
+      repoEl.textContent = "repo unknown";
     });
 }
 refreshHealth();
@@ -1440,9 +1296,6 @@ document.getElementById("intro-close").addEventListener("click", () => {
   pref.set("intro", "done");
 });
 document.getElementById("intro-guide").addEventListener("click", openGuide);
-
-if (pref.get("trends") === "open") trendsEl.open = true;
-trendsEl.addEventListener("toggle", () => pref.set("trends", trendsEl.open ? "open" : "closed"));
 
 renderTiles();
 renderRate();
