@@ -153,6 +153,36 @@ async function main() {
       for (const request of DEMO_REQUESTS) canvas.submit(request, "demo");
       process.stdout.write(`  seeded ${DEMO_REQUESTS.length} demo requests\n`);
     }
+    // Stop cleanly, agents included, when asked to. The desktop app holds this
+    // process's stdin open and closes it to say "stop", which also covers the
+    // app dying: a closed pipe ends the server instead of leaving it on the port.
+    let stopping = false;
+    const shutdown = () => {
+      if (stopping) return;
+      stopping = true;
+      canvas.close().finally(() => process.exit(0));
+      setTimeout(() => process.exit(0), 3000).unref();
+    };
+    process.on("SIGTERM", shutdown);
+    process.on("SIGINT", shutdown);
+    if (process.env.SOLUMBE_CANVAS_APP === "1") {
+      process.stdin.on("end", shutdown);
+      process.stdin.on("error", shutdown);
+      process.stdin.resume();
+    }
+    return;
+  }
+
+  if (command === "setup") {
+    // Without --yes this only reports what it would do.
+    const { runSetup } = await import("./setup.js");
+    const outcome = await runSetup({ apply: flags.yes === true, canvasUrl: `http://${DEFAULT_HOST}:${Number(flags.port ?? DEFAULT_PORT)}` });
+    if (flags.json) process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`);
+    else {
+      process.stdout.write(`${outcome.applied ? "solumbe setup" : "solumbe setup (dry run; pass --yes to apply)"}\n`);
+      for (const step of outcome.steps) process.stdout.write(`  ${pad(step.label, 20)} ${pad(step.status, 12)} ${step.detail}\n`);
+    }
+    if (!outcome.ok) process.exitCode = 1;
     return;
   }
 
@@ -214,6 +244,7 @@ async function main() {
       "  demo    [--repo .] [--log file] [--live [provider]]  run the built-in request corpus",
       "  replay  <log.jsonl> [--speed 1] [--serve]",
       "  usage   [--file ~/.solumbe/usage.jsonl] [--limit 200] [--serve]",
+      "  setup   [--yes] [--json]  install the solumbe CLI and register its MCP server where either is missing; changes nothing without --yes",
       "",
       "Every command is offline by default: the model lanes are simulated. --live (ANTHROPIC_API_KEY) or --live deepseek (DEEPSEEK_API_KEY) makes them real and spends tokens.",
       "",
