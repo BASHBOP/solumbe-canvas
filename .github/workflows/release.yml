@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.read.outputs.version }}
+      release_id: ${{ steps.draft.outputs.id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,6 +36,26 @@ jobs:
         run: node scripts/version.mjs check ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       - id: read
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      # One draft, made here, before the builds start. Left to the build jobs, each
+      # of the four looks for the draft at the same moment, finds none, and makes
+      # its own: v0.1.0 came out as two drafts with the installers split between them.
+      # A re-run attaches to the draft that is already there.
+      - id: draft
+        name: Create the draft release the builds attach to
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A run started by hand is not a release: it gets a prerelease tag of its own, v1.4.0-dev.57.
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', steps.read.outputs.version, github.run_number) }}
+          # A semantic prerelease (anything with a hyphen) is published as one.
+          PRERELEASE: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}
+          BODY: "Unsigned build. On macOS, allow it in System Settings ▸ Privacy & Security after the first open is blocked. On Windows, choose More info ▸ Run anyway."
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" | head -n 1)
+          if [ -z "$id" ]; then
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f name="Solumbe Canvas $TAG" -f body="$BODY" -F draft=true -F prerelease="$PRERELEASE" --jq .id)
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -85,16 +106,10 @@ jobs:
       - name: Fetch the bundled Node
         run: node scripts/fetch-node.mjs ${{ matrix.target }}
 
-      - name: Build and attach to a draft release
+      - name: Build and attach to the draft release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # A run started by hand is not a release: it gets a prerelease tag of its own, v1.4.0-dev.57.
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', needs.version.outputs.version, github.run_number) }}
-          releaseName: Solumbe Canvas ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', needs.version.outputs.version, github.run_number) }}
-          releaseBody: "Unsigned build. On macOS, allow it in System Settings ▸ Privacy & Security after the first open is blocked. On Windows, choose More info ▸ Run anyway."
-          releaseDraft: true
-          # A semantic prerelease (anything with a hyphen) is published as one.
-          prerelease: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}
+          releaseId: ${{ needs.version.outputs.release_id }}
           args: --target ${{ matrix.target }}
