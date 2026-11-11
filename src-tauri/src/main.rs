@@ -521,9 +521,10 @@ fn build_menu(app: &AppHandle, recent: &[String]) -> tauri::Result<()> {
         .fullscreen()
         .build()?;
 
-    let mut menu = MenuBuilder::new(app);
+    let menu = MenuBuilder::new(app);
+    // macOS puts the app's own menu first; the other systems have none.
     #[cfg(target_os = "macos")]
-    {
+    let menu = {
         let about = SubmenuBuilder::new(app, "Solumbe Canvas")
             .about(None)
             .separator()
@@ -533,8 +534,8 @@ fn build_menu(app: &AppHandle, recent: &[String]) -> tauri::Result<()> {
             .separator()
             .quit()
             .build()?;
-        menu = menu.item(&about);
-    }
+        menu.item(&about)
+    };
     let menu = menu.item(&file).item(&edit).item(&window).build()?;
     app.set_menu(menu)?;
     Ok(())

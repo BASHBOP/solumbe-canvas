@@ -6,7 +6,7 @@
 received → classify → context → capability → route → execute → validate → result
 ```
 
-It is `v0.1`, it has **no dependencies**, and every command runs **offline**.
+It is `v0.1`, it has **no runtime dependencies** beyond solumbe itself, and every command runs **offline**. It runs two ways: as a [desktop app](#the-desktop-app), or from a terminal as below.
 
 ## Why this is a separate package
 
@@ -27,6 +27,54 @@ Then open <http://127.0.0.1:7801>, or drive it from a terminal:
 ```bash
 node src/cli.js emit "fix the session cookie in auth middleware" --repo fixtures/sample-repo
 ```
+
+## The desktop app
+
+An installable app for macOS, Windows and Linux. It is a thin [Tauri](https://tauri.app) shell around the same server: it starts the server under a Node that ships inside the app, shows the page in a window, and stops the server when it quits. There is nothing to install first, not even Node.
+
+Download an installer from the [releases page](https://github.com/BASHBOP/solumbe-canvas/releases), or build one:
+
+```bash
+npm install
+npm run app:build      # needs Rust (https://rustup.rs); writes src-tauri/target/release/bundle/
+npm run app:dev        # run the app from source
+```
+
+- **Choosing a repository.** `File ▸ Open Repository…`, `Open Recent`, or `--repo <path>` on the command line. Starting the app a second time does not open a second one: its `--repo` retargets the one already running. No HTTP endpoint can change the repository; see [the three constraints](#three-constraints-because-this-listens-on-a-socket).
+- **Port.** `7801`, the port the prompt hook and every MCP host already post to. `SOLUMBE_CANVAS_PORT` changes it. If a canvas the app did not start already holds the port, the window attaches to that one and says so in its title.
+- **Your shell's `PATH`.** An app started from the Dock gets a bare one, so the app reads `PATH` and `TYPESAFE_API_KEY` from your login shell and gives them to the server. That is how it finds `git`, `claude` and `codex`. With a key present it starts with `--online`.
+- **The page cannot reach the shell.** It is loaded from the local server and is granted no commands and no capabilities.
+
+**Setting up solumbe.** On first launch the app offers to set solumbe up, and `File ▸ Set Up Solumbe…` offers it again. The same thing from a terminal:
+
+```bash
+node src/cli.js setup          # a dry run: says what it would do
+node src/cli.js setup --yes    # do it
+```
+
+It installs the solumbe CLI (`npm install -g @bashbop/solumbe`) and registers the solumbe MCP server with Claude Code, Claude Desktop, Codex, Cursor, VS Code and Gemini, **only where either is missing**. A solumbe that is already installed is left at its version, and an MCP entry that already exists is never replaced, because replacing it would drop whatever you added to it.
+
+**The builds are not signed with a developer certificate.** macOS is ad-hoc signed and not notarised; Windows is unsigned. A downloaded copy is blocked by Gatekeeper, or warned about by SmartScreen, until you allow it by hand. A copy you build yourself runs without that step.
+
+**Windows.** The canvas, the explorer and the diff views are built for Windows, but launching a coding agent there is untested: the launcher relies on process groups and POSIX paths.
+
+## The workspace
+
+Around the run, the page is a workspace: a rail picks a side view (Runs, Files, Changes, Trends), the side panel collapses with `⌘B` / `Ctrl+B`, and files open in tabs beside the run.
+
+- **Files** lists the main checkout, or the selected run's agent worktree when it has one. **Changes** lists what differs from `HEAD`, with added and deleted line counts.
+- A tab shows a source file, a unified diff, a Markdown file rendered or as source, or an image. A changed image is shown before and after.
+- It is read-only. Nothing in it can edit, stage or commit a file.
+
+| Endpoint                                     | Returns                                                                                        |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `GET /workspace/roots`                       | the repository, and each run that has a worktree on disk                                       |
+| `GET /workspace/tree?root=`                  | tracked and untracked (not ignored) files, with a status letter for each changed path          |
+| `GET /workspace/file?root=&path=[&rev=head]` | text as JSON, or the bytes of a PNG, JPEG, GIF or WebP. `rev=head` reads the committed version |
+| `GET /workspace/changes?root=`               | changed files with line counts; `null` where nothing was counted                               |
+| `GET /workspace/diff?root=&path=`            | a unified diff against `HEAD`                                                                  |
+
+A `root` is `repo` or a run id, never a directory. A `path` is checked after symlinks resolve and cannot leave the root, and `.git` is refused. The endpoints answer only this server's own page: a non-loopback `Host`, another `Origin`, or a cross-site fetch is refused. SVG is only ever returned as text, because it can carry script.
 
 ## Two rules the whole package inherits
 
@@ -175,6 +223,13 @@ npm run quality   # format:check, lint, typecheck, tests: the whole gate
 ```
 
 Run the pieces on their own with `npm test`, `npm run lint`, `npm run typecheck` and `npm run format` while working.
+
+The desktop shell has its own checks, run in CI on Linux, macOS and Windows:
+
+```bash
+npm run app:node && npm run app:smoke     # the server under the Node the app ships, started and stopped the way the app does it
+cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
 
 ### The contract with solumbe
 
