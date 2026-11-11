@@ -31,6 +31,7 @@ import { AGENT_NAMES, EVIDENCE_TYPES, claudeSession, createAgentManager } from "
 import { EventBus } from "../bus.js";
 import { runPipeline } from "../pipeline.js";
 import { newRunId, stageEvent } from "../schema.js";
+import { WorkspaceError, createWorkspace } from "../workspace.js";
 import { handleUpgrade } from "./websocket.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -81,13 +82,15 @@ export function earlierRequests(log, id, options = {}) {
 const CONTENT_TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
 
 /**
- * @param {{ bus?: EventBus, repo?: string, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, autoLaunch?: boolean, agentManager?: ReturnType<typeof createAgentManager> }} [options]
+ * @param {{ app?: boolean, bus?: EventBus, repo?: string, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, autoLaunch?: boolean, agentManager?: ReturnType<typeof createAgentManager> }} [options]
  */
 export function createCanvasServer(options = {}) {
   const bus = options.bus ?? new EventBus({ logPath: options.logPath ?? null, buffer: SERVER_BUFFER });
   const repo = path.resolve(options.repo ?? ".");
   // Launching agents is opt-in: no manager, no launch endpoint that does anything.
   const agents = options.agentManager ?? (options.agents ? createAgentManager({ bus, repo }) : null);
+  // Read-only views of the repository and of each launched run's worktree.
+  const workspace = createWorkspace({ repo, worktree: (id) => agents?.worktree?.(id) ?? null, worktrees: () => agents?.worktrees?.() ?? [] });
   /** Off unless asked for, and never on without agents. */
   const auto = { on: Boolean(options.autoLaunch && agents), launched: 0, skipped: 0, refused: 0 };
   /** @type {Map<string, { request: string, source: string, pick: any, context: any, earlier: string[], session: { id: string, transcript: string }|null }>} run id -> what a launch needs */
@@ -284,24 +287,30 @@ export function createCanvasServer(options = {}) {
     }
 
     if (req.method === "GET" && url.pathname === "/health") {
-      return sendJson(res, 200, {
-        ok: true,
-        repo,
-        // Whether the router may call a model. The flag is the operator's; the
-        // key is not reported, only whether a run could use one.
-        online: options.offline === false,
-        stages: bus.seq,
-        buffered: bus.recent.length,
-        subscribers: streams.size + sockets.size,
-        queue: queue.length,
-        running,
-        stats,
-        agents: agents
-          ? { ...agents.status(), auto: auto.on, autoStats: { launched: auto.launched, skipped: auto.skipped, refused: auto.refused } }
-          : { enabled: false, auto: false },
-        dropped: bus.dropped,
-        logPath: bus.logPath,
-      });
+      return void workspace.branch().then((branch) =>
+        sendJson(res, 200, {
+          ok: true,
+          repo,
+          // The branch the repository is on, or null when detached or not a git repository.
+          branch,
+          // True when the desktop app started this server, so a hook can retarget the app instead of restarting it.
+          app: options.app === true,
+          // Whether the router may call a model. The flag is the operator's; the
+          // key is not reported, only whether a run could use one.
+          online: options.offline === false,
+          stages: bus.seq,
+          buffered: bus.recent.length,
+          subscribers: streams.size + sockets.size,
+          queue: queue.length,
+          running,
+          stats,
+          agents: agents
+            ? { ...agents.status(), auto: auto.on, autoStats: { launched: auto.launched, skipped: auto.skipped, refused: auto.refused } }
+            : { enabled: false, auto: false },
+          dropped: bus.dropped,
+          logPath: bus.logPath,
+        }),
+      );
     }
 
     if (req.method === "GET" && url.pathname === "/log") {
@@ -341,6 +350,16 @@ export function createCanvasServer(options = {}) {
         return sendJson(res, outcome.accepted ? 202 : 400, { ok: outcome.accepted, ...outcome, repo });
       });
       return undefined;
+    }
+
+    // Files, changes and diffs for the explorer. Read-only, and closed to other sites.
+    if (req.method === "GET" && url.pathname.startsWith("/workspace/")) {
+      const refused = refuseCrossSiteRead(req);
+      if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
+      return void workspaceRoute(workspace, url, res).catch((error) => {
+        const status = error instanceof WorkspaceError ? error.status : 500;
+        sendJson(res, status, { ok: false, error: String(error?.message ?? error) });
+      });
     }
 
     // The auto-launch switch. It starts agents, so it gets the launch endpoint's guards.
@@ -436,6 +455,7 @@ export function createCanvasServer(options = {}) {
     bus,
     repo,
     agents,
+    workspace,
     submit,
     stats,
     /** @param {{ port?: number, host?: string }} [listenOptions] */
@@ -494,11 +514,66 @@ export function createCanvasServer(options = {}) {
  */
 export function refuseCrossSite(req) {
   if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return { status: 415, error: "content-type must be application/json" };
-  const host = String(req.headers.host ?? "");
-  if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host)) return { status: 403, error: "host must be a loopback address" };
+  if (!loopbackHost(req)) return { status: 403, error: "host must be a loopback address" };
   const origin = req.headers.origin;
-  if (origin && origin !== `http://${host}`) return { status: 403, error: "cross-origin requests cannot launch agents" };
+  if (origin && origin !== `http://${req.headers.host}`) return { status: 403, error: "cross-origin requests cannot launch agents" };
   return null;
+}
+
+/** @param {import('node:http').IncomingMessage} req */
+export const loopbackHost = (req) => /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(req.headers.host ?? ""));
+
+/**
+ * The workspace endpoints return file contents, so only this server's own page
+ * (or a local tool such as curl) may read them. The Host check stops DNS
+ * rebinding. The Origin and Sec-Fetch-Site checks stop a page on another site
+ * from loading a file as an image or a script, which needs no CORS answer.
+ * @param {import('node:http').IncomingMessage} req
+ * @returns {{ status: number, error: string }|null}
+ */
+export function refuseCrossSiteRead(req) {
+  if (!loopbackHost(req)) return { status: 403, error: "host must be a loopback address" };
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${req.headers.host}`) return { status: 403, error: "cross-origin requests cannot read the workspace" };
+  const site = req.headers["sec-fetch-site"];
+  if (site && site !== "same-origin" && site !== "none") return { status: 403, error: "cross-site requests cannot read the workspace" };
+  return null;
+}
+
+/**
+ * @param {ReturnType<typeof createWorkspace>} workspace
+ * @param {URL} url
+ * @param {import('node:http').ServerResponse} res
+ */
+async function workspaceRoute(workspace, url, res) {
+  const root = url.searchParams.get("root");
+  const file = url.searchParams.get("path");
+  switch (url.pathname) {
+    case "/workspace/roots":
+      return sendJson(res, 200, { ok: true, roots: await workspace.roots() });
+    case "/workspace/tree":
+      return sendJson(res, 200, { ok: true, ...(await workspace.tree(root)) });
+    case "/workspace/changes":
+      return sendJson(res, 200, { ok: true, ...(await workspace.changes(root)) });
+    case "/workspace/diff":
+      return sendJson(res, 200, { ok: true, ...(await workspace.diff(root, file)) });
+    case "/workspace/file": {
+      const found = await workspace.file(root, file, { rev: url.searchParams.get("rev") });
+      if (found.kind === "text") return sendJson(res, 200, { ok: true, ...found });
+      // An image goes out as its own bytes so the page can show it. It is never
+      // sniffed into another type and can load nothing itself.
+      res.writeHead(200, {
+        "content-type": found.type,
+        "content-length": found.bytes.length,
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'",
+        "cache-control": "no-store",
+      });
+      return res.end(found.bytes);
+    }
+    default:
+      return sendJson(res, 404, { ok: false, error: `no route for GET ${url.pathname}` });
+  }
 }
 
 /**
