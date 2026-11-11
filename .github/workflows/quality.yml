@@ -48,3 +48,60 @@ jobs:
           # asked to. Leaving this unset would make that assertion vacuous, so
           # it is set to a value that would fail if anything actually used it.
           TYPESAFE_API_KEY: ci-must-not-be-used
+
+  # The desktop shell. It is built on all three systems on every pull request
+  # because a release is the wrong moment to learn that it does not compile on
+  # one of them. The smoke step runs the server under the exact Node the app
+  # ships, started and stopped the way the shell does it.
+  shell:
+    name: Desktop shell (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install
+        run: npm ci
+
+      - name: Fetch the bundled Node
+        run: node scripts/fetch-node.mjs
+
+      - name: Packaging smoke test
+        run: node scripts/smoke.mjs
+        env:
+          TYPESAFE_API_KEY: ci-must-not-be-used
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+        working-directory: src-tauri
+
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+
+      - name: Test
+        run: cargo test
+        working-directory: src-tauri
