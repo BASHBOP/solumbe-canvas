@@ -178,26 +178,6 @@
         <div class="doc-tabs" id="doc-tabs" role="tablist" aria-label="Open tabs"></div>
 
         <section class="doc-pane" id="doc-run" aria-label="Selected run">
-          <!-- First visit only: the one paragraph a newcomer needs. Dismissed for good with "Got it". -->
-          <section class="intro" id="intro" hidden aria-label="How to read this canvas">
-            <ol class="intro-steps">
-              <li>
-                <b>1 · Ask</b><span>Type a change in the box below. It becomes a <em>run</em>.</span>
-              </li>
-              <li><b>2 · Watch</b><span>The run moves through 8 stages. Each box lights up as it finishes.</span></li>
-              <li>
-                <b>3 · Read the colour</b
-                ><span
-                  ><i class="sw deterministic"></i>no model <i class="sw model"></i>real model call <i class="sw simulated"></i>stand-in, nothing measured</span
-                >
-              </li>
-            </ol>
-            <div class="intro-actions">
-              <button type="button" class="ghost-btn" id="intro-guide">Full guide</button>
-              <button type="button" class="solid-btn" id="intro-close">Got it</button>
-            </div>
-          </section>
-
           <div class="detail-pane">
             <div class="detail-top">
               <div class="detail-head" id="detail-head"></div>
@@ -248,7 +228,10 @@
     <dialog class="guide" id="guide" aria-labelledby="guide-title">
       <div class="guide-head">
         <h2 id="guide-title">Reading the canvas</h2>
-        <button type="button" class="ghost-btn" id="guide-close" aria-label="Close guide">Esc</button>
+        <div class="guide-head-end">
+          <button type="button" class="ghost-btn" id="guide-tour" title="Replay the short tour shown on the first visit">Replay tour</button>
+          <button type="button" class="ghost-btn" id="guide-close" aria-label="Close guide">Esc</button>
+        </div>
       </div>
       <div class="guide-body">
         <section>

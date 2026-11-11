@@ -802,6 +802,107 @@ body {
   font-size: 11px;
 }
 
+/* ── First-load tour: a ring on the part, a toast that says what it is ─ */
+
+.tour-target {
+  position: relative;
+  z-index: 2;
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 3px;
+  border-radius: 6px;
+  animation: tour-pulse 1.6s ease-in-out infinite;
+}
+.rail .tour-target,
+.statusbar.tour-target,
+#doc-tabs.tour-target {
+  outline-offset: -2px;
+}
+@keyframes tour-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+.tour-toast {
+  position: fixed;
+  z-index: 40;
+  right: 16px;
+  /* Above the request box, which is the first thing the tour points at. */
+  bottom: 104px;
+  width: min(360px, calc(100vw - 32px));
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel-solid);
+  box-shadow:
+    0 12px 40px rgba(0, 0, 0, 0.55),
+    var(--glow);
+}
+.tour-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tour-title {
+  font-size: 12px;
+  color: var(--accent);
+}
+.tour-count {
+  font: 11px var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tour-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.tour-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tour-legend[hidden] {
+  display: none;
+}
+.tour-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tour-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.tour-gap {
+  flex: 1;
+}
+.tour-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.guide-head-end {
+  display: flex;
+  gap: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-target {
+    animation: none;
+  }
+}
+
 /* ── Narrow screens: the side panel lies over the page ──────────────── */
 
 @media (max-width: 899px) {
