@@ -436,7 +436,27 @@ function carriedFor(event) {
 
 const NODE_W = 104;
 const NODE_H = 54;
-const NODE_GAP = 28;
+const NODE_GAP = 40;
+const FLOW_STEP = NODE_W + NODE_GAP;
+/** Eight stages and the agent. Keep in step with the viewBox in canvas.html. */
+const FLOW_W = (STAGES.length + 1) * FLOW_STEP - NODE_GAP;
+const FLOW_H = 264;
+const WAVE_AMP = 72;
+const WAVE_MID = 18 + WAVE_AMP + NODE_H / 2;
+/** Two full swells across the nine boxes. */
+const WAVE_LEN = 4.5 * FLOW_STEP;
+/** Matches the `wave-drift` duration in canvas.css. */
+const WAVE_DRIFT_S = 9;
+
+const nodeX = (i) => i * FLOW_STEP;
+/** The wave's height at x: every box is centred on it. `shift` and `amp` make the fainter echoes. */
+const waveY = (x, amp = WAVE_AMP, shift = 0) => WAVE_MID - amp * Math.sin(((x - NODE_W / 2) / WAVE_LEN) * 2 * Math.PI + shift);
+function wavePath(from, to, amp = WAVE_AMP, shift = 0) {
+  const points = [];
+  for (let x = from; x < to; x += 6) points.push(x);
+  points.push(to);
+  return points.map((x, i) => `${i ? "L" : "M"}${x.toFixed(1)} ${waveY(x, amp, shift).toFixed(1)}`).join(" ");
+}
 
 /** Which tab to show: the reader's choice, else Agent once the run has a pick or a launch, else Stages. */
 function applyTab(run) {
@@ -488,14 +508,6 @@ function renderFlow(fresh) {
   const state = run.failed ? "failed" : run.done ? "complete" : "in flight";
   flowCaptionEl.textContent = `${state} · hover a box for what it did`;
 
-  const defs = svg("defs");
-  for (const name of ["arrow", "arrow-live"]) {
-    const marker = svg("marker", { id: name, viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto" });
-    marker.append(svg("path", { d: "M0 0 L8 4 L0 8 z", class: name }));
-    defs.append(marker);
-  }
-  flowEl.append(defs);
-
   const eventFor = (stage) => {
     if (stage !== "execute") return run.stages.get(stage);
     const attempts = [...run.stages.keys()].filter((key) => key.startsWith("execute:")).sort();
@@ -504,41 +516,98 @@ function renderFlow(fresh) {
   const events = STAGES.map(eventFor);
   const reached = events.map((event) => Boolean(event) && event.status !== "retry" && event.status !== "error");
   const attempts = [...run.stages.keys()].filter((key) => key.startsWith("execute:")).length;
+  const agent = run.agent;
+  const phase = agent?.phase;
+  const agentSlot = STAGES.length;
+  // One hop per stage: the last is result → agent, lit only once an agent is launched.
+  const hops = STAGES.map((_, i) => {
+    if (i === agentSlot - 1) return agent ? (phase === "running" || phase === "preparing" ? "live" : "done") : "idle";
+    return reached[i] && reached[i + 1] ? "done" : reached[i] && !run.done && !run.failed ? "live" : "idle";
+  });
+  const head = agent ? agentSlot : reached.lastIndexOf(true);
+  const reachX = head < 0 ? 0 : head === agentSlot ? FLOW_W : nodeX(head) + NODE_W / 2;
+  const moving = hops.includes("live");
+
+  const defs = svg("defs");
+  for (const name of ["arrow", "arrow-live"]) {
+    const marker = svg("marker", { id: name, viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto" });
+    marker.append(svg("path", { d: "M0 0 L8 4 L0 8 z", class: name }));
+    defs.append(marker);
+  }
+  const waveGrad = svg("linearGradient", { id: "wave-grad", gradientUnits: "userSpaceOnUse", x1: 0, y1: 0, x2: FLOW_W, y2: 0 });
+  ["deterministic", "model", "accent"].forEach((name, i) => waveGrad.append(svg("stop", { offset: i / 2, class: `stop-${name}` })));
+  const swellGrad = svg("linearGradient", { id: "swell-grad", x1: 0, y1: 0, x2: 0, y2: 1 });
+  swellGrad.append(svg("stop", { offset: 0, class: "swell-top" }), svg("stop", { offset: 1, class: "swell-bottom" }));
+  const reach = svg("clipPath", { id: "wave-reach" });
+  reach.append(svg("rect", { x: 0, y: 0, width: reachX, height: FLOW_H }));
+  defs.append(waveGrad, swellGrad, reach);
+  flowEl.append(defs);
+
+  // The wave itself: a dotted course for the whole pipeline, lit as far as the run has got.
+  // The echoes drift only while something is in flight; the delay keeps them in step across redraws.
+  const crest = wavePath(0, FLOW_W);
+  const drift = `--wave-len:${WAVE_LEN}px;animation-delay:-${((Date.now() / 1000) % WAVE_DRIFT_S).toFixed(2)}s`;
+  const echoes = svg("g", { class: `wave-echoes${moving ? " moving" : ""}`, style: drift });
+  echoes.append(
+    svg("path", { d: wavePath(-WAVE_LEN, FLOW_W, WAVE_AMP * 1.12, -0.7), class: "wave-echo c" }),
+    svg("path", { d: wavePath(-WAVE_LEN, FLOW_W, WAVE_AMP * 0.62, 0.9), class: "wave-echo a" }),
+    svg("path", { d: wavePath(-WAVE_LEN, FLOW_W, WAVE_AMP * 0.36, 2.1), class: "wave-echo b" }),
+  );
+  flowEl.append(
+    svg("path", { d: `${crest} L${FLOW_W} ${FLOW_H} L0 ${FLOW_H} Z`, class: "swell", fill: "url(#swell-grad)", "clip-path": "url(#wave-reach)" }),
+    echoes,
+    svg("path", { d: crest, class: "wave base" }),
+    svg("path", { d: crest, class: "wave reached", stroke: "url(#wave-grad)", "clip-path": "url(#wave-reach)" }),
+  );
+
+  hops.forEach((state, i) => {
+    const from = nodeX(i) + NODE_W;
+    flowEl.append(
+      svg("path", { d: wavePath(from + 2, from + NODE_GAP - 4), class: `edge ${state}`, "marker-end": `url(#${state === "live" ? "arrow-live" : "arrow"})` }),
+    );
+    if (state === "live") flowEl.append(svg("circle", { cx: from + NODE_GAP / 2, cy: waveY(from + NODE_GAP / 2).toFixed(1), r: 4, class: "wave-head" }));
+  });
+
+  /** A box riding the wave, with what it handed on underneath. */
+  const drawNode = (i, cls, tip, [name, kind, time], carried) => {
+    const x = nodeX(i);
+    const top = waveY(x + NODE_W / 2) - NODE_H / 2;
+    const group = svg("g", { class: `fnode ${cls}`, transform: `translate(${x} ${top.toFixed(1)})` });
+    group.dataset.tip = tip;
+    group.append(svg("rect", { width: NODE_W, height: NODE_H, rx: 8 }));
+    group.append(svg("text", { x: 10, y: 19, class: "n-name" }, name));
+    group.append(svg("text", { x: 10, y: 34, class: "n-kind" }, kind));
+    group.append(svg("text", { x: 10, y: 48, class: "n-ms" }, time));
+    flowEl.append(group);
+    if (carried)
+      flowEl.append(svg("text", { x: x + NODE_W / 2, y: (top + NODE_H + 16).toFixed(1), class: "carried", "text-anchor": "middle" }, clip(carried, 17)));
+    return top;
+  };
 
   STAGES.forEach((stage, i) => {
-    const x = i * (NODE_W + NODE_GAP);
     const event = events[i];
-    const next = i < STAGES.length - 1;
-
-    if (next) {
-      const from = x + NODE_W;
-      const to = from + NODE_GAP;
-      const state = reached[i] && reached[i + 1] ? "done" : reached[i] && !run.done && !run.failed ? "live" : "idle";
-      flowEl.append(
-        svg("line", { x1: from + 2, y1: 47, x2: to - 3, y2: 47, class: `edge ${state}`, "marker-end": `url(#${state === "live" ? "arrow-live" : "arrow"})` }),
-      );
-    }
-
-    const cls = event ? kindClass(event) : "pending";
-    const group = svg("g", { class: `fnode ${cls}${fresh === stage ? " fresh" : ""}`, transform: `translate(${x} 20)` });
-    group.dataset.tip = event ? `${STAGE_HELP[stage]}\n${detailFor(event)}` : STAGE_HELP[stage];
-    group.append(svg("rect", { width: NODE_W, height: NODE_H, rx: 8 }));
-    group.append(svg("text", { x: 10, y: 19, class: "n-name" }, stage === "execute" && attempts > 1 ? `execute #${attempts}` : stage));
-    group.append(svg("text", { x: 10, y: 34, class: "n-kind" }, event ? (event.status === "ok" ? event.kind : event.status) : "pending"));
-    group.append(svg("text", { x: 10, y: 48, class: "n-ms" }, event ? ms(event.latencyMs) : ""));
-    flowEl.append(group);
-
-    if (event) flowEl.append(svg("text", { x: x + NODE_W / 2, y: 100, class: "carried", "text-anchor": "middle" }, clip(carriedFor(event), 17)));
+    const top = drawNode(
+      i,
+      `${event ? kindClass(event) : "pending"}${fresh === stage ? " fresh" : ""}`,
+      event ? `${STAGE_HELP[stage]}\n${detailFor(event)}` : STAGE_HELP[stage],
+      [
+        stage === "execute" && attempts > 1 ? `execute #${attempts}` : stage,
+        event ? (event.status === "ok" ? event.kind : event.status) : "pending",
+        event ? ms(event.latencyMs) : "",
+      ],
+      event ? carriedFor(event) : "",
+    );
     if (stage === "execute" && attempts > 1) {
       flowEl.append(
-        svg("text", { x: x + NODE_W / 2, y: 14, class: "retries", "text-anchor": "middle" }, `↻ ${attempts - 1} retr${attempts - 1 === 1 ? "y" : "ies"}`),
+        svg(
+          "text",
+          { x: nodeX(i) + NODE_W / 2, y: (top - 6).toFixed(1), class: "retries", "text-anchor": "middle" },
+          `↻ ${attempts - 1} retr${attempts - 1 === 1 ? "y" : "ies"}`,
+        ),
       );
     }
   });
   // The ninth box: the coding agent. Dashed while it is only a pick, lit once it is launched.
-  const ax = STAGES.length * (NODE_W + NODE_GAP);
-  const agent = run.agent;
-  const phase = agent?.phase;
   const agentCls = !agent
     ? run.pick && run.done
       ? "offer"
@@ -550,26 +619,14 @@ function renderFlow(fresh) {
         : phase === "cancelled"
           ? "retry"
           : "running";
-  flowEl.append(
-    svg("line", {
-      x1: ax - NODE_GAP + 2,
-      y1: 47,
-      x2: ax - 3,
-      y2: 47,
-      class: `edge ${agent ? (phase === "running" || phase === "preparing" ? "live" : "done") : "idle"}`,
-      "marker-end": `url(#${phase === "running" || phase === "preparing" ? "arrow-live" : "arrow"})`,
-    }),
+  drawNode(
+    agentSlot,
+    `${agentCls}${fresh === "agent" ? " fresh" : ""}`,
+    `${STAGE_HELP.agent}${run.pick ? `\npicked ${AGENT_LABELS[run.pick.agent]}: ${run.pick.why}` : ""}`,
+    ["agent", agent ? phase : run.pick && run.done ? "picked" : "pending", agent ? `${agent.steps.size} steps` : ""],
+    agent ? (AGENT_LABELS[agent.name] ?? agent.name) : run.pick ? AGENT_LABELS[run.pick.agent] : "",
   );
-  const agentGroup = svg("g", { class: `fnode ${agentCls}${fresh === "agent" ? " fresh" : ""}`, transform: `translate(${ax} 20)` });
-  const agentName = agent ? (AGENT_LABELS[agent.name] ?? agent.name) : run.pick ? AGENT_LABELS[run.pick.agent] : null;
-  agentGroup.dataset.tip = `${STAGE_HELP.agent}${run.pick ? `\npicked ${AGENT_LABELS[run.pick.agent]}: ${run.pick.why}` : ""}`;
-  agentGroup.append(svg("rect", { width: NODE_W, height: NODE_H, rx: 8 }));
-  agentGroup.append(svg("text", { x: 10, y: 19, class: "n-name" }, "agent"));
-  agentGroup.append(svg("text", { x: 10, y: 34, class: "n-kind" }, agent ? phase : run.pick && run.done ? "picked" : "pending"));
-  agentGroup.append(svg("text", { x: 10, y: 48, class: "n-ms" }, agent ? `${agent.steps.size} steps` : ""));
-  flowEl.append(agentGroup);
-  if (agentName) flowEl.append(svg("text", { x: ax + NODE_W / 2, y: 100, class: "carried", "text-anchor": "middle" }, clip(agentName, 17)));
-  flowEl.append(svg("text", { x: 0, y: 122, class: "carried-note" }, "under each box: what it handed to the next stage"));
+  flowEl.append(svg("text", { x: 0, y: FLOW_H - 6, class: "carried-note" }, "under each box: what it handed to the next stage"));
 }
 
 /** Tooltips. Native `title` boxes can't be themed, are slow, and can't wrap sensibly, so the first hover moves each title into data-tip and this element shows it. */

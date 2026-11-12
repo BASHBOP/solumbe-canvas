@@ -1110,9 +1110,14 @@ form.ask button:disabled {
     filter: drop-shadow(0 0 10px var(--accent));
   }
 }
+/* The halo keeps a label readable where an echo wave crosses it. */
 .carried {
   fill: var(--muted);
   font: 10px var(--mono);
+  paint-order: stroke;
+  stroke: var(--void);
+  stroke-width: 4px;
+  stroke-linejoin: round;
 }
 .carried-note {
   fill: var(--muted);
@@ -1123,12 +1128,84 @@ form.ask button:disabled {
   fill: var(--simulated);
   font: 600 10px var(--mono);
 }
+/* The wave the boxes ride: dotted where the run has not been, lit where it has. */
+.wave {
+  fill: none;
+  stroke-linecap: round;
+}
+.wave.base {
+  stroke: var(--line-strong);
+  stroke-width: 1.5;
+  stroke-dasharray: 1 7;
+}
+.wave.reached {
+  stroke-width: 5;
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--accent) 80%, transparent));
+}
+.stop-deterministic {
+  stop-color: var(--deterministic);
+}
+.stop-model {
+  stop-color: var(--model);
+}
+.stop-accent {
+  stop-color: var(--accent);
+}
+.swell-top {
+  stop-color: var(--accent);
+  stop-opacity: 0.38;
+}
+.swell-bottom {
+  stop-color: var(--accent);
+  stop-opacity: 0;
+}
+.wave-echo {
+  fill: none;
+  stroke-width: 1;
+}
+.wave-echo.a {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  opacity: 0.4;
+}
+.wave-echo.b {
+  stroke: var(--model);
+  stroke-width: 1.5;
+  opacity: 0.4;
+}
+.wave-echo.c {
+  stroke: var(--deterministic);
+  opacity: 0.28;
+}
+.wave-echoes.moving {
+  animation: wave-drift 9s linear infinite;
+}
+@keyframes wave-drift {
+  to {
+    transform: translateX(var(--wave-len));
+  }
+}
+.wave-head {
+  fill: var(--accent);
+  filter: drop-shadow(0 0 6px var(--accent));
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wave-head 0.9s ease-in-out infinite alternate;
+}
+@keyframes wave-head {
+  to {
+    transform: scale(1.7);
+    opacity: 0.55;
+  }
+}
 .edge {
+  fill: none;
   stroke: var(--line-strong);
   stroke-width: 1.5;
 }
 .edge.done {
-  stroke: var(--muted);
+  stroke: var(--ink);
+  opacity: 0.75;
 }
 .edge.live {
   stroke: var(--accent);
@@ -1143,7 +1220,7 @@ form.ask button:disabled {
   }
 }
 marker .arrow {
-  fill: var(--muted);
+  fill: var(--ink);
 }
 marker .arrow-live {
   fill: var(--accent);
@@ -1381,6 +1458,8 @@ marker .arrow-live {
   .guide[open],
   .runs .run,
   .edge.live,
+  .wave-echoes.moving,
+  .wave-head,
   .fnode.fresh rect,
   .dot.live::after {
     animation: none;
