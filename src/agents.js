@@ -661,6 +661,7 @@ export function linkDependencies(repo, worktree) {
 /**
  * @typedef {object} LaunchInput
  * @property {string} id the pipeline run this launch belongs to
+ * @property {string} [workspaceId] earlier task attempt whose worktree should be continued
  * @property {string} request
  * @property {string} [source]
  * @property {AgentName} agent
@@ -725,15 +726,17 @@ export function createAgentManager(options) {
     if (!bin) return { ok: false, status: 503, error: `${AGENTS[agent].label} CLI not found. Install it, or set ${AGENTS[agent].env} to its path.` };
 
     const model = input.model === undefined ? modelFor(agent, input.context?.tier ?? "mid") : input.model;
-    const branch = `canvas/${input.id}`;
-    const worktree = path.join(worktreeRoot, input.id);
+    const workspaceId = input.workspaceId ?? input.id;
+    if (input.workspaceId && !/^run_task_[a-f0-9]{32}$/.test(input.workspaceId)) return { ok: false, status: 400, error: "Invalid saved task workspace" };
+    const branch = `canvas/${workspaceId}`;
+    const worktree = path.join(worktreeRoot, workspaceId);
     const started = performance.now();
     const source = input.source ?? "canvas";
     const record = { agent, child: /** @type {any} */ (null), cancelled: false, phase: "preparing" };
     active.set(input.id, record);
     launched.add(input.id);
 
-    const base = { agent, label: AGENTS[agent].label, model, picked: input.picked ?? null, auto: input.auto === true, branch, worktree };
+    const base = { agent, label: AGENTS[agent].label, model, picked: input.picked ?? null, auto: input.auto === true, branch, worktree, workspaceId };
     /** @param {{ status?: "ok"|"error"|"skipped", tokens?: number|null, data: Record<string, any> }} event */
     const publish = (event) =>
       bus.publish(
@@ -750,11 +753,25 @@ export function createAgentManager(options) {
         }),
       );
 
-    publish({ data: { phase: "preparing", note: "creating a worktree from HEAD; uncommitted changes in the main checkout are not included" } });
+    publish({
+      data: {
+        phase: "preparing",
+        note: input.workspaceId
+          ? "continuing the saved task worktree"
+          : "creating a worktree from HEAD; uncommitted changes in the main checkout are not included",
+      },
+    });
 
     try {
       fs.mkdirSync(worktreeRoot, { recursive: true });
-      await git(["worktree", "add", "-b", branch, worktree, "HEAD"], repo);
+      if (input.workspaceId) {
+        if ((await git(["symbolic-ref", "--short", "HEAD"], worktree)) !== branch) throw new Error("Saved worktree branch changed");
+        if (
+          (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree)) !==
+          (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo))
+        )
+          throw new Error("Saved worktree belongs to another repository");
+      } else await git(["worktree", "add", "-b", branch, worktree, "HEAD"], repo);
     } catch (error) {
       active.delete(input.id);
       const message = `could not create the worktree: ${String(/** @type {any} */ (error)?.message ?? error).slice(0, 300)}`;
@@ -763,6 +780,11 @@ export function createAgentManager(options) {
     }
 
     const baseCommit = await git(["rev-parse", "--short", "HEAD"], worktree).catch(() => null);
+    if (record.cancelled) {
+      active.delete(input.id);
+      publish({ data: { phase: "cancelled", baseCommit } });
+      return { ok: true, status: 202, agent, branch, worktree };
+    }
     let dependencies = 0;
     try {
       dependencies = linkDeps(repo, worktree);
@@ -983,8 +1005,8 @@ export function createAgentManager(options) {
   function cancel(id) {
     const record = active.get(id);
     if (!record) return { ok: false, status: 404, error: "no agent is running for this run" };
-    if (!record.child) return { ok: false, status: 409, error: "the agent is still being prepared; try again in a moment" };
     record.cancelled = true;
+    if (!record.child) return { ok: true, status: 202 };
     killGroup(record.child, "SIGTERM");
     const hard = setTimeout(() => killGroup(record.child, "SIGKILL"), 5000);
     hard.unref?.();

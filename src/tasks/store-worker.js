@@ -1,0 +1,593 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { parentPort, workerData } from "node:worker_threads";
+
+const { filename, repository, owner, pid } = workerData;
+const existingDatabase = filename !== ":memory:" && fs.existsSync(filename) && fs.statSync(filename).size > 0;
+const db = new DatabaseSync(filename, { timeout: 2000 });
+const now = () => new Date().toISOString();
+const uuid = () => crypto.randomUUID();
+/** @type {ReturnType<typeof setInterval>|undefined} */
+let heartbeat;
+let initialized = false;
+let heartbeatFailed = false;
+
+/** @param {string} message @param {number} [status] */
+function fail(message, status = 400) {
+  throw Object.assign(new Error(message), { status });
+}
+
+/** @param {string} value @param {number} max @param {string} label */
+function text(value, max, label) {
+  if (typeof value !== "string" || !value.trim() || value.length > max) fail(`${label} must contain 1–${max} characters`);
+  return value.trim();
+}
+
+/** @template T @param {() => T} action @returns {T} */
+function transaction(action) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = action();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** @param {any} input @param {() => any} action */
+function mutation(input, action) {
+  const key = text(input.mutationId, 100, "mutationId");
+  const hash = crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  return transaction(() => {
+    const previous = db.prepare("SELECT digest, result FROM mutations WHERE repository_id = ? AND id = ?").get(repository.id, key);
+    if (previous) {
+      if (previous.digest !== hash) fail("This mutationId was already used for a different request", 409);
+      return { ...JSON.parse(String(previous.result)), replayed: true };
+    }
+    const result = action();
+    db.prepare("INSERT INTO mutations (repository_id, id, digest, result) VALUES (?, ?, ?, ?)").run(repository.id, key, hash, JSON.stringify(result));
+    return result;
+  });
+}
+
+/** @param {string} id @returns {any} */
+function taskRow(id) {
+  const row = db.prepare("SELECT * FROM tasks WHERE id = ? AND repository_id = ?").get(id, repository.id);
+  if (!row) fail("Task not found in this repository", 404);
+  return row;
+}
+
+/** @param {any} input @returns {any} */
+function editable(input) {
+  const row = taskRow(input.taskId);
+  if (!Number.isSafeInteger(input.version) || row.version !== input.version) fail("The task changed. Refresh it before trying again.", 409);
+  return row;
+}
+
+/** @param {any} row */
+function taskView(row) {
+  return {
+    id: row.id,
+    repositoryId: row.repository_id,
+    title: row.title,
+    request: row.request,
+    criteria: JSON.parse(row.criteria),
+    state: row.state,
+    blockedReason: row.blocked_reason,
+    version: row.version,
+    revision: row.revision,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
+  };
+}
+
+/** @param {string|null} taskId @param {string|null} runId @param {string} type @param {any} data @param {string} [eventId] */
+function event(taskId, runId, type, data, eventId = uuid()) {
+  const result = db
+    .prepare("INSERT INTO events (id, repository_id, task_id, run_id, type, schema_version, created_at, payload) VALUES (?, ?, ?, ?, ?, 1, ?, ?)")
+    .run(eventId, repository.id, taskId, runId, type, now(), JSON.stringify(data));
+  return Number(result.lastInsertRowid);
+}
+
+/** @param {string} taskId @param {string} state @param {string|null} [reason] */
+function changeState(taskId, state, reason = null) {
+  db.prepare("UPDATE tasks SET state = ?, blocked_reason = ?, version = version + 1, updated_at = ? WHERE id = ? AND repository_id = ?").run(
+    state,
+    reason,
+    now(),
+    taskId,
+    repository.id,
+  );
+}
+
+/** @param {string} taskId */
+function detail(taskId) {
+  const task = taskView(taskRow(taskId));
+  const messages = db.prepare("SELECT id, role, body, run_id AS runId, created_at AS createdAt FROM messages WHERE task_id = ? ORDER BY sequence").all(taskId);
+  const runs = db
+    .prepare("SELECT * FROM runs WHERE task_id = ? ORDER BY attempt")
+    .all(taskId)
+    .map((row) => ({
+      id: row.id,
+      taskId: row.task_id,
+      attempt: row.attempt,
+      purpose: row.purpose,
+      status: row.status,
+      input: JSON.parse(String(row.input)),
+      context: JSON.parse(String(row.context)),
+      outcome: JSON.parse(String(row.outcome)),
+      createdAt: row.created_at,
+      endedAt: row.ended_at,
+    }));
+  const stages = db
+    .prepare(
+      "SELECT payload FROM (SELECT sequence, payload FROM events WHERE task_id = ? AND type = 'stage' ORDER BY sequence DESC LIMIT 500) ORDER BY sequence",
+    )
+    .all(taskId)
+    .map((row) => JSON.parse(String(row.payload)));
+  const checks = db
+    .prepare("SELECT * FROM checks WHERE task_id=? ORDER BY rowid")
+    .all(taskId)
+    .map((row) => ({ ...row, evidence: JSON.parse(String(row.evidence)) }));
+  return { task, messages, runs, stages, checks, cursor: cursor() };
+}
+
+function cursor() {
+  return Number(db.prepare("SELECT COALESCE(MAX(sequence), 0) AS value FROM events").get()?.value ?? 0);
+}
+
+function initialize() {
+  if (initialized) return { sqlite: version(), journal: journal(), repository, durable: filename !== ":memory:" };
+  const schema = Number(db.prepare("PRAGMA user_version").get()?.user_version);
+  if (schema > 1) fail("This task database was created by a newer Canvas version. Update the app before opening it.", 503);
+  db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;");
+  const parts = version().split(".").map(Number);
+  const patched = parts[0] > 3 || (parts[0] === 3 && (parts[1] > 51 || (parts[1] === 51 && parts[2] >= 3)));
+  db.exec(patched ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE");
+  if (schema < 1) {
+    if (existingDatabase) {
+      db.prepare("VACUUM INTO ?").run(`${filename}.before-v1-${Date.now()}.sqlite`);
+    }
+    transaction(() => {
+      db.exec(`
+        CREATE TABLE repositories (id TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE, name TEXT NOT NULL, root TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT;
+        CREATE TABLE tasks (
+          id TEXT PRIMARY KEY, repository_id TEXT NOT NULL REFERENCES repositories(id), title TEXT NOT NULL, request TEXT NOT NULL,
+          criteria TEXT NOT NULL DEFAULT '[]', state TEXT NOT NULL CHECK(state IN ('draft','ready','running','blocked','review','done','cancelled')),
+          blocked_reason TEXT, version INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT
+        ) STRICT;
+        CREATE INDEX tasks_repository_state ON tasks(repository_id, archived_at, state, updated_at);
+        CREATE TABLE runs (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), attempt INTEGER NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('context','execution')),
+          status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','failed','cancelled','interrupted')),
+          owner TEXT NOT NULL, input TEXT NOT NULL, context TEXT NOT NULL DEFAULT '{}', outcome TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL, ended_at TEXT, UNIQUE(task_id, attempt)
+        ) STRICT;
+        CREATE TABLE messages (
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, task_id TEXT NOT NULL REFERENCES tasks(id),
+          role TEXT NOT NULL CHECK(role IN ('user','assistant','system')), body TEXT NOT NULL, run_id TEXT REFERENCES runs(id), created_at TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX messages_task ON messages(task_id, sequence);
+        CREATE TABLE events (
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, repository_id TEXT NOT NULL REFERENCES repositories(id),
+          task_id TEXT REFERENCES tasks(id), run_id TEXT REFERENCES runs(id), type TEXT NOT NULL, schema_version INTEGER NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX events_task ON events(task_id, sequence);
+        CREATE INDEX events_repository ON events(repository_id, sequence);
+        CREATE TABLE checks (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), run_id TEXT REFERENCES runs(id), type TEXT NOT NULL, verdict TEXT NOT NULL, fingerprint TEXT NOT NULL, evidence TEXT NOT NULL, created_at TEXT NOT NULL) STRICT;
+        CREATE TABLE artifacts (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), run_id TEXT REFERENCES runs(id), path TEXT NOT NULL, media_type TEXT NOT NULL, bytes INTEGER NOT NULL, digest TEXT NOT NULL, created_at TEXT NOT NULL) STRICT;
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1) STRICT;
+        CREATE TABLE mutations (repository_id TEXT NOT NULL REFERENCES repositories(id), id TEXT NOT NULL, digest TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(repository_id, id)) STRICT;
+        CREATE TABLE leases (repository_id TEXT PRIMARY KEY REFERENCES repositories(id), owner TEXT NOT NULL, pid INTEGER NOT NULL, heartbeat INTEGER NOT NULL) STRICT;
+        CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT;
+        PRAGMA user_version=1;
+      `);
+      db.prepare("INSERT INTO schema_migrations VALUES (1, ?)").run(now());
+    });
+  }
+  transaction(() => {
+    db.prepare(
+      "INSERT INTO repositories VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, root=excluded.root, updated_at=excluded.updated_at",
+    ).run(repository.id, repository.identity, repository.name, repository.root, now());
+    const lease = db.prepare("SELECT * FROM leases WHERE repository_id = ?").get(repository.id);
+    if (lease) {
+      let alive = true;
+      try {
+        process.kill(Number(lease.pid), 0);
+      } catch (error) {
+        alive = /** @type {NodeJS.ErrnoException} */ (error).code !== "ESRCH";
+      }
+      if (alive) fail("This repository already has a task service using this data directory. Reuse that server or choose another data directory.", 409);
+    }
+    db.prepare(
+      "INSERT INTO leases VALUES (?, ?, ?, ?) ON CONFLICT(repository_id) DO UPDATE SET owner=excluded.owner, pid=excluded.pid, heartbeat=excluded.heartbeat",
+    ).run(repository.id, owner, pid, Date.now());
+    const interrupted = db
+      .prepare("SELECT runs.id, runs.task_id FROM runs JOIN tasks ON tasks.id=runs.task_id WHERE tasks.repository_id=? AND runs.status IN ('queued','running')")
+      .all(repository.id);
+    for (const run of interrupted) {
+      db.prepare("UPDATE runs SET status='interrupted', ended_at=? WHERE id=?").run(now(), run.id);
+      changeState(String(run.task_id), "blocked", "The previous attempt was interrupted. Inspect its worktree before starting another attempt.");
+      event(String(run.task_id), String(run.id), "interrupted", { reason: "Task service restarted; no process was relaunched." });
+    }
+  });
+  heartbeat = setInterval(() => {
+    try {
+      db.prepare("UPDATE leases SET heartbeat=? WHERE repository_id=? AND owner=?").run(Date.now(), repository.id, owner);
+      heartbeatFailed = false;
+    } catch {
+      heartbeatFailed = true;
+    }
+  }, 5000);
+  heartbeat.unref();
+  initialized = true;
+  return { sqlite: version(), journal: journal(), repository, durable: filename !== ":memory:" };
+}
+
+function version() {
+  return String(db.prepare("SELECT sqlite_version() AS version").get()?.version);
+}
+function journal() {
+  return String(db.prepare("PRAGMA journal_mode").get()?.journal_mode);
+}
+
+/** @type {Record<string, (input: any) => any>} */
+const methods = {
+  initialize,
+  createTask(input) {
+    return mutation({ ...input, operation: "createTask" }, () => {
+      const request = text(input.request, 16000, "request");
+      const title = text(input.title ?? request.split("\n")[0].slice(0, 100), 160, "title");
+      const id = `task_${uuid()}`;
+      const at = now();
+      db.prepare("INSERT INTO tasks (id, repository_id, title, request, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?)").run(
+        id,
+        repository.id,
+        title,
+        request,
+        at,
+        at,
+      );
+      db.prepare("INSERT INTO messages (id, task_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)").run(uuid(), id, request, at);
+      event(id, null, "task-created", { title });
+      return detail(id);
+    });
+  },
+  listTasks(input) {
+    const limit = Math.min(200, Math.max(1, Number(input.limit) || 100));
+    const offset = Number(input.offset ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) fail("offset must be a non-negative integer");
+    const rows = db
+      .prepare("SELECT * FROM tasks WHERE repository_id=? AND (archived_at IS NULL OR ?=1) ORDER BY updated_at DESC, id LIMIT ? OFFSET ?")
+      .all(repository.id, input.archived ? 1 : 0, limit + 1, offset);
+    return { tasks: rows.slice(0, limit).map(taskView), nextOffset: rows.length > limit ? offset + limit : null, cursor: cursor() };
+  },
+  getTask(input) {
+    return detail(input.taskId);
+  },
+  updateTask(input) {
+    return mutation({ ...input, operation: "updateTask" }, () => {
+      const task = editable(input);
+      if (input.state !== undefined) fail("Task state is managed by workflow actions, not direct updates");
+      if (input.title !== undefined) db.prepare("UPDATE tasks SET title=? WHERE id=?").run(text(input.title, 160, "title"), task.id);
+      if (input.archived !== undefined) {
+        if (typeof input.archived !== "boolean") fail("archived must be true or false");
+        if (task.state === "running") fail("Stop the active attempt before archiving the task", 409);
+        db.prepare("UPDATE tasks SET archived_at=? WHERE id=?").run(input.archived ? now() : null, task.id);
+      }
+      if (input.criteria !== undefined) {
+        if (
+          !Array.isArray(input.criteria) ||
+          input.criteria.length > 30 ||
+          input.criteria.some((/** @type {unknown} */ item) => typeof item !== "string" || !item.trim() || item.length > 500)
+        )
+          fail("criteria must contain up to 30 descriptions of at most 500 characters each");
+        if (task.state === "running") fail("Wait for the active attempt before changing its acceptance criteria", 409);
+        db.prepare("UPDATE tasks SET criteria=?, revision=revision+1, state='draft', blocked_reason=NULL WHERE id=?").run(
+          JSON.stringify(input.criteria),
+          task.id,
+        );
+      }
+      db.prepare("UPDATE tasks SET version=version+1, updated_at=? WHERE id=?").run(now(), task.id);
+      event(task.id, null, "task-updated", { title: input.title, archived: input.archived, criteria: input.criteria });
+      return detail(task.id);
+    });
+  },
+  addMessage(input) {
+    return mutation({ ...input, operation: "addMessage" }, () => {
+      const task = editable(input);
+      if (task.archived_at) fail("Restore the task before adding instructions", 409);
+      const body = text(input.body, 16000, "message");
+      db.prepare("INSERT INTO messages (id, task_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)").run(uuid(), task.id, body, now());
+      db.prepare(
+        "UPDATE tasks SET revision=revision+1, version=version+1, updated_at=?, state=CASE WHEN state='running' THEN 'running' ELSE 'draft' END, blocked_reason=NULL WHERE id=?",
+      ).run(now(), task.id);
+      event(task.id, null, "message-added", { role: "user", body, queued: task.state === "running" });
+      return detail(task.id);
+    });
+  },
+  beginRun(input) {
+    return mutation({ ...input, operation: "beginRun" }, () => {
+      const task = editable(input);
+      if (task.archived_at || task.state === "running") fail("This task cannot start another attempt yet", 409);
+      if (!["context", "execution"].includes(input.purpose)) fail("Unknown attempt purpose");
+      if (input.purpose === "execution" && !JSON.parse(task.criteria).length) fail("Define acceptance criteria before starting an agent", 409);
+      if (input.purpose === "execution" && task.state !== "ready") fail("Prepare current context before starting an agent", 409);
+      const attempt = Number(db.prepare("SELECT COALESCE(MAX(attempt), 0)+1 AS next FROM runs WHERE task_id=?").get(task.id)?.next);
+      db.prepare("INSERT INTO runs (id, task_id, attempt, purpose, status, owner, input, created_at) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)").run(
+        input.runId,
+        task.id,
+        attempt,
+        input.purpose,
+        owner,
+        JSON.stringify({ ...input.input, revision: task.revision }),
+        now(),
+      );
+      changeState(task.id, "running");
+      event(task.id, input.runId, "attempt-queued", { attempt, purpose: input.purpose });
+      return detail(task.id);
+    });
+  },
+  recordStage(input) {
+    return transaction(() => {
+      const previous = db.prepare("SELECT sequence FROM events WHERE id=?").get(input.eventId);
+      if (previous) return { cursor: Number(previous.sequence), duplicate: true };
+      const run = /** @type {any} */ (
+        db
+          .prepare("SELECT runs.*, tasks.repository_id FROM runs JOIN tasks ON tasks.id=runs.task_id WHERE runs.id=? AND tasks.repository_id=?")
+          .get(input.stage.id, repository.id)
+      );
+      if (!run || run.owner !== owner) fail("Attempt is not owned by this task service", 409);
+      const stage = input.stage;
+      if (stage.stage === "agent") {
+        const phase = stage.data.phase;
+        if (["done", "failed", "cancelled"].includes(phase)) {
+          const status = phase === "done" ? "succeeded" : phase;
+          db.prepare("UPDATE runs SET status=?, outcome=?, ended_at=? WHERE id=?").run(status, JSON.stringify(stage.data), now(), run.id);
+          const task = taskRow(run.task_id);
+          const changed = task.revision !== JSON.parse(run.input).revision;
+          changeState(
+            run.task_id,
+            changed ? "draft" : phase === "done" ? "review" : phase === "cancelled" ? "cancelled" : "blocked",
+            phase === "failed" ? (stage.data.error ?? "Agent failed") : null,
+          );
+          if (stage.data.result)
+            db.prepare("INSERT INTO messages (id, task_id, role, body, run_id, created_at) VALUES (?, ?, 'assistant', ?, ?, ?)").run(
+              uuid(),
+              run.task_id,
+              String(stage.data.result).slice(0, 100000),
+              run.id,
+              now(),
+            );
+        } else db.prepare("UPDATE runs SET status='running', outcome=? WHERE id=?").run(JSON.stringify(stage.data), run.id);
+      } else if (stage.stage === "received") db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);
+      const position = event(run.task_id, run.id, "stage", stage, input.eventId);
+      return { cursor: position };
+    });
+  },
+  finishContext(input) {
+    return transaction(() => {
+      const task = taskRow(input.taskId);
+      const run = /** @type {any} */ (db.prepare("SELECT * FROM runs WHERE id=? AND task_id=? AND owner=?").get(input.runId, task.id, owner));
+      if (!run) fail("Attempt not found", 404);
+      const changed = task.revision !== JSON.parse(run.input).revision;
+      db.prepare("UPDATE runs SET status=?, context=?, outcome=?, ended_at=? WHERE id=?").run(
+        input.error ? "failed" : "succeeded",
+        JSON.stringify(input.context ?? {}),
+        JSON.stringify({ error: input.error ?? null }),
+        now(),
+        run.id,
+      );
+      const state = changed ? "draft" : input.error ? "blocked" : JSON.parse(task.criteria).length ? "ready" : "draft";
+      changeState(task.id, state, input.error ?? null);
+      event(task.id, run.id, "context-finished", { ready: state === "ready", error: input.error ?? null });
+      return detail(task.id);
+    });
+  },
+  failRun(input) {
+    return transaction(() => {
+      const task = taskRow(input.taskId);
+      db.prepare("UPDATE runs SET status='failed', outcome=?, ended_at=? WHERE id=? AND task_id=? AND owner=?").run(
+        JSON.stringify({ error: input.error }),
+        now(),
+        input.runId,
+        task.id,
+        owner,
+      );
+      changeState(task.id, "blocked", String(input.error));
+      event(task.id, input.runId, "attempt-failed", { error: input.error });
+      return detail(task.id);
+    });
+  },
+  beginChecks(input) {
+    return mutation({ ...input, operation: "beginChecks" }, () => {
+      const task = editable(input);
+      if (task.archived_at || task.state !== "review") fail("Review the finished attempt before running checks", 409);
+      db.prepare("INSERT INTO checks VALUES (?,?,?,?,?,?,?,?)").run(
+        input.id,
+        task.id,
+        input.runId,
+        "project",
+        "unknown",
+        input.digest,
+        JSON.stringify({ commands: input.commands, revision: task.revision }),
+        now(),
+      );
+      changeState(task.id, "review");
+      event(task.id, input.runId, "checks-started", { id: input.id, commands: input.commands });
+      return detail(task.id);
+    });
+  },
+  finishChecks(input) {
+    return transaction(() => {
+      const task = taskRow(input.taskId);
+      const updated = db
+        .prepare("UPDATE checks SET verdict=?, evidence=? WHERE id=? AND task_id=? AND verdict='unknown'")
+        .run(input.verdict, JSON.stringify(input.evidence), input.id, task.id);
+      if (!updated.changes) fail("Check is already finished", 409);
+      event(task.id, input.runId, "checks-finished", { id: input.id, verdict: input.verdict });
+      return detail(task.id);
+    });
+  },
+  decide(input) {
+    return mutation({ ...input, operation: "decide" }, () => {
+      const task = editable(input);
+      if (task.archived_at) fail("Restore the task first", 409);
+      if (input.action === "reopen" && task.state === "done") changeState(task.id, "draft");
+      else if (input.action === "accept-analysis" && task.state === "ready") {
+        const context = db.prepare("SELECT * FROM runs WHERE id=? AND task_id=? AND purpose='context' AND status='succeeded'").get(input.runId, task.id);
+        if (
+          !context ||
+          JSON.parse(String(context.context)).snapshot?.digest !== input.digest ||
+          db.prepare("SELECT 1 FROM runs WHERE task_id=? AND purpose='execution'").get(task.id)
+        )
+          fail("Prepare current analysis before accepting", 409);
+        changeState(task.id, "done");
+      } else if (input.action === "accept" && task.state === "review") {
+        const check = db.prepare("SELECT * FROM checks WHERE task_id=? ORDER BY rowid DESC LIMIT 1").get(task.id);
+        if (
+          !check ||
+          check.verdict !== "passed" ||
+          check.fingerprint !== input.digest ||
+          JSON.parse(String(check.evidence)).revision !== task.revision ||
+          check.run_id !== input.runId
+        )
+          fail("Run passing project checks on the current changes before accepting", 409);
+        changeState(task.id, "done");
+      } else fail("This task is not ready for that decision", 409);
+      event(task.id, input.runId ?? null, input.action === "reopen" ? "task-reopened" : "human-accepted", {
+        criteria: JSON.parse(task.criteria),
+        decision: input.action,
+        fingerprint: input.digest,
+      });
+      return detail(task.id);
+    });
+  },
+  events(input) {
+    const after = Number(input.after ?? 0);
+    const limit = Math.min(500, Math.max(1, Number(input.limit) || 100));
+    if (!Number.isSafeInteger(after) || after < 0) fail("after must be a non-negative event cursor");
+    if (input.taskId) taskRow(input.taskId);
+    const rows = db
+      .prepare("SELECT * FROM events WHERE repository_id=? AND sequence>? AND (? IS NULL OR task_id=?) ORDER BY sequence LIMIT ?")
+      .all(repository.id, after, input.taskId ?? null, input.taskId ?? null, limit);
+    return {
+      events: rows.map((row) => ({
+        id: row.id,
+        sequence: row.sequence,
+        taskId: row.task_id,
+        runId: row.run_id,
+        type: row.type,
+        version: row.schema_version,
+        createdAt: row.created_at,
+        data: JSON.parse(String(row.payload)),
+      })),
+      cursor: rows.length ? Number(rows.at(-1)?.sequence) : after,
+      latest: cursor(),
+      reset: after > cursor(),
+    };
+  },
+  settings(input) {
+    if (input.values)
+      transaction(() => {
+        for (const [key, value] of Object.entries(input.values)) {
+          if (key === "appearance" && !["system", "light", "dark"].includes(String(value))) fail("Unknown appearance");
+          if (key === "online" && typeof value !== "boolean") fail("online must be true or false");
+          if (!["appearance", "online"].includes(key)) fail("Unknown setting");
+          db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, version=settings.version+1").run(
+            key,
+            JSON.stringify(value),
+          );
+        }
+      });
+    return Object.fromEntries(
+      db
+        .prepare("SELECT key, value FROM settings")
+        .all()
+        .map((row) => [String(row.key), JSON.parse(String(row.value))]),
+    );
+  },
+  info() {
+    return {
+      ...initialize(),
+      heartbeatFailed,
+      cursor: cursor(),
+      bytes:
+        filename === ":memory:"
+          ? 0
+          : [filename, `${filename}-wal`, `${filename}-shm`].reduce((total, file) => total + (fs.existsSync(file) ? fs.statSync(file).size : 0), 0),
+    };
+  },
+  backup(input) {
+    if (filename === ":memory:") fail("This task store is in memory", 409);
+    const backup = path.join(path.dirname(filename), `backup-${Date.now()}-${uuid()}.sqlite`);
+    db.prepare("VACUUM INTO ?").run(backup);
+    return { name: path.basename(backup), bytes: fs.statSync(backup).size, mutationId: input.mutationId ?? null };
+  },
+  importStages(input) {
+    return transaction(() => {
+      let imported = 0;
+      for (const stage of input.events) {
+        const key = crypto
+          .createHash("sha256")
+          .update(JSON.stringify([repository.id, stage]))
+          .digest("hex");
+        if (db.prepare("SELECT id FROM events WHERE id=?").get(key)) continue;
+        event(null, null, "legacy-observation", stage, key);
+        imported++;
+      }
+      return { imported, duplicates: input.events.length - imported };
+    });
+  },
+  exportHistory() {
+    if (filename === ":memory:") fail("History export requires a data directory", 409);
+    const file = path.join(path.dirname(filename), `history-${uuid()}.jsonl`);
+    const handle = fs.openSync(file, "wx", 0o600);
+    const write = (/** @type {unknown} */ record) => fs.writeFileSync(handle, JSON.stringify(record) + "\n");
+    try {
+      db.exec("BEGIN");
+      write({ format: "solumbe-canvas-history", version: 1, repository, cursor: cursor() });
+      for (const table of ["tasks", "runs", "messages", "checks", "artifacts", "events"]) {
+        const filter = ["tasks", "events"].includes(table) ? "repository_id=?" : "task_id IN (SELECT id FROM tasks WHERE repository_id=?)";
+        for (const row of db.prepare(`SELECT * FROM ${table} WHERE ${filter} ORDER BY rowid`).iterate(repository.id)) write({ table, row });
+      }
+      fs.fsyncSync(handle);
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      fs.closeSync(handle);
+      fs.unlinkSync(file);
+      throw error;
+    }
+    fs.closeSync(handle);
+    return { file, bytes: fs.statSync(file).size };
+  },
+  close() {
+    clearInterval(heartbeat);
+    if (initialized) db.prepare("DELETE FROM leases WHERE repository_id=? AND owner=?").run(repository.id, owner);
+    db.close();
+    return { closed: true };
+  },
+};
+
+parentPort?.on("message", ({ id, method, input }) => {
+  try {
+    if (method !== "initialize" && method !== "close") {
+      if (!initialized) fail("Task store is not initialized", 503);
+      const lease = db.prepare("SELECT owner FROM leases WHERE repository_id=?").get(repository.id);
+      if (lease?.owner !== owner) fail("Task service lost its repository lease. Restart it before making changes.", 503);
+    }
+    const action = methods[method];
+    if (!action) fail("Unknown storage operation");
+    parentPort?.postMessage({ id, result: action(input) });
+  } catch (error) {
+    const problem = /** @type {any} */ (error);
+    parentPort?.postMessage({ id, error: { message: String(problem.message ?? problem), status: problem.status ?? 503 } });
+  }
+});

@@ -10,6 +10,12 @@
 // explain the problem when solumbe is missing, instead of dying at import time
 // with a resolver stack trace.
 
+import { createRequire } from "node:module";
+
+export function solumbeVersion() {
+  return String(createRequire(import.meta.url)("@bashbop/solumbe/package.json").version);
+}
+
 /** @type {any} */
 let cached = null;
 

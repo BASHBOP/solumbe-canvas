@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Solumbe Canvas</title>
+    <link rel="icon" href="data:," />
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/workspace.css" />
+    <script type="module" src="/workspace.js"></script>
+  </head>
+  <body>
+    <header class="app-header">
+      <button id="sidebar-toggle" class="subtle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Toggle sidebar">☰</button>
+      <a class="brand" href="/">Solumbe <strong>Canvas</strong></a>
+      <span id="repo" class="repository">Connecting…</span>
+      <div class="header-actions">
+        <button id="search-open" class="subtle" type="button">Search <kbd>⌘ K</kbd></button>
+        <button id="settings-open" class="subtle" type="button">Settings</button>
+      </div>
+    </header>
+    <div id="frame" class="workspace-frame">
+      <aside id="sidebar" class="sidebar" aria-label="Tasks">
+        <div class="sidebar-head">
+          <h2>Tasks</h2>
+          <button id="new-request" type="button" aria-label="New task">+</button>
+        </div>
+        <label class="sr-only" for="request-search">Find a task</label>
+        <input id="request-search" type="search" placeholder="Find a task…" autocomplete="off" />
+        <label class="sr-only" for="task-filter">Task visibility</label
+        ><select id="task-filter">
+          <option value="active">Active tasks</option>
+          <option value="archived">Archived tasks</option>
+        </select>
+        <div id="requests" class="request-list"></div>
+      </aside>
+      <button id="sidebar-scrim" class="scrim" type="button" aria-label="Close sidebar" hidden></button>
+      <main id="main" class="work-area">
+        <section id="welcome" class="welcome">
+          <h1>What are you working on?</h1>
+        </section>
+        <section id="request-view" class="request-view" hidden>
+          <header class="request-header">
+            <div class="heading-copy">
+              <span class="eyebrow" id="request-source"></span>
+              <h1 id="request-title"></h1>
+              <p id="request-status" role="status"></p>
+            </div>
+            <div id="request-action" class="request-action"></div>
+          </header>
+          <div class="task-nav">
+            <nav id="tabs" role="tablist" aria-label="Request views">
+              <button type="button" id="tab-activity" role="tab" aria-selected="true" aria-controls="panel-activity" data-tab="activity">Activity</button>
+              <button type="button" id="tab-changes" role="tab" aria-selected="false" aria-controls="panel-changes" data-tab="changes" tabindex="-1">
+                Changes
+              </button>
+              <button type="button" id="tab-context" role="tab" aria-selected="false" aria-controls="panel-context" data-tab="context" tabindex="-1">
+                Context
+              </button>
+            </nav>
+            <div class="view-tools">
+              <button id="task-options-open" class="subtle" type="button" hidden>Task settings</button
+              ><button id="file-open" class="subtle" type="button">Open file</button>
+            </div>
+          </div>
+          <div id="panel-activity" class="task-panel" role="tabpanel" aria-labelledby="tab-activity"></div>
+          <div id="panel-changes" class="task-panel" role="tabpanel" aria-labelledby="tab-changes" hidden></div>
+          <div id="panel-context" class="task-panel" role="tabpanel" aria-labelledby="tab-context" hidden></div>
+        </section>
+        <section id="document-view" class="document-view" hidden>
+          <button id="document-back" class="subtle back" type="button">← Back to request</button>
+          <div id="document-content"></div>
+        </section>
+        <p id="action-error" class="error-message" role="alert" hidden></p>
+        <form id="ask" class="composer">
+          <label class="sr-only" for="request">Describe a request</label>
+          <textarea id="request" name="request" rows="2" maxlength="16000" placeholder="Describe what you want to work on…" required></textarea>
+          <div class="composer-foot">
+            <span id="composer-caption">Create a task, then prepare its context</span><button id="send" class="primary" type="submit">Create task</button>
+          </div>
+        </form>
+      </main>
+    </div>
+    <footer class="status-strip">
+      <span id="analysis-mode">Local analysis</span><span id="connection" role="status">Connecting…</span
+      ><button id="details-open" class="subtle" type="button">Details</button>
+    </footer>
+    <dialog id="settings" aria-labelledby="settings-title">
+      <header class="dialog-head">
+        <h2 id="settings-title">Settings</h2>
+        <button class="subtle" type="button" data-close="settings" aria-label="Close settings">×</button>
+      </header>
+      <label class="setting-row" for="appearance"
+        ><span><strong>Appearance</strong><small>Follow your system or choose a theme.</small></span
+        ><select id="appearance">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select></label
+      >
+      <section class="settings-note">
+        <h3>Analysis</h3>
+        <p id="settings-analysis"></p>
+        <label class="online-choice"><input id="online-analysis" type="checkbox" />Enable model-assisted analysis</label>
+        <p class="quiet">This may send requests and file paths to an external model and spend tokens. A key alone does not enable it.</p>
+      </section>
+      <section class="settings-note">
+        <h3>Local storage</h3>
+        <p id="storage-status">Checking saved history…</p>
+        <button id="storage-backup" type="button">Back up task history</button>
+        <button id="storage-export" type="button">Export repository history</button>
+      </section>
+      <p id="settings-error" class="error-message" role="alert"></p>
+    </dialog>
+    <dialog id="task-settings" aria-labelledby="task-settings-title">
+      <header class="dialog-head">
+        <h2 id="task-settings-title">Task settings</h2>
+        <button class="subtle" type="button" data-close="task-settings" aria-label="Close task settings">×</button>
+      </header>
+      <form id="task-settings-form" class="task-settings-form">
+        <label for="task-title-input">Title</label><input id="task-title-input" required maxlength="160" /><label for="task-criteria-input"
+          >Acceptance criteria <span class="quiet">One per line</span></label
+        ><textarea id="task-criteria-input" rows="4" maxlength="15000"></textarea><button class="primary" type="submit">Save task settings</button>
+      </form>
+      <button id="task-archive" class="subtle" type="button">Archive task</button>
+      <p id="task-settings-error" class="error-message" role="alert"></p>
+    </dialog>
+    <dialog id="details" class="details-dialog" aria-labelledby="details-title">
+      <header class="dialog-head">
+        <h2 id="details-title">Details</h2>
+        <button class="subtle" type="button" data-close="details" aria-label="Close details">×</button>
+      </header>
+      <p class="quiet">Recorded events and measured usage. A successful run does not establish that a code change is correct.</p>
+      <div id="details-content"></div>
+      <a class="diagnostics-link" href="/diagnostics" target="_blank" rel="noopener">Open pipeline diagnostics</a>
+    </dialog>
+    <dialog id="search" aria-labelledby="search-title">
+      <header class="dialog-head">
+        <h2 id="search-title">Search & commands</h2>
+        <button class="subtle" type="button" data-close="search" aria-label="Close search">×</button>
+      </header>
+      <label class="sr-only" for="command-search">Find a request or command</label
+      ><input id="command-search" type="search" placeholder="Find a request or command…" autocomplete="off" />
+      <div id="command-results" class="command-results"></div>
+    </dialog>
+    <dialog id="files" aria-labelledby="files-title">
+      <header class="dialog-head">
+        <h2 id="files-title">Open file</h2>
+        <button class="subtle" type="button" data-close="files" aria-label="Close files">×</button>
+      </header>
+      <label class="sr-only" for="file-search">Filter files</label><input id="file-search" type="search" placeholder="Find a file…" autocomplete="off" />
+      <div id="file-results" class="command-results"></div>
+    </dialog>
+  </body>
+</html>

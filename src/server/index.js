@@ -31,6 +31,7 @@ import { AGENT_NAMES, EVIDENCE_TYPES, claudeSession, createAgentManager } from "
 import { EventBus } from "../bus.js";
 import { runPipeline } from "../pipeline.js";
 import { newRunId, stageEvent } from "../schema.js";
+import { createTaskService } from "../tasks/service.js";
 import { WorkspaceError, createWorkspace } from "../workspace.js";
 import { handleUpgrade } from "./websocket.js";
 
@@ -84,13 +85,16 @@ export function earlierRequests(log, id, options = {}) {
 const CONTENT_TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
 
 /**
- * @param {{ app?: boolean, bus?: EventBus, repo?: string, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, autoLaunch?: boolean, agentManager?: ReturnType<typeof createAgentManager> }} [options]
+ * @param {{ app?: boolean, bus?: EventBus, repo?: string, dataDir?: string|null, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, autoLaunch?: boolean, agentManager?: ReturnType<typeof createAgentManager> }} [options]
  */
 export function createCanvasServer(options = {}) {
   const bus = options.bus ?? new EventBus({ logPath: options.logPath ?? null, buffer: SERVER_BUFFER });
   const repo = path.resolve(options.repo ?? ".");
+  /** @type {ReturnType<typeof createAgentManager>|null} */
+  let agents = null;
+  const tasks = createTaskService({ repo, dataDir: options.dataDir, bus, agents: () => agents, offline: options.offline, apiKey: options.apiKey });
   // Launching agents is opt-in: no manager, no launch endpoint that does anything.
-  const agents = options.agentManager ?? (options.agents ? createAgentManager({ bus, repo }) : null);
+  agents = options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo }) : null);
   // Read-only views of the repository and of each launched run's worktree.
   const workspace = createWorkspace({ repo, worktree: (id) => agents?.worktree?.(id) ?? null, worktrees: () => agents?.worktrees?.() ?? [] });
   /** Off unless asked for, and never on without agents. */
@@ -136,7 +140,7 @@ export function createCanvasServer(options = {}) {
         source: job.source,
         tool: job.tool,
         session: job.session,
-        offline: options.offline,
+        offline: !tasks.online(),
         apiKey: options.apiKey,
       })
         .then((result) => {
@@ -261,8 +265,51 @@ export function createCanvasServer(options = {}) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
 
-    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) return sendFile(res, path.join(publicDir, "canvas.html"));
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) return sendFile(res, path.join(publicDir, "workspace.html"));
+    if (req.method === "GET" && url.pathname === "/diagnostics") return sendFile(res, path.join(publicDir, "canvas.html"));
     if (req.method === "GET" && /^\/[\w.-]+\.(js|css)$/.test(url.pathname)) return sendFile(res, path.join(publicDir, path.basename(url.pathname)));
+
+    if (["/tasks", "/task-events", "/settings", "/storage"].includes(url.pathname) || url.pathname.startsWith("/tasks/")) {
+      const refused = req.method === "GET" ? refuseCrossSiteRead(req) : refuseCrossSite(req);
+      if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
+      const handle = async (/** @type {any} */ body = {}) => {
+        let result;
+        if (url.pathname === "/tasks" && req.method === "GET")
+          result = await tasks.call("listTasks", {
+            archived: url.searchParams.get("archived") === "true",
+            limit: url.searchParams.get("limit"),
+            offset: url.searchParams.get("offset"),
+          });
+        else if (url.pathname === "/tasks" && req.method === "POST") result = await tasks.call("createTask", body);
+        else if (url.pathname === "/task-events" && req.method === "GET")
+          result = await tasks.call("events", { after: Number(url.searchParams.get("after") ?? 0), limit: Number(url.searchParams.get("limit") ?? 100) });
+        else if (url.pathname === "/settings" && req.method === "GET") result = { settings: await tasks.settings() };
+        else if (url.pathname === "/settings" && req.method === "POST") result = { settings: await tasks.settings(body.values) };
+        else if (url.pathname === "/storage" && req.method === "GET") result = await tasks.info();
+        else if (url.pathname === "/storage" && req.method === "POST" && body.action === "backup") result = await tasks.call("backup", body);
+        else if (url.pathname === "/storage" && req.method === "POST" && body.action === "export") result = await tasks.call("exportHistory");
+        else {
+          const match = /^\/tasks\/(task_[\w-]+)(?:\/(messages|prepare|launch|cancel|events|validate|accept|accept-analysis|reopen))?$/.exec(url.pathname);
+          if (!match) return sendJson(res, 404, { ok: false, error: "Unknown task endpoint" });
+          const [, taskId, action] = match;
+          const input = { ...body, taskId };
+          if (!action && req.method === "GET") result = await tasks.call("getTask", input);
+          else if (!action && req.method === "PATCH") result = await tasks.call("updateTask", input);
+          else if (action === "messages" && req.method === "POST") result = await tasks.call("addMessage", input);
+          else if (action === "prepare" && req.method === "POST") result = await tasks.prepare(input);
+          else if (action === "launch" && req.method === "POST") result = await tasks.launch(input);
+          else if (action === "cancel" && req.method === "POST") result = await tasks.cancel(input);
+          else if (action === "validate" && req.method === "POST") result = await tasks.validate(input);
+          else if (["accept", "accept-analysis", "reopen"].includes(action) && req.method === "POST") result = await tasks.decide(input, action);
+          else if (action === "events" && req.method === "GET")
+            result = await tasks.call("events", { taskId, after: Number(url.searchParams.get("after") ?? 0) });
+          else return sendJson(res, 405, { ok: false, error: "This method is not supported for the task endpoint" });
+        }
+        return sendJson(res, 200, { ok: true, ...result });
+      };
+      if (req.method === "GET") return void handle().catch((error) => sendJson(res, error.status ?? 503, { ok: false, error: String(error.message ?? error) }));
+      return readJson(req, res, handle, 64000);
+    }
 
     if (req.method === "GET" && url.pathname === "/events") {
       res.writeHead(200, {
@@ -300,7 +347,7 @@ export function createCanvasServer(options = {}) {
           app: options.app === true,
           // Whether the router may call a model. The flag is the operator's; the
           // key is not reported, only whether a run could use one.
-          online: options.offline === false,
+          online: tasks.online(),
           stages: bus.seq,
           buffered: bus.recent.length,
           subscribers: streams.size + sockets.size,
@@ -458,11 +505,13 @@ export function createCanvasServer(options = {}) {
     bus,
     repo,
     agents,
+    tasks,
     workspace,
     submit,
     stats,
     /** @param {{ port?: number, host?: string }} [listenOptions] */
-    listen(listenOptions = {}) {
+    async listen(listenOptions = {}) {
+      await tasks.ready;
       const port = listenOptions.port ?? options.port ?? DEFAULT_PORT;
       const host = listenOptions.host ?? options.host ?? DEFAULT_HOST;
       return new Promise((resolve, reject) => {
@@ -503,7 +552,7 @@ export function createCanvasServer(options = {}) {
       streams.clear();
       for (const socket of sockets) socket.close();
       sockets.clear();
-      return new Promise((resolve) => server.close(() => resolve(undefined)));
+      return new Promise((resolve) => server.close(() => resolve(undefined))).then(() => tasks.close());
     },
   };
 }
@@ -583,14 +632,15 @@ async function workspaceRoute(workspace, url, res) {
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  * @param {(body: any) => unknown} handle
+ * @param {number} [maxBytes]
  */
-function readJson(req, res, handle) {
+function readJson(req, res, handle, maxBytes = 16000) {
   /** @type {Buffer[]} */
   const chunks = [];
   let size = 0;
   req.on("data", (chunk) => {
     size += chunk.length;
-    if (size > 16_000) {
+    if (size > maxBytes) {
       req.destroy();
       return;
     }
@@ -604,7 +654,7 @@ function readJson(req, res, handle) {
     } catch {
       return sendJson(res, 400, { ok: false, error: "body must be JSON" });
     }
-    Promise.resolve(handle(body ?? {})).catch((error) => sendJson(res, 500, { ok: false, error: String(error?.message ?? error) }));
+    Promise.resolve(handle(body ?? {})).catch((error) => sendJson(res, error.status ?? 500, { ok: false, error: String(error?.message ?? error) }));
     return undefined;
   });
 }

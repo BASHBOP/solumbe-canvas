@@ -1,12 +1,14 @@
-# Solumbe Realtime Canvas
+# Solumbe Canvas
 
-**An observable surface for solumbe's own decisions.** A request arrives, and you watch it become an intent, a context, a capability, a model tier, an execution and a verdict, live, stage by stage, with the evidence each decision was made on and the time each one took.
+**A local agent workspace built around Solumbe.** Start with a task, inspect the repository context, and review the agent's changes and project checks before accepting the result.
 
 ```
-received → classify → context → capability → route → execute → validate → result
+Task → Context → Changes → Checks → Acceptance
 ```
 
-It is `v0.1`, it has **no runtime dependencies** beyond solumbe itself, and every command runs **offline**. It runs two ways: as a [desktop app](#the-desktop-app), or from a terminal as below.
+Version 0.2 introduces System, Light, and Dark appearance and SQLite task history. The original stage dashboard is available at `/diagnostics`. [Workspace specification](docs/specs/deterministic-agent-ide.md)
+
+Repository analysis starts locally. Run the desktop app or start the server from a terminal with Node 22.23.3 or newer. [Desktop app](#the-desktop-app)
 
 ## Why this is a separate package
 
@@ -42,7 +44,7 @@ npm run app:dev        # run the app from source
 
 - **Choosing a repository.** `File ▸ Open Repository…`, `Open Recent`, or `--repo <path>` on the command line. Starting the app a second time does not open a second one: its `--repo` retargets the one already running. No HTTP endpoint can change the repository; see [the three constraints](#three-constraints-because-this-listens-on-a-socket).
 - **Port.** `7801`, the port the prompt hook and every MCP host already post to. `SOLUMBE_CANVAS_PORT` changes it. If a canvas the app did not start already holds the port, the window attaches to that one and says so in its title.
-- **Your shell's `PATH`.** An app started from the Dock gets a bare one, so the app reads `PATH` and `TYPESAFE_API_KEY` from your login shell and gives them to the server. That is how it finds `git`, `claude` and `codex`. With a key present it starts with `--online`.
+- **Your shell's `PATH`.** An app started from the Dock gets a bare one, so the app reads `PATH` and `TYPESAFE_API_KEY` from your login shell and gives them to the server. That is how it finds `git`, `claude` and `codex`. A key alone does not enable online analysis; choose it in Settings.
 - **The page cannot reach the shell.** It is loaded from the local server and is granted no commands and no capabilities.
 
 **Setting up solumbe.** On first launch the app offers to set solumbe up, and `File ▸ Set Up Solumbe…` offers it again. The same thing from a terminal:
@@ -60,11 +62,30 @@ It installs the solumbe CLI (`npm install -g @bashbop/solumbe`) and registers th
 
 ## The workspace
 
-Around the run, the page is a workspace: a rail picks a side view (Runs, Files, Changes, Trends), the side panel collapses with `⌘B` / `Ctrl+B`, and files open in tabs beside the run.
+The default page is a focused workspace: a task sidebar and one work area, with Activity, Changes, and Context tabs. There is one next action for the selected task. The sidebar collapses with `⌘B` / `Ctrl+B`; on a narrow window it becomes a drawer. Background requests do not switch the selection.
 
-- **Files** lists the main checkout, or the selected run's agent worktree when it has one. **Changes** lists what differs from `HEAD`, with added and deleted line counts.
-- A tab shows a source file, a unified diff, a Markdown file rendered or as source, or an image. A changed image is shown before and after.
-- It is read-only. Nothing in it can edit, stage or commit a file.
+- **Activity** shows a concise outcome and recent milestones. **Context** shows the request, relevant files, and suggested agent. **Changes** lists what differs from `HEAD`, using the selected agent's worktree when one exists.
+- **Open file** searches repository files. A file or diff replaces the main view with a return button. Markdown has preview/source modes; images and changed-image comparisons are supported.
+- **Settings** offers System, Light, and Dark appearance, applied before first paint. **Search** (`⌘K` / `Ctrl+K`) finds requests and commands.
+- **Details** holds stage records and measured usage. The original pipeline dashboard is available at `/diagnostics` for deeper inspection.
+- The file viewer is read-only. Starting an agent is a separate explicit action. An agent finishing does not establish that project checks passed or that its change was accepted.
+- Tasks retain instructions, acceptance criteria, attempts, and results across restarts. Follow-ups use the saved task worktree. Task settings lets you rename, archive, and restore tasks. Host observations stay under Unassigned activity.
+
+### Saved tasks
+
+Start with a request, choose **Define success**, and enter one acceptance criterion per line. **Prepare context** records Solumbe's analysis against those instructions.
+
+In **Changes**, inspect the diff and the listed commands before choosing **Run project checks**. Canvas uses the project's `quality` script when present, otherwise its available `lint`, `typecheck`, and `test` scripts. For other projects, configure `.solumbe/canvas-checks.json` with a `commands` array, for example `{"commands":[["cargo","test"]]}`. Canvas runs these commands in the saved task worktree. **Accept changes** records your decision after checks pass for the current content. For a context-only task, review the **Context** tab and choose **Accept analysis and complete task**.
+
+In Settings, **Export repository history** writes a versioned JSONL snapshot of this repository's tasks, messages, attempts, checks, artifact references, and events. For legacy stage logs, close the server for that repository and run `solumbe-canvas import-log <log.jsonl> --repo <repo>` with the same data directory. The importer reports malformed lines and duplicates and preserves each valid observation with its original provenance.
+
+The server stores tasks in SQLite under the OS application-data directory (`com.bashbop.solumbe-canvas`). The desktop shell passes its native app-data directory to Node. Standalone serving uses the matching convention; `--data-dir <directory>` or `SOLUMBE_CANVAS_DATA_DIR` selects another local directory. Keep live databases off network filesystems and out of source control.
+
+SQLite runs in a worker with foreign keys, full synchronous durability, transactions, mutation IDs, task versions, and persisted event cursors. One task service owns a repository in a data directory. Different worktrees share their Git common-directory identity; unrelated clones remain separate. An unfinished attempt becomes interrupted after restart and is never relaunched automatically. A disk error refuses new mutations and appears as “Could not save”; restart after resolving the storage problem.
+
+Settings can create a consistent database backup. Archiving hides a task and preserves its history and worktrees. Appearance and the explicit model-assisted-analysis preference are saved in the same database. `--online` enables and saves online analysis; `--offline` disables it. Creating a server through the JavaScript factory without `dataDir` uses an isolated in-memory store for embedding/tests; the CLI always supplies a durable directory.
+
+Task APIs are guarded like workspace/launch endpoints: `GET/POST /tasks`, `GET/PATCH /tasks/<id>`, `POST /tasks/<id>/messages`, `/prepare`, `/launch`, `/cancel`, `GET /tasks/<id>/events`, `GET /task-events?after=<cursor>`, `GET/POST /settings`, and `GET/POST /storage` (backup). Mutations require a `mutationId` and existing-task mutations require the current `version`. JSONL ingestion and the original stage-event transports remain compatible.
 
 | Endpoint                                     | Returns                                                                                        |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------- |

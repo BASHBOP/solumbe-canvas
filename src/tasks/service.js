@@ -1,0 +1,276 @@
+import crypto from "node:crypto";
+
+import { runPipeline } from "../pipeline.js";
+import { fingerprint } from "./fingerprint.js";
+import { runCheck } from "./checks.js";
+import { createTaskStore } from "./store.js";
+
+/**
+ * @param {{ repo: string, dataDir?: string|null, bus: import('../bus.js').EventBus, agents: () => ReturnType<import('../agents.js').createAgentManager>|null, offline?: boolean, apiKey?: string }} options
+ */
+export function createTaskService(options) {
+  const storePromise = createTaskStore(options);
+  /** @type {Set<string>} */
+  const owned = new Set();
+  /** @type {Map<string, Promise<void>>} */
+  const writes = new Map();
+  /** @type {Set<Promise<unknown>>} */
+  const jobs = new Set();
+  /** @type {string|null} */
+  let failure = null;
+  let online = false;
+  let stopping = false;
+  const ready = storePromise.then(async (store) => {
+    if (typeof options.offline === "boolean") await store.call("settings", { values: { online: options.offline === false } });
+    const settings = await store.call("settings");
+    online = settings.online === true;
+  });
+  ready.catch(() => {});
+
+  /** @param {string} method @param {any} [input] */
+  async function call(method, input = {}) {
+    await ready;
+    if (failure) throw Object.assign(new Error(`Could not save task history. Restart the task service to recover: ${failure}`), { status: 503 });
+    try {
+      return await (await storePromise).call(method, input);
+    } catch (error) {
+      const problem = /** @type {any} */ (error);
+      if ((problem.status ?? 503) >= 500) failure = String(problem.message ?? problem);
+      throw error;
+    }
+  }
+
+  /** @type {import('../bus.js').EventBus} */
+  const bus = Object.create(options.bus);
+  bus.publish = (stage) => {
+    if (!owned.has(stage.id)) return options.bus.publish(stage);
+    const eventId = crypto.randomUUID();
+    const previous = writes.get(stage.id) ?? Promise.resolve();
+    const write = previous.then(async () => {
+      const store = await storePromise;
+      await store.call("recordStage", { stage, eventId });
+      options.bus.publish(stage);
+    });
+    write.catch((error) => {
+      failure = String(error.message ?? error);
+    });
+    writes.set(stage.id, write);
+    return stage;
+  };
+
+  /** @param {Promise<unknown>} job */
+  function track(job) {
+    jobs.add(job);
+    job
+      .catch((error) => {
+        failure = String(error.message ?? error);
+      })
+      .finally(() => jobs.delete(job));
+  }
+
+  /** @param {any} body @param {string} purpose */
+  function runId(body, purpose) {
+    if (typeof body.mutationId !== "string" || !body.mutationId.trim() || body.mutationId.length > 100)
+      throw Object.assign(new Error("mutationId is required"), { status: 400 });
+    return `run_task_${crypto.createHash("sha256").update(`${body.taskId}:${purpose}:${body.mutationId}`).digest("hex").slice(0, 32)}`;
+  }
+
+  /** @param {any} detail */
+  function requestFor(detail) {
+    const messages = detail.messages.filter((/** @type {any} */ message) => message.role === "user").map((/** @type {any} */ message) => message.body);
+    const criteria = detail.task.criteria.length
+      ? `\n\nAcceptance criteria:\n${detail.task.criteria.map((/** @type {string} */ item) => `- ${item}`).join("\n")}`
+      : "";
+    const request = `${messages.join("\n\nFollow-up instructions:\n")}${criteria}`;
+    if (request.length > 48000)
+      throw Object.assign(new Error("This task has more than 48,000 characters of instructions. Split it into smaller tasks before preparing context."), {
+        status: 400,
+      });
+    return request;
+  }
+
+  /** @param {any} body */
+  function taskWorkspace(body) {
+    const previous = [...body.runs].reverse().find((/** @type {any} */ run) => run.purpose === "execution" && run.outcome?.worktree);
+    if (!previous) return { repo: options.repo, workspaceId: undefined };
+    const workspaceId = previous.outcome.workspaceId ?? previous.id;
+    const repo = options.agents()?.worktree(workspaceId);
+    if (!repo) throw Object.assign(new Error("The saved task worktree is unavailable. Restore it before continuing."), { status: 409 });
+    return { repo, workspaceId };
+  }
+
+  /** @param {any} body */
+  async function prepare(body) {
+    if (stopping) throw Object.assign(new Error("The task service is stopping"), { status: 503 });
+    if (jobs.size >= 2) throw Object.assign(new Error("Two tasks are already preparing context. Try again when one finishes."), { status: 429 });
+    const id = runId(body, "context");
+    const before = await call("getTask", body);
+    const request = requestFor(before);
+    const workspace = taskWorkspace(before);
+    const queued = await call("beginRun", { ...body, runId: id, purpose: "context", input: { request, online } });
+    if (queued.replayed) return queued;
+    owned.add(id);
+    const job = (async () => {
+      try {
+        const snapshot = await fingerprint(workspace.repo);
+        const commands = snapshot.commands;
+        const result = await runPipeline(request, { bus, repo: workspace.repo, id, source: "task", offline: !online, apiKey: options.apiKey });
+        await writes.get(id);
+        const route = result.events.find((stage) => stage.stage === "route");
+        const context = result.events.find((stage) => stage.stage === "context");
+        await call("finishContext", {
+          taskId: body.taskId,
+          runId: id,
+          context: { pick: route?.data.agent ?? null, summary: context?.data ?? {}, request, snapshot, commands },
+          error: !result.ok
+            ? "Solumbe could not prepare this context. Inspect the recorded events."
+            : snapshot.digest !== (await fingerprint(workspace.repo)).digest
+              ? "Repository inputs changed during analysis. Prepare context again."
+              : null,
+        });
+      } catch (error) {
+        if (!failure) await call("failRun", { taskId: body.taskId, runId: id, error: String(/** @type {Error} */ (error).message ?? error) });
+      }
+    })();
+    track(job);
+    return queued;
+  }
+
+  /** @param {any} body */
+  async function launch(body) {
+    if (stopping) throw Object.assign(new Error("The task service is stopping"), { status: 503 });
+    const agents = options.agents();
+    if (!agents) throw Object.assign(new Error("Agent launching is disabled. Start Canvas with --agents."), { status: 403 });
+    const id = runId(body, "execution");
+    const detail = await call("getTask", body);
+    const prepared = [...detail.runs].reverse().find((/** @type {any} */ run) => run.purpose === "context" && run.status === "succeeded");
+    const context = prepared?.context;
+    const agent = body.agent ?? context?.pick?.agent;
+    if (!["claude", "codex"].includes(agent)) throw Object.assign(new Error("Choose Claude Code or Codex after preparing context."), { status: 400 });
+    const queued = await call("beginRun", { ...body, runId: id, purpose: "execution", input: { request: requestFor(detail), agent, context } });
+    if (queued.replayed) return queued;
+    owned.add(id);
+    let outcome;
+    try {
+      const workspace = taskWorkspace(detail);
+      if (context?.snapshot?.digest !== (await fingerprint(workspace.repo)).digest)
+        throw Object.assign(new Error("Repository inputs changed or the snapshot is missing. Prepare context again."), { status: 409 });
+      outcome = await agents.launch({
+        id,
+        workspaceId: workspace.workspaceId,
+        request: requestFor(detail),
+        source: "task",
+        agent,
+        picked: context?.pick?.agent,
+        context: context?.summary,
+      });
+    } catch (error) {
+      await writes.get(id);
+      const message = String(/** @type {Error} */ (error).message ?? error);
+      await call("failRun", { taskId: body.taskId, runId: id, error: message });
+      throw Object.assign(new Error(message), { status: /** @type {any} */ (error).status ?? 500 });
+    }
+    if (!outcome.ok) {
+      await writes.get(id);
+      await call("failRun", { taskId: body.taskId, runId: id, error: outcome.error ?? "Agent could not start" });
+      throw Object.assign(new Error(outcome.error ?? "Agent could not start"), { status: outcome.status });
+    }
+    return call("getTask", body);
+  }
+
+  /** @param {any} body */
+  async function cancel(body) {
+    const detail = await call("getTask", body);
+    if (detail.task.version !== body.version) throw Object.assign(new Error("The task changed. Refresh it before cancelling."), { status: 409 });
+    const current = detail.runs.at(-1);
+    if (!current || current.purpose !== "execution" || !["queued", "running"].includes(current.status))
+      throw Object.assign(new Error("There is no running coding agent for this task."), { status: 409 });
+    const outcome = options.agents()?.cancel(current.id);
+    if (!outcome?.ok) throw Object.assign(new Error(outcome?.error ?? "Agent launching is disabled"), { status: outcome?.status ?? 403 });
+    return { ...detail, cancellationRequested: true };
+  }
+
+  /** @type {Set<string>} */
+  const checking = new Set();
+  /** @param {any} body */
+  async function validate(body) {
+    if (checking.has(body.taskId)) throw Object.assign(new Error("Checks are already running"), { status: 409 });
+    checking.add(body.taskId);
+    try {
+      const detail = await call("getTask", body);
+      const run = detail.runs.at(-1);
+      const commands = run?.input.context?.commands;
+      if (run?.purpose !== "execution" || !commands?.length)
+        throw Object.assign(new Error("Define project checks in .solumbe/canvas-checks.json and prepare context again."), { status: 409 });
+      const workspace = taskWorkspace(detail);
+      if (!workspace.workspaceId) throw Object.assign(new Error("Cannot find the completed agent worktree"), { status: 409 });
+      const { digest } = await fingerprint(workspace.repo);
+      const id = runId(body, "checks");
+      const started = await call("beginChecks", { ...body, id, runId: run.id, digest, commands });
+      if (started.replayed) return call("getTask", body);
+      const results = [];
+      let verdict = "passed";
+      try {
+        for (const command of commands) {
+          const result = await runCheck(workspace.repo, command);
+          results.push(result);
+          if (!result.passed) {
+            verdict = "failed";
+            break;
+          }
+        }
+        if ((await fingerprint(workspace.repo)).digest !== digest) verdict = "stale";
+      } catch (error) {
+        verdict = "failed";
+        results.push({ error: String(error) });
+      }
+      return await call("finishChecks", { taskId: body.taskId, id, runId: run.id, verdict, evidence: { commands, results, revision: detail.task.revision } });
+    } finally {
+      checking.delete(body.taskId);
+    }
+  }
+
+  /** @param {any} body @param {string} action */
+  async function decide(body, action) {
+    if (action === "reopen") return call("decide", { ...body, action });
+    const detail = await call("getTask", body);
+    const run = detail.runs.at(-1);
+    const { digest } = await fingerprint(taskWorkspace(detail).repo);
+    return call("decide", { ...body, action, runId: run?.id, digest });
+  }
+
+  return {
+    bus,
+    ready,
+    call,
+    prepare,
+    launch,
+    cancel,
+    validate,
+    decide,
+    online: () => online,
+    async settings(/** @type {any} */ values = undefined) {
+      const settings = await call("settings", values ? { values } : {});
+      online = settings.online === true;
+      return { appearance: "system", online: false, ...settings };
+    },
+    async info() {
+      try {
+        const info = await (await storePromise).call("info");
+        return {
+          ...info,
+          healthy: !failure && !info.heartbeatFailed,
+          error: failure ?? (info.heartbeatFailed ? "Task storage could not update its heartbeat" : null),
+        };
+      } catch (error) {
+        return { healthy: false, error: String(/** @type {Error} */ (error).message ?? error) };
+      }
+    },
+    async close() {
+      stopping = true;
+      await Promise.allSettled([...jobs]);
+      await Promise.allSettled([...writes.values()]);
+      await (await storePromise).close();
+    },
+  };
+}
