@@ -118,6 +118,74 @@ test("a storage lock refuses mutations without losing task state and requires vi
   }
 });
 
+test("instruction images persist across restarts and are scoped to their task and agent launch", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-task-images-"));
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xN1sAAAAASUVORK5CYII=";
+  const attachment = { name: "pricing.png", type: "image/png", data };
+  /** @type {any[]} */
+  let delivered = [];
+  const agentManager = {
+    status: () => ({ enabled: true, running: 0 }),
+    launch: async (/** @type {any} */ launch) => {
+      delivered = launch.images;
+      return { ok: true, status: 202 };
+    },
+    stopAll() {},
+  };
+  const start = () => createCanvasServer({ repo, dataDir, agentManager: /** @type {any} */ (agentManager) });
+  let server = start();
+  try {
+    let { url } = await server.listen({ port: 0 });
+    const created = await request(url, "/tasks", { request: "Review pricing", attachments: [attachment], mutationId: "image" });
+    assert.equal(created.status, 200);
+    const { task, messages, attachments } = created.body;
+    const endpoint = `/tasks/${task.id}`;
+    assert.equal(attachments[0].messageId, messages[0].id);
+    assert.equal(attachments[0].data, undefined);
+    const rejected = await request(url, `${endpoint}/messages`, {
+      version: 1,
+      mutationId: "invalid",
+      body: "Invalid",
+      attachments: [{ ...attachment, type: "image/jpeg" }],
+    });
+    assert.equal(rejected.status, 400);
+    const followup = await request(url, `${endpoint}/messages`, { version: 1, mutationId: "second", body: "Compare both images", attachments: [attachment] });
+    assert.equal(followup.status, 200);
+    assert.equal(followup.body.attachments[1].messageId, followup.body.messages[1].id);
+    await server.close();
+    server = start();
+    ({ url } = await server.listen({ port: 0 }));
+    const preview = await fetch(`${url}${endpoint}/images/${attachments[0].id}`);
+    assert.equal(preview.headers.get("content-type"), "image/png");
+    assert.equal(Buffer.from(await preview.arrayBuffer()).toString("base64"), data);
+    assert.equal((await fetch(`${url}${endpoint}/images/${attachments[0].id}`, { headers: { "sec-fetch-site": "cross-site" } })).status, 403);
+    const other = await request(url, "/tasks", { request: "Other task", mutationId: "other" });
+    assert.equal((await fetch(`${url}/tasks/${other.body.task.id}/images/${attachments[0].id}`)).status, 404);
+    const scoped = await request(url, endpoint, { version: followup.body.task.version, criteria: ["Review images"], mutationId: "scope" }, "PATCH");
+    await server.tasks.call("beginRun", {
+      taskId: task.id,
+      version: scoped.body.task.version,
+      runId: "run_images",
+      purpose: "context",
+      input: {},
+      mutationId: "prepare",
+    });
+    const ready = await server.tasks.call("finishContext", {
+      taskId: task.id,
+      runId: "run_images",
+      context: { pick: { agent: "codex" }, summary: {}, snapshot: await fingerprint(repo) },
+    });
+    assert.equal((await request(url, `${endpoint}/launch`, { version: ready.task.version, mutationId: "launch" })).status, 200);
+    assert.deepEqual(
+      delivered.map((/** @type {any} */ image) => image.data),
+      [data, data],
+    );
+  } finally {
+    await server.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("an unexpected launcher error records a failed attempt instead of leaving a task stuck running", async () => {
   const agentManager = {
     status: () => ({ enabled: true, running: 0, available: { claude: true, codex: true } }),

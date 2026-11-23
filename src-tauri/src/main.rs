@@ -598,6 +598,7 @@ fn main() {
                 .title("Solumbe Canvas")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(720.0, 480.0)
+                .disable_drag_drop_handler()
                 .on_new_window(|url, _features| {
                     if matches!(url.scheme(), "https" | "http") {
                         let _ = open::that_detached(url.as_str());

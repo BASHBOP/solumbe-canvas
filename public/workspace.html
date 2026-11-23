@@ -76,7 +76,10 @@
         <form id="ask" class="composer">
           <label class="sr-only" for="request">Describe a request</label>
           <textarea id="request" name="request" rows="2" maxlength="16000" placeholder="Describe what you want to work on…" required></textarea>
+          <div id="composer-images" class="instruction-images" aria-label="Attached images" hidden></div>
+          <input id="image-input" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden />
           <div class="composer-foot">
+            <button id="attach-image" class="subtle" type="button">Attach images</button>
             <span id="composer-caption">Create a task, then prepare its context</span><button id="send" class="primary" type="submit">Create task</button>
           </div>
         </form>

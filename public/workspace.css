@@ -433,6 +433,13 @@ kbd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.activity-summary.report-markdown {
+  max-width: none;
+  line-height: 1.6;
+}
+.report-markdown > :not(.md-table) {
+  max-width: 78ch;
+}
 .report-markdown,
 .conversation-message .report-markdown p {
   white-space: normal;
@@ -453,10 +460,17 @@ kbd {
 .report-markdown > :first-child {
   margin-top: 0;
 }
-.report-markdown a {
+.report-markdown :is(a, .md-link) {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 0.18em;
+}
+.report-markdown .md-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  display: inline;
 }
 .report-markdown code {
   background: var(--raised);
@@ -481,16 +495,26 @@ kbd {
 .report-markdown table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.5;
+  background: var(--surface);
 }
 .report-markdown :is(th, td) {
-  padding: 8px 12px;
+  min-width: 9rem;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--border);
+  overflow-wrap: break-word;
   text-align: left;
   vertical-align: top;
 }
 .report-markdown th {
   background: var(--raised);
+}
+.report-markdown :is(th, td) + :is(th, td) {
+  border-left: 1px solid var(--border);
+}
+.report-markdown tbody tr:nth-child(even) {
+  background: var(--bg);
 }
 .report-markdown tbody tr:last-child td {
   border-bottom: 0;
@@ -602,6 +626,31 @@ summary {
 }
 .composer textarea:focus-visible {
   outline-offset: -3px;
+}
+.composer.image-drop-target {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.instruction-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.composer > .instruction-images {
+  padding: 0 16px 12px;
+}
+.instruction-image {
+  display: grid;
+  justify-items: start;
+}
+.instruction-images img {
+  display: block;
+  width: 100px;
+  height: 78px;
+  object-fit: contain;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
 }
 .composer-foot {
   padding: 0 12px 12px 16px;

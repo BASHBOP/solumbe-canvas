@@ -37,6 +37,7 @@ import { fileURLToPath } from "node:url";
 
 import { runGit } from "./git.js";
 import { stageEvent } from "./schema.js";
+import { imageExtensions } from "./tasks/images.js";
 
 /** What each agent is, and the model it asks for at each routing tier. */
 export const AGENTS = {
@@ -303,17 +304,17 @@ export function buildAgentPrompt({ request, context, branch, earlier = [], resum
 /**
  * Command line for one agent. Exported so the tests can hold it still.
  * @param {AgentName} agent
- * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null, resume?: string|null }} input
+ * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null, resume?: string|null, imagePaths?: string[], streamInput?: boolean }} input
  *   mcpConfig: the `--mcp-config` JSON that hands Claude the solumbe server (see solumbeMcpConfig)
  *   resume: a Claude Code session id to fork; the original session is never written to
  * @returns {string[]}
  */
-export function agentArgs(agent, { prompt, model, cwd, mcpConfig = null, resume = null }) {
+export function agentArgs(agent, { prompt, model, cwd, mcpConfig = null, resume = null, imagePaths = [], streamInput = false }) {
   if (agent === "claude") {
     return [
       ...(resume ? ["--resume", resume, "--fork-session"] : []),
       "-p",
-      prompt,
+      ...(streamInput ? ["--input-format", "stream-json"] : [prompt]),
       "--output-format",
       "stream-json",
       "--verbose",
@@ -341,7 +342,18 @@ export function agentArgs(agent, { prompt, model, cwd, mcpConfig = null, resume 
       ...(model ? ["--model", model] : []),
     ];
   }
-  return ["exec", "--json", "--sandbox", "workspace-write", "-C", cwd, ...(model ? ["-m", model] : []), prompt];
+  return [
+    "exec",
+    "--json",
+    "--sandbox",
+    "workspace-write",
+    "-C",
+    cwd,
+    ...(model ? ["-m", model] : []),
+    ...imagePaths.map((file) => `--image=${file}`),
+    ...(imagePaths.length ? ["--"] : []),
+    prompt,
+  ];
 }
 
 const clip = (/** @type {unknown} */ value, max = 240) => {
@@ -661,6 +673,7 @@ export function linkDependencies(repo, worktree) {
 
 /**
  * @typedef {object} LaunchInput
+ * @property {{type: keyof typeof imageExtensions, data: string}[]} [images] Saved image attachments
  * @property {string} id the pipeline run this launch belongs to
  * @property {string} [workspaceId] earlier task attempt whose worktree should be continued
  * @property {string} [baseCommit] captured commit for a new task worktree
@@ -811,7 +824,18 @@ export function createAgentManager(options) {
       transcript,
       repo,
     });
-    const args = agentArgs(agent, { prompt, model, cwd: worktree, mcpConfig, resume });
+    const images = input.images ?? [];
+    const streamInput = agent === "claude" && images.length > 0;
+    let imageDirectory = "";
+    const cleanupImages = () => {
+      if (imageDirectory) {
+        try {
+          fs.rmSync(imageDirectory, { recursive: true, force: true });
+        } catch {
+          /* The temporary files may already have been removed. */
+        }
+      }
+    };
     const env = {
       ...baseEnv,
       // Codex is a node script; a hook-started canvas may not have node on PATH.
@@ -822,9 +846,20 @@ export function createAgentManager(options) {
     /** @type {any} */
     let child;
     try {
-      child = spawnImpl(bin, args, { cwd: worktree, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+      const imagePaths = [];
+      if (agent === "codex" && images.length) {
+        imageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-task-images-"));
+        for (const [index, image] of images.entries()) {
+          const file = path.join(imageDirectory, `image-${index + 1}.${imageExtensions[image.type]}`);
+          fs.writeFileSync(file, Buffer.from(image.data, "base64"), { mode: 0o600 });
+          imagePaths.push(file);
+        }
+      }
+      const args = agentArgs(agent, { prompt, model, cwd: worktree, mcpConfig, resume, imagePaths, streamInput });
+      child = spawnImpl(bin, args, { cwd: worktree, env, stdio: [streamInput ? "pipe" : "ignore", "pipe", "pipe"], detached: true });
     } catch (error) {
       active.delete(input.id);
+      cleanupImages();
       const message = `could not start ${AGENTS[agent].label}: ${String(/** @type {any} */ (error)?.message ?? error)}`;
       publish({ status: "error", data: { phase: "failed", error: message } });
       return { ok: false, status: 500, error: message };
@@ -835,11 +870,12 @@ export function createAgentManager(options) {
       data: {
         phase: "running",
         baseCommit,
-        command: `${AGENTS[agent].bin} ${resume ? "--resume … --fork-session -p" : args[0]} …`,
+        command: `${AGENTS[agent].bin} ${resume ? "--resume … --fork-session -p" : agent === "claude" ? "-p" : "exec"} …`,
         // How the Claude Code conversation reached the agent: a forked session, its transcript's last turns, or not at all.
         session: session ? { id: session.id, mode: sessionMode, turns: transcript.length || null } : null,
         dependenciesLinked: dependencies,
         solumbeMcp: agent === "claude" ? mcpConfig !== null : null,
+        ...(images.length ? { attachedImages: images.length } : {}),
       },
     });
 
@@ -961,6 +997,7 @@ export function createAgentManager(options) {
     child.on("close", async (/** @type {number|null} */ code, /** @type {string|null} */ signal) => {
       clearTimeout(timer);
       lines.close();
+      cleanupImages();
       // Every untracked file, not just its directory, so a new evidence/ folder lists the screenshots in it.
       const changed = await git(["status", "--porcelain", "--untracked-files=all"], worktree)
         .then((out) =>
@@ -1006,6 +1043,17 @@ export function createAgentManager(options) {
       }
     });
 
+    if (streamInput) {
+      child.stdin.on("error", (/** @type {Error} */ error) => {
+        agentError = true;
+        agentErrorText = `Could not send images to Claude Code: ${error.message}`;
+      });
+      const content = [
+        { type: "text", text: prompt },
+        ...images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.type, data: image.data } })),
+      ];
+      child.stdin.end(JSON.stringify({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "" }) + "\n");
+    }
     return { ok: true, status: 202, agent, branch, worktree };
   }
 

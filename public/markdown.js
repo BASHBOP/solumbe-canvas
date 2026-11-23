@@ -13,7 +13,7 @@ import { el } from "/dom.js";
  *     to show its alt text instead (a remote image is never loaded);
  *   - `onLink(href)` to open a relative link inside the canvas.
  * @param {string} source
- * @param {{ document?: boolean, resolveImage?: (src: string) => string|null, onLink?: (href: string) => void }} [options]
+ * @param {{ document?: boolean, resolveImage?: (src: string) => string|null, onLink?: (href: string) => void, resolveLink?: (href: string) => string|null }} [options]
  */
 export function renderMarkdown(source, options = {}) {
   const root = document.createDocumentFragment();
@@ -146,11 +146,11 @@ export function renderMarkdown(source, options = {}) {
  * Everything else stays text.
  * @param {Node} parent
  * @param {string} text
- * @param {{ resolveImage?: (src: string) => string|null, onLink?: (href: string) => void }} [options]
+ * @param {{ resolveImage?: (src: string) => string|null, onLink?: (href: string) => void, resolveLink?: (href: string) => string|null }} [options]
  */
 export function inlineMarkdown(parent, text, options = {}) {
   const pattern =
-    /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)\)|\*([^*\s][^*]*)\*|\b_([^_]+)_\b|<(https?:\/\/[^<>\s]+)>|(https?:\/\/[^<>\s]+)/g;
+    /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\((<[^<>\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)|\*([^*\s][^*]*)\*|\b_([^_]+)_\b|<(https?:\/\/[^<>\s]+)>|(https?:\/\/[^<>\s]+)/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
@@ -170,17 +170,22 @@ export function inlineMarkdown(parent, text, options = {}) {
         parent.append(img);
       } else parent.append(el("span", "md-image-skipped", alt ? `[image: ${alt}]` : "[image]"));
     } else if (linkText !== undefined) {
-      if (/^https?:\/\//i.test(href)) {
+      const target = href.startsWith("<") ? href.slice(1, -1) : href;
+      if (/^https?:\/\//i.test(target)) {
         const a = el("a", null, linkText);
-        a.href = href;
+        a.href = target;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         parent.append(a);
-      } else if (options.onLink && !/^[a-z][a-z0-9+.-]*:|^\/\/|^#/i.test(href)) {
-        const open = el("button", "md-link", linkText);
-        open.type = "button";
-        open.addEventListener("click", () => options.onLink?.(href));
-        parent.append(open);
+      } else if (options.onLink && !/^[a-z][a-z0-9+.-]*:|^\/\/|^#/i.test(target)) {
+        const resolved = options.resolveLink ? options.resolveLink(target) : target;
+        const link = el(resolved ? "button" : "span", resolved ? "md-link" : null, linkText);
+        link.title = target;
+        if (resolved) {
+          link.type = "button";
+          link.addEventListener("click", () => options.onLink?.(resolved));
+        }
+        parent.append(link);
       } else parent.append(document.createTextNode(whole));
     } else if (angleUrl || bareUrl) {
       const url = angleUrl ?? bareUrl.replace(/[.,;:!?)}\]]+$/, "");

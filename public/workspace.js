@@ -1,11 +1,14 @@
 import { api, el, pref } from "/dom.js";
-import { renderDoc } from "/viewer.js";
+import { renderDoc, resolveRelative } from "/viewer.js";
 import { renderMarkdown } from "/markdown.js";
 
 const byId = (id) => document.getElementById(id);
 const runs = new Map();
 const tasks = new Map();
 const pendingWrites = new Map();
+const draftsWithImages = new Map();
+const imageTypes = ["image/png", "image/jpeg", "image/webp"];
+let savingInstructions = false;
 let taskDetail = null;
 let agentChoice = "";
 const agentLabels = { claude: "Claude Code", codex: "Codex CLI" };
@@ -374,6 +377,28 @@ function renderHeader(run) {
   }
 }
 
+function renderAgentReport(text, attempt) {
+  const worktree = attempt?.outcome?.worktree;
+  const reportRoot = worktree ? (attempt.outcome.workspaceId ?? attempt.id) : "repo";
+  return renderMarkdown(text, {
+    resolveLink(href) {
+      let file;
+      try {
+        file = decodeURIComponent(href.split("#")[0]).replace(/:\d+(?::\d+)?$/, "");
+      } catch {
+        return null;
+      }
+      if (file.startsWith("/")) {
+        if (worktree && file.startsWith(`${worktree}/`)) file = file.slice(worktree.length + 1);
+        else if (reportRoot === "repo" && health?.repo && file.startsWith(`${health.repo}/`)) file = file.slice(health.repo.length + 1);
+        else return null;
+      }
+      return resolveRelative("", file);
+    },
+    onLink: (path) => openDoc({ kind: "file", root: reportRoot, path }),
+  });
+}
+
 function renderActivity(run) {
   const panel = byId("panel-activity");
   const scroll = byId("main").scrollTop;
@@ -406,8 +431,10 @@ function renderActivity(run) {
             ? "Repository context is ready to inspect."
             : "Solumbe is preparing the repository context for this request.");
   const overview = el("div", result ? "activity-summary report-markdown" : "activity-summary");
-  if (result) overview.append(renderMarkdown(result));
-  else overview.textContent = summary;
+  if (result) {
+    const attempt = run.detail?.runs.find((entry) => entry.id === run.id) ?? { id: run.id, outcome: run.agent };
+    overview.append(renderAgentReport(result, attempt));
+  } else overview.textContent = summary;
   panel.append(overview);
   const caption =
     run.agent?.phase === "done"
@@ -451,9 +478,26 @@ function renderActivity(run) {
       item.append(el("h3", null, message.role === "user" ? "You" : message.role === "assistant" ? "Agent" : "Workspace"));
       if (message.role === "assistant") {
         const report = el("div", "report-markdown");
-        report.append(renderMarkdown(message.body));
+        report.append(
+          renderAgentReport(
+            message.body,
+            run.detail.runs.find((entry) => entry.id === message.runId),
+          ),
+        );
         item.append(report);
       } else item.append(el("p", null, message.body));
+      const images = run.detail.attachments?.filter((image) => image.messageId === message.id);
+      if (images?.length) {
+        const gallery = el("div", "instruction-images");
+        for (const image of images) {
+          const preview = el("img");
+          preview.src = `/tasks/${run.task.id}/images/${image.id}`;
+          preview.alt = image.name;
+          preview.loading = "lazy";
+          gallery.append(preview);
+        }
+        item.append(gallery);
+      }
       conversation.append(item);
     }
     panel.append(conversation);
@@ -576,6 +620,7 @@ function render() {
     : "Create a task, then prepare its context";
   byId("request").placeholder = run?.task ? "Add instructions to this task…" : "Describe what you want to work on…";
   byId("ask").hidden = Boolean(run?.task?.archivedAt);
+  renderComposerImages();
   byId("welcome").hidden = Boolean(run);
   byId("request-view").hidden = !run || documentOpen;
   byId("document-view").hidden = !documentOpen;
@@ -704,25 +749,106 @@ async function openFiles() {
   }
 }
 
+function renderComposerImages() {
+  const previews = byId("composer-images");
+  const images = draftsWithImages.get(selected) ?? [];
+  previews.replaceChildren();
+  previews.hidden = images.length === 0;
+  for (const image of images) {
+    const figure = el("div", "instruction-image");
+    const preview = el("img");
+    preview.src = image.url;
+    preview.alt = image.file.name;
+    const remove = button(
+      "Remove",
+      () => {
+        URL.revokeObjectURL(image.url);
+        images.splice(images.indexOf(image), 1);
+        if (!images.length) draftsWithImages.delete(selected);
+        renderComposerImages();
+      },
+      "subtle",
+    );
+    remove.setAttribute("aria-label", `Remove ${image.file.name}`);
+    remove.disabled = savingInstructions;
+    figure.append(preview, remove);
+    previews.append(figure);
+  }
+}
+
+function attachImages(files) {
+  if (savingInstructions || byId("ask").hidden) return;
+  const images = draftsWithImages.get(selected) ?? [];
+  const used = currentRun()?.detail?.attachments?.length ?? 0;
+  if (files.length + images.length + used > 4) return error("Attach up to four images per task.");
+  if (files.some((file) => !imageTypes.includes(file.type) || !file.size || file.size > 2 * 1024 * 1024))
+    return error("Choose PNG, JPEG, or WebP images of 2 MB or less.");
+  for (const file of files) images.push({ file, url: URL.createObjectURL(file) });
+  if (images.length) draftsWithImages.set(selected, images);
+  error("");
+  renderComposerImages();
+}
+
+function readImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new window.FileReader();
+    reader.addEventListener("error", () => reject(new Error(`Could not read ${file.name}.`)));
+    reader.addEventListener("load", () => resolve({ name: file.name, type: file.type, data: String(reader.result).split(",")[1] }));
+    reader.readAsDataURL(file);
+  });
+}
+
+byId("attach-image").addEventListener("click", () => byId("image-input").click());
+byId("image-input").addEventListener("change", (event) => {
+  attachImages([...event.target.files]);
+  event.target.value = "";
+});
+const composer = byId("ask");
+document.addEventListener("dragover", (event) => {
+  if (!event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  composer.classList.toggle("image-drop-target", composer.contains(event.target) && !composer.hidden && !savingInstructions);
+});
+document.addEventListener("dragleave", (event) => {
+  if (!composer.contains(event.relatedTarget)) composer.classList.remove("image-drop-target");
+});
+document.addEventListener("drop", (event) => {
+  if (!event.dataTransfer?.files.length) return;
+  event.preventDefault();
+  composer.classList.remove("image-drop-target");
+  if (composer.contains(event.target)) attachImages([...event.dataTransfer.files]);
+});
+
 byId("ask").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = byId("request");
   const text = input.value.trim();
-  if (!text) return;
+  if (!text || savingInstructions) return;
+  const taskKey = selected;
+  const images = draftsWithImages.get(taskKey) ?? [];
+  const existingTask = Boolean(currentRun()?.task);
+  savingInstructions = true;
   error("");
   byId("send").disabled = true;
+  renderComposerImages();
   try {
-    if (currentRun()?.task) await taskAction("messages", { body: text });
+    const attachments = await Promise.all(images.map(({ file }) => readImage(file)));
+    if (selected !== taskKey) throw new Error("Return to the original task to save these instructions.");
+    if (existingTask) await taskAction("messages", { body: text, attachments });
     else {
-      const outcome = await post("/tasks", { request: text, mutationId: window.crypto.randomUUID() });
+      const outcome = await post("/tasks", { request: text, attachments, mutationId: window.crypto.randomUUID() });
       tasks.set(outcome.task.id, outcome.task);
       await pick(outcome.task.id);
     }
     input.value = "";
+    for (const image of images) URL.revokeObjectURL(image.url);
+    draftsWithImages.delete(taskKey);
   } catch (problem) {
     error(problem.message);
   } finally {
+    savingInstructions = false;
     byId("send").disabled = false;
+    renderComposerImages();
   }
 });
 byId("request-search").addEventListener("input", listRequests);
