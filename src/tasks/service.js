@@ -158,6 +158,7 @@ export function createTaskService(options) {
       outcome = await agents.launch({
         id,
         workspaceId: workspace.workspaceId,
+        baseCommit: context.snapshot.head,
         request: requestFor(detail),
         source: "task",
         agent,

@@ -662,6 +662,7 @@ export function linkDependencies(repo, worktree) {
  * @typedef {object} LaunchInput
  * @property {string} id the pipeline run this launch belongs to
  * @property {string} [workspaceId] earlier task attempt whose worktree should be continued
+ * @property {string} [baseCommit] captured commit for a new task worktree
  * @property {string} request
  * @property {string} [source]
  * @property {AgentName} agent
@@ -771,7 +772,7 @@ export function createAgentManager(options) {
           (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo))
         )
           throw new Error("Saved worktree belongs to another repository");
-      } else await git(["worktree", "add", "-b", branch, worktree, "HEAD"], repo);
+      } else await git(["worktree", "add", "-b", branch, worktree, input.baseCommit ?? "HEAD"], repo);
     } catch (error) {
       active.delete(input.id);
       const message = `could not create the worktree: ${String(/** @type {any} */ (error)?.message ?? error).slice(0, 300)}`;
