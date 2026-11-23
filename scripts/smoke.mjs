@@ -13,6 +13,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { requiredChecks, runCheck } from "../src/tasks/checks.js";
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = Number(process.env.SMOKE_PORT ?? 7899);
 const url = `http://127.0.0.1:${PORT}`;
@@ -33,8 +35,14 @@ function request(route, options = {}) {
 
 async function main() {
   const node = process.argv[2] ?? bundledNode();
+  const repo = path.join(root, "fixtures", "sample-repo");
+  const [command] = await requiredChecks(repo);
+  if (!command) throw new Error("The smoke fixture does not declare a project check.");
+  const check = await runCheck(repo, command);
+  if (!check.passed) throw new Error(`The project check failed: ${check.output}`);
+
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-smoke-"));
-  const child = spawn(node, [path.join(root, "src", "cli.js"), "serve", "--repo", path.join(root, "fixtures", "sample-repo"), "--port", String(PORT)], {
+  const child = spawn(node, [path.join(root, "src", "cli.js"), "serve", "--repo", repo, "--port", String(PORT)], {
     cwd: root,
     env: { ...process.env, SOLUMBE_CANVAS_APP: "1", SOLUMBE_CANVAS_DATA_DIR: dataDir },
     stdio: ["pipe", "ignore", "inherit"],
@@ -90,7 +98,9 @@ async function main() {
     child.stdin.end();
     for (let attempt = 0; attempt < 40 && !exited; attempt += 1) await sleep(250);
     if (!exited) throw new Error("the server was still running 10 seconds after its stdin closed");
-    console.log(`smoke ok: ${path.basename(node)} served ${health.repo}, took a request, listed ${tree.total} files, and stopped when asked`);
+    console.log(
+      `smoke ok: ${path.basename(node)} served ${health.repo}, took a request, listed ${tree.total} files, saved a task, ran a project check, and stopped when asked`,
+    );
   } catch (error) {
     throw new Error(`${step}: ${error.cause?.message ?? error.message}${exitDetail}`, { cause: error });
   } finally {

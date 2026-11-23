@@ -30,9 +30,25 @@ export async function requiredChecks(repo) {
   return names.map((name) => ["npm", "run", name]);
 }
 
-/** @param {string} cwd @param {string[]} command */
-export function runCheck(cwd, command) {
+/** @param {string[]} command */
+async function checkInvocation(command) {
   const [bin, ...args] = command;
+  if (process.platform !== "win32" || !/^npm(?:\.cmd)?$/i.test(bin)) return { bin, args };
+
+  // Windows npm installs a batch shim. Call the underlying JS CLI with Node
+  // so project arguments never pass through shell interpolation.
+  for (const directory of [path.dirname(process.execPath), ...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean)]) {
+    const cli = path.join(directory, "node_modules", "npm", "bin", "npm-cli.js");
+    if (path.isAbsolute(cli) && (await fs.stat(cli).catch(() => null))?.isFile()) {
+      return { bin: process.execPath, args: [cli, ...args] };
+    }
+  }
+  throw new Error("Could not find npm on PATH. Install Node.js with npm to run project checks.");
+}
+
+/** @param {string} cwd @param {string[]} command */
+export async function runCheck(cwd, command) {
+  const { bin, args } = await checkInvocation(command);
   const started = Date.now();
   return new Promise((resolve) => {
     execFile(bin, args, { cwd, timeout: 300000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
