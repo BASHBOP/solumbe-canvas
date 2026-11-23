@@ -316,13 +316,21 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
             &port().to_string(),
             "--agents",
         ]);
-        // The request read needs a key. With one in the login shell, turn it on, as the hook does.
-        let has_key = command
-            .get_envs()
-            .any(|(key, value)| key == "TYPESAFE_API_KEY" && value.is_some())
-            || std::env::var_os("TYPESAFE_API_KEY").is_some();
-        if has_key {
-            command.arg("--online");
+        if std::env::var_os("SOLUMBE_CANVAS_DATA_DIR").is_none() {
+            match app.path().app_data_dir() {
+                Ok(directory) => {
+                    command.env("SOLUMBE_CANVAS_DATA_DIR", directory);
+                }
+                Err(reason) => {
+                    tell(
+                        &app,
+                        MessageDialogKind::Error,
+                        "Solumbe Canvas",
+                        reason.to_string(),
+                    );
+                    return;
+                }
+            }
         }
         // The server stops when this pipe closes, so it can never outlive the app.
         command

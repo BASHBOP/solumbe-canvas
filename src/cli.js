@@ -9,10 +9,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { EventBus } from "./bus.js";
+import { EventBus, readLog } from "./bus.js";
 import { runPipeline } from "./pipeline.js";
 import { replayLog, replayUsage, usageLogPath } from "./replay.js";
 import { createCanvasServer, DEFAULT_HOST, DEFAULT_PORT, VERSION } from "./server/index.js";
+import { createTaskStore, defaultDataDirectory } from "./tasks/store.js";
 
 /** `--live` picks Anthropic; `--live deepseek` picks DeepSeek. Both need that provider's key. */
 const LIVE_PROVIDERS = {
@@ -124,6 +125,19 @@ async function main() {
 
   if (command === "serve" || command === "emit" || command === "demo") await maybeGoLive(flags);
 
+  if (command === "import-log") {
+    if (!positional[1]) throw new Error("Specify a stage log file to import");
+    const { events, skipped } = readLog(positional[1]);
+    const store = await createTaskStore({ repo, dataDir: path.resolve(String(flags["data-dir"] ?? defaultDataDirectory())) });
+    try {
+      const result = await store.call("importStages", { events });
+      process.stdout.write(JSON.stringify({ ...result, skipped }) + "\n");
+    } finally {
+      await store.close();
+    }
+    return;
+  }
+
   if (command === "serve") {
     // --auto-launch implies --agents: there is nothing to launch without them.
     const autoLaunch = flags["auto-launch"] === true;
@@ -132,12 +146,20 @@ async function main() {
     const canvas = createCanvasServer({
       repo,
       logPath,
-      offline: flags.online !== true,
+      dataDir: path.resolve(String(flags["data-dir"] ?? defaultDataDirectory())),
+      offline: flags.offline === true ? true : flags.online === true ? false : undefined,
       agents: agentsOn,
       autoLaunch,
       app: process.env.SOLUMBE_CANVAS_APP === "1",
     });
-    const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
+    let address;
+    try {
+      address = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
+    } catch (error) {
+      await canvas.close().catch(() => {});
+      throw error;
+    }
+    const { url } = address;
     process.stdout.write(`solumbe canvas on ${url}\n  repo: ${repo}\n  log:  ${logPath ?? "(not writing a stage log; pass --log <file>)"}\n`);
     process.stdout.write('  ingest: POST /ingest {"request":"…"}  ·  ws://…/ws  ·  stream: GET /events\n');
     if (agentsOn) {
@@ -243,14 +265,15 @@ async function main() {
     [
       `solumbe-canvas ${VERSION} — an observable surface for solumbe's own decisions`,
       "",
-      "  serve   [--repo .] [--port 7801] [--host 127.0.0.1] [--log file] [--demo] [--live [provider]] [--agents] [--auto-launch]",
+      "  serve   [--repo .] [--port 7801] [--data-dir directory] [--online|--offline] [--log file] [--demo] [--live [provider]] [--agents] [--auto-launch]",
       '  emit    "<request>" [--repo .] [--log file] [--json] [--live [provider]]',
       "  demo    [--repo .] [--log file] [--live [provider]]  run the built-in request corpus",
       "  replay  <log.jsonl> [--speed 1] [--serve]",
+      "  import-log <log.jsonl> [--repo path] [--data-dir path]",
       "  usage   [--file ~/.solumbe/usage.jsonl] [--limit 200] [--serve]",
       "  setup   [--yes] [--json]  install the solumbe CLI and register its MCP server where either is missing; changes nothing without --yes",
       "",
-      "Every command is offline by default: the model lanes are simulated. --live (ANTHROPIC_API_KEY) or --live deepseek (DEEPSEEK_API_KEY) makes them real and spends tokens.",
+      "Analysis starts locally. The server remembers an explicit online-analysis preference; --offline resets it. Model execution lanes stay simulated unless --live (ANTHROPIC_API_KEY) or --live deepseek (DEEPSEEK_API_KEY) is enabled.",
       "",
     ].join("\n"),
   );

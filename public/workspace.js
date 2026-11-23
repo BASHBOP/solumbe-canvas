@@ -1,0 +1,828 @@
+import { api, el, pref } from "/dom.js";
+import { renderDoc } from "/viewer.js";
+
+const byId = (id) => document.getElementById(id);
+const runs = new Map();
+const tasks = new Map();
+const pendingWrites = new Map();
+let taskDetail = null;
+let eventCursor = 0;
+let pollingTasks = false;
+let busyTask = false;
+let storage = null;
+const phases = {
+  received: "Preparing context",
+  classify: "Reading the request",
+  context: "Context prepared",
+  capability: "Capability selected",
+  route: "Ready to start",
+  execute: "Analysis available",
+  validate: "Output shape checked",
+  result: "Analysis finished",
+};
+const terminal = ["done", "failed", "cancelled"];
+let selected = null;
+let tab = "activity";
+let health = null;
+let files = [];
+let changesVersion = 0;
+let changesCache = "";
+let documentOpen = false;
+let sidebarOpen = window.innerWidth >= 1000 && pref.get("workspace-sidebar") !== "closed";
+
+function button(label, action, className = "") {
+  const node = el("button", className, label);
+  node.type = "button";
+  node.addEventListener("click", action);
+  return node;
+}
+
+function error(message) {
+  byId("action-error").hidden = !message;
+  byId("action-error").textContent = message;
+}
+
+async function post(url, body, method = "POST") {
+  const semantic = { ...body };
+  delete semantic.mutationId;
+  delete semantic.version;
+  const retryKey = body.mutationId ? `${method}:${url}:${JSON.stringify(semantic)}` : null;
+  if (retryKey) {
+    if (pendingWrites.has(retryKey)) body = pendingWrites.get(retryKey);
+    else pendingWrites.set(retryKey, body);
+  }
+  const response = await fetch(url, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const result = await response.json();
+  if (retryKey) pendingWrites.delete(retryKey);
+  if (!response.ok || result.ok === false) throw new Error(result.error ?? result.reason ?? `Request failed (${response.status})`);
+  return result;
+}
+
+function root(run = currentRun()) {
+  if (run?.task) {
+    const execution = [...run.detail.runs].reverse().find((item) => item.purpose === "execution" && item.outcome?.worktree);
+    return execution?.outcome.workspaceId ?? execution?.id ?? "repo";
+  }
+  return run?.agent?.worktree ? run.id : "repo";
+}
+
+function status(run) {
+  if (run.task) {
+    if (run.task.archivedAt) return "Archived · History and changes are preserved";
+    return {
+      draft: run.task.criteria.length ? "Draft saved · Ready to prepare context" : "Draft saved · Add acceptance criteria",
+      ready: "Context ready · Choose your next step",
+      running: run.agent ? "Agent working" : "Preparing context",
+      blocked: run.task.blockedReason ?? "Needs attention",
+      review: "Ready to review · Project checks and acceptance are separate",
+      done: "Accepted",
+      cancelled: "Cancelled · Changes are preserved",
+    }[run.task.state];
+  }
+  if (run.agent) {
+    if (run.agent.phase === "done") return "Agent finished · Review changes and run project checks";
+    if (run.agent.phase === "failed") return "Agent failed · Your changes are preserved";
+    if (run.agent.phase === "cancelled") return "Cancelled · Your changes are preserved";
+    return "Agent working";
+  }
+  if (run.failed) return "Analysis needs attention";
+  if (run.done) return run.stages.get("execute")?.kind === "simulated" ? "Context ready · Execution is simulated" : "Context ready";
+  return phases[run.latest?.stage] ?? "Preparing context";
+}
+
+function setSidebar(open) {
+  sidebarOpen = open;
+  document.body.classList.toggle("sidebar-closed", !open);
+  byId("sidebar-toggle").setAttribute("aria-expanded", String(open));
+  byId("sidebar-scrim").hidden = !open || window.innerWidth >= 1000;
+  if (window.innerWidth >= 1000) pref.set("workspace-sidebar", open ? "open" : "closed");
+}
+
+async function pick(id) {
+  selected = id;
+  taskDetail = null;
+  pref.set("workspace-task", tasks.has(id) ? id : "");
+  documentOpen = false;
+  changesCache = "";
+  error("");
+  render();
+  if (window.innerWidth < 1000) setSidebar(false);
+  if (tasks.has(id)) {
+    try {
+      const detail = await api(`/tasks/${id}`);
+      if (selected !== id) return;
+      taskDetail = detail;
+      render();
+    } catch (problem) {
+      error(problem.message);
+    }
+  }
+}
+
+function currentRun() {
+  if (!tasks.has(selected)) return runs.get(selected);
+  const detail = taskDetail?.task.id === selected ? taskDetail : { task: tasks.get(selected), messages: [], runs: [], stages: [] };
+  const latest = detail.runs.at(-1);
+  const context = [...detail.runs].reverse().find((run) => run.purpose === "context");
+  const events = detail.stages.filter((stage) => [latest?.id, context?.id].includes(stage.id));
+  const stageMap = new Map(events.filter((stage) => stage.stage !== "agent").map((stage) => [stage.stage, stage]));
+  let agent = null;
+  if (latest?.purpose === "execution") {
+    const phases = { queued: "preparing", running: "running", succeeded: "done", cancelled: "cancelled", interrupted: "failed", failed: "failed" };
+    agent = { ...latest.outcome, phase: phases[latest.status] };
+  }
+  return {
+    id: latest?.id ?? selected,
+    task: detail.task,
+    detail,
+    request: detail.task.request,
+    stages: stageMap,
+    events,
+    agent,
+    pick: context?.context.pick,
+    contextStale: Boolean(context && context.input.revision !== detail.task.revision),
+    done: ["ready", "review", "done"].includes(detail.task.state),
+    failed: detail.task.state === "blocked",
+  };
+}
+
+function listRequests() {
+  const container = byId("requests");
+  const search = byId("request-search").value.trim().toLowerCase();
+  const archived = byId("task-filter").value === "archived";
+  const visible = [...tasks.values()].filter((task) => Boolean(task.archivedAt) === archived && `${task.title} ${task.request}`.toLowerCase().includes(search));
+  container.replaceChildren();
+  for (const [label, finished] of [
+    [archived ? "Archived" : "Active", false],
+    ["Completed", true],
+  ]) {
+    const group = visible.filter((task) => (task.state === "done") === finished);
+    if (!group.length) continue;
+    if (finished) container.append(el("div", "group-label", label));
+    for (const task of group) {
+      const item = button("", () => pick(task.id), "request-item");
+      item.setAttribute("aria-current", String(task.id === selected));
+      item.append(el("span", null, task.title), el("small", null, status({ task }).split(" · ")[0]));
+      container.append(item);
+    }
+  }
+  if (!visible.length) container.append(el("p", "quiet", search ? "No matching tasks." : archived ? "No archived tasks." : "Your tasks will appear here."));
+  const observations = [...runs.values()].reverse().filter((run) => run.request.toLowerCase().includes(search));
+  if (observations.length) {
+    const group = el("details", "unassigned");
+    group.append(el("summary", null, `Unassigned activity (${observations.length})`));
+    for (const run of observations) group.append(button(run.request, () => pick(run.id), "request-item"));
+    container.append(group);
+  }
+}
+
+async function refreshTasks(force = false) {
+  if (pollingTasks) return;
+  pollingTasks = true;
+  try {
+    const events = await api("/task-events", { after: String(eventCursor), limit: "500" });
+    if (!force && !events.events.length && !events.reset) return;
+    eventCursor = events.reset ? 0 : events.cursor;
+    const listing = await api("/tasks", { archived: "true", limit: "200" });
+    let page = listing;
+    const rows = [...listing.tasks];
+    while (page.nextOffset != null) {
+      page = await api("/tasks", { archived: "true", limit: "200", offset: String(page.nextOffset) });
+      rows.push(...page.tasks);
+    }
+    tasks.clear();
+    for (const task of rows) tasks.set(task.id, task);
+    eventCursor = listing.cursor;
+    if (tasks.has(selected)) {
+      const taskId = selected;
+      const detail = await api(`/tasks/${taskId}`);
+      if (selected === taskId) taskDetail = detail;
+    }
+    render();
+  } catch (problem) {
+    error(problem.message);
+  } finally {
+    pollingTasks = false;
+  }
+}
+
+async function taskAction(action, values = {}, method = "POST") {
+  const taskId = selected;
+  const task = currentRun()?.task;
+  if (!task) return;
+  busyTask = true;
+  error("");
+  renderHeader(currentRun());
+  try {
+    const result = await post(
+      `/tasks/${taskId}${action ? `/${action}` : ""}`,
+      { ...values, version: task.version, mutationId: window.crypto.randomUUID() },
+      method,
+    );
+    if (selected === taskId) {
+      taskDetail = result;
+      tasks.set(taskId, result.task);
+    }
+    await refreshTasks(true);
+    return result;
+  } catch (problem) {
+    await refreshTasks(true);
+    error(problem.message);
+    throw problem;
+  } finally {
+    busyTask = false;
+    render();
+  }
+}
+
+function runTaskAction(action) {
+  taskAction(action).catch(() => {});
+}
+
+function setTab(next, focus = false) {
+  tab = next;
+  documentOpen = false;
+  for (const node of document.querySelectorAll("[data-tab]")) {
+    const current = node.dataset.tab === tab;
+    node.setAttribute("aria-selected", String(current));
+    node.tabIndex = current ? 0 : -1;
+    if (current && focus) node.focus();
+  }
+  render();
+}
+
+async function agentAction(run, action) {
+  error("");
+  const actionButton = byId("request-action").querySelector("button");
+  if (actionButton) actionButton.disabled = true;
+  try {
+    await post(`/runs/${run.id}/${action}`, action === "launch" ? { agent: run.pick.agent } : {});
+  } catch (problem) {
+    error(problem.message);
+    if (selected === run.id) renderHeader(run);
+  }
+}
+
+function renderHeader(run) {
+  byId("request-title").textContent = run.task?.title ?? run.request;
+  byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
+  byId("request-source").hidden = !byId("request-source").textContent;
+  byId("task-options-open").hidden = !run.task;
+  byId("request-status").textContent = status(run);
+  const actions = byId("request-action");
+  actions.replaceChildren();
+  if (run.task) {
+    const task = run.task;
+    if (!task.archivedAt && ["draft", "ready", "blocked", "cancelled"].includes(task.state) && !task.criteria.length)
+      actions.append(
+        button(
+          "Define success",
+          () => {
+            openTaskSettings();
+            byId("task-criteria-input").focus();
+          },
+          "primary",
+        ),
+      );
+    else if (!task.archivedAt && ["draft", "blocked", "cancelled"].includes(task.state))
+      actions.append(button("Prepare context", () => runTaskAction("prepare"), "primary"));
+    else if (!task.archivedAt && task.state === "ready" && health?.agents?.enabled && run.pick)
+      actions.append(button(`Start ${run.pick.label ?? run.pick.agent}`, () => runTaskAction("launch"), "primary"));
+    else if (task.state === "running" && run.agent) actions.append(button("Cancel", () => runTaskAction("cancel")));
+    else if (!task.archivedAt && task.state === "review" && tab === "changes") {
+      const latest = run.detail.checks?.at(-1);
+      const passed = latest?.verdict === "passed" && latest.run_id === run.id && latest.evidence.revision === task.revision;
+      actions.append(button(passed ? "Accept changes" : "Run project checks", () => runTaskAction(passed ? "accept" : "validate"), "primary"));
+    } else if (!task.archivedAt && task.state === "done") actions.append(button("Reopen task", () => runTaskAction("reopen")));
+    else if (task.state === "review") actions.append(button("Review changes", () => setTab("changes"), "primary"));
+    else if (!task.archivedAt && task.state === "ready" && tab === "context" && !run.detail.runs.some((item) => item.purpose === "execution"))
+      actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
+    else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
+    for (const node of actions.querySelectorAll("button")) node.disabled = (busyTask && task.state !== "running") || storage?.healthy === false;
+    return;
+  }
+  if (run.agent && !terminal.includes(run.agent.phase)) {
+    actions.append(button("Cancel", () => agentAction(run, "cancel")));
+  } else if (run.agent && terminal.includes(run.agent.phase)) {
+    actions.append(button("Review changes", () => setTab("changes"), "primary"));
+  } else if (run.done && !run.failed && run.pick && health?.agents?.enabled) {
+    const launch = button(`Start ${run.pick.label ?? run.pick.agent}`, () => agentAction(run, "launch"), "primary");
+    launch.disabled = health.agents.available?.[run.pick.agent] === false;
+    actions.append(launch);
+  } else if (run.done) {
+    actions.append(button("Inspect context", () => setTab("context"), "primary"));
+  }
+}
+
+function renderActivity(run) {
+  const panel = byId("panel-activity");
+  const scroll = byId("main").scrollTop;
+  panel.replaceChildren();
+  const execution = run.stages.get("execute");
+  if (run.task && run.agent) panel.append(el("span", "provenance", "Agent output"));
+  else if (run.task && run.stages.has("context")) panel.append(el("span", "provenance", "Repository context · Deterministic"));
+  else if (execution)
+    panel.append(
+      el(
+        "span",
+        "provenance",
+        execution.kind === "simulated" ? "Simulation · no execution" : execution.kind === "model" ? "Model output" : "Deterministic analysis",
+      ),
+    );
+  const result = run.agent?.result ?? (run.task ? null : execution?.data?.output?.text);
+  const latestStep = run.events.filter((event) => event.stage === "agent" && event.data.step).at(-1)?.data.step;
+  const summary =
+    result ??
+    run.agent?.error ??
+    (run.task?.state === "draft"
+      ? run.task.criteria.length
+        ? "Ready to prepare repository context."
+        : "What would make this task complete?"
+      : run.task?.state === "blocked"
+        ? run.task.blockedReason
+        : run.agent && !terminal.includes(run.agent.phase)
+          ? (latestStep?.label ?? "The agent is working in its own worktree.")
+          : run.done
+            ? "Repository context is ready to inspect."
+            : "Solumbe is preparing the repository context for this request.");
+  panel.append(el("div", "activity-summary", summary));
+  const caption =
+    run.agent?.phase === "done"
+      ? "Agent completion is separate from project validation and human acceptance."
+      : !run.task && execution?.kind === "simulated"
+        ? "No code was changed by this execution lane. Start an agent to work on the request."
+        : "The Context tab contains the files and scope identified by Solumbe.";
+  if (!run.task || run.agent?.phase === "done") panel.append(el("p", "activity-caption", caption));
+  const useful = run.events
+    .filter(
+      (event) =>
+        event.status === "error" || ["received", "context", "result"].includes(event.stage) || (event.stage === "agent" && terminal.includes(event.data.phase)),
+    )
+    .slice(-8);
+  const activity = el("section", "activity-section");
+  activity.append(el("h3", null, "Recent activity"));
+  for (const event of useful) {
+    const row = el("div", "activity-row");
+    const label =
+      event.status === "error"
+        ? (event.data.error ?? `${event.stage} failed`)
+        : event.stage === "agent"
+          ? `Agent ${event.data.phase === "done" ? "finished" : event.data.phase}`
+          : phases[event.stage];
+    row.append(
+      el("span", event.status === "error" ? "failed" : null, label),
+      el("small", null, new Date(event.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
+    );
+    activity.append(row);
+  }
+  if (useful.length) panel.append(activity);
+  if (run.detail?.messages.length) {
+    const conversation = el("details", "output-details");
+    conversation.append(el("summary", null, `Conversation · ${run.detail.messages.length} message${run.detail.messages.length === 1 ? "" : "s"}`));
+    for (const message of run.detail.messages) {
+      const item = el("section", "conversation-message");
+      item.append(el("h3", null, message.role === "user" ? "You" : message.role === "assistant" ? "Agent" : "Workspace"), el("p", null, message.body));
+      conversation.append(item);
+    }
+    panel.append(conversation);
+  }
+  const screenshots = run.agent?.evidence ?? [];
+  if (screenshots.length) {
+    const evidence = el("section", "activity-section");
+    evidence.append(el("h3", null, "Screenshots"));
+    for (const shot of screenshots)
+      evidence.append(button(shot.name, () => openDoc({ kind: "image", src: `/runs/${run.id}/evidence/${shot.name}`, path: shot.name }), "file-row"));
+    panel.append(evidence);
+  }
+  byId("main").scrollTop = scroll;
+}
+
+function renderContext(run) {
+  const panel = byId("panel-context");
+  panel.replaceChildren();
+  const request = el("section", "context-block");
+  request.append(el("h3", null, "Request"), el("p", null, run.request));
+  if (run.contextStale)
+    request.append(el("p", "quiet", "The task instructions changed after this context was prepared. Prepare context again before starting an agent."));
+  if (run.request !== run.task?.title || run.contextStale) panel.append(request);
+  if (run.task) {
+    const criteria = el("section", "context-block");
+    criteria.append(el("h3", null, "Acceptance criteria"));
+    if (run.task.criteria.length) {
+      const list = el("ul");
+      for (const item of run.task.criteria) list.append(el("li", null, item));
+      criteria.append(list);
+    } else criteria.append(el("p", "quiet", "Define what success looks like in Task settings."));
+    panel.append(criteria);
+    const prepared = [...run.detail.runs].reverse().find((item) => item.purpose === "context");
+    if (prepared?.context.snapshot) {
+      const evidence = el("details", "event-details");
+      evidence.append(el("summary", null, "Context evidence"), el("pre", null, JSON.stringify(prepared.context.snapshot, null, 2)));
+      if (!run.task.archivedAt && run.task.state === "ready") {
+        evidence.append(button("Refresh context", () => runTaskAction("prepare")));
+        if (health?.agents?.enabled && !run.detail.runs.some((item) => item.purpose === "execution"))
+          evidence.append(button("Accept analysis", () => runTaskAction("accept-analysis")));
+      }
+      panel.append(evidence);
+    }
+  }
+  const context = run.stages.get("context")?.data;
+  const files = context?.topFiles ?? context?.summary?.topFiles ?? [];
+  const candidates = el("section", "context-block");
+  candidates.append(el("h3", null, "Relevant files"));
+  for (const file of files) {
+    const path = typeof file === "string" ? file : file.path;
+    if (path) candidates.append(button(path, () => openDoc({ kind: "file", root: root(run), path }), "file-row"));
+  }
+  if (!files.length) candidates.append(el("p", "quiet", context ? "Solumbe did not rank relevant files for this request." : "Context is being prepared."));
+  panel.append(candidates);
+  if (run.pick) {
+    const agent = el("section", "context-block");
+    agent.append(el("h3", null, "Suggested agent"), el("p", null, `${run.pick.label ?? run.pick.agent} · ${run.pick.why ?? "Selected by Solumbe routing"}`));
+    if (run.task?.state === "ready" && !run.task.archivedAt && health?.agents?.enabled) {
+      const other = run.pick.agent === "codex" ? "claude" : "codex";
+      if (health.agents.available?.[other])
+        agent.append(
+          button(`Start with ${other === "claude" ? "Claude Code" : "Codex"} instead`, () => taskAction("launch", { agent: other }).catch(() => {})),
+        );
+    }
+    panel.append(agent);
+  }
+}
+
+async function renderChanges(run) {
+  const token = ++changesVersion;
+  const selectedRoot = root(run);
+  const panel = byId("panel-changes");
+  try {
+    const answer = await api("/workspace/changes", { root: selectedRoot });
+    if (token !== changesVersion || selected !== (run.task?.id ?? run.id) || tab !== "changes" || documentOpen) return;
+    const check = run.detail?.checks?.at(-1);
+    const serialized = JSON.stringify([selectedRoot, run.id, answer, check, run.task?.state]);
+    if (serialized === changesCache) return;
+    changesCache = serialized;
+    panel.replaceChildren(el("p", "quiet", selectedRoot === "repo" ? "Main checkout · Changes against HEAD" : "Agent worktree · Changes against HEAD"));
+    if (run.task?.state === "review") {
+      const commands = run.detail.runs.at(-1)?.input.context?.commands ?? [];
+      panel.append(
+        el(
+          "p",
+          "quiet",
+          commands.length
+            ? `Required checks · ${commands.map((command) => command.join(" ")).join(", ")}`
+            : "No project checks were captured. Configure checks and prepare context again.",
+        ),
+      );
+    }
+    if (check) {
+      const details = el("details", "event-details");
+      details.append(el("summary", null, `Project checks · ${check.verdict}`), el("pre", null, JSON.stringify(check.evidence, null, 2)));
+      panel.append(details);
+      if (!run.task.archivedAt && run.task.state === "review" && check.verdict === "passed")
+        panel.append(button("Run checks again", () => runTaskAction("validate")));
+    }
+    if (!answer.files.length) panel.append(el("p", "doc-note", "No changes against HEAD."));
+    for (const file of answer.files) {
+      const row = button("", () => openDoc({ kind: "diff", root: selectedRoot, path: file.path, status: file.status }), "file-row");
+      row.append(el("span", "file-status", file.status), el("span", "file-path", file.path));
+      if (typeof file.added === "number") row.append(el("span", "file-count", `+${file.added} −${file.deleted ?? 0}`));
+      panel.append(row);
+    }
+  } catch (problem) {
+    if (token === changesVersion && selected === (run.task?.id ?? run.id)) panel.replaceChildren(el("p", "failed", problem.message));
+  }
+}
+
+function render() {
+  listRequests();
+  const run = currentRun();
+  byId("send").textContent = run?.task ? "Save instructions" : "Create task";
+  byId("composer-caption").textContent = run?.task
+    ? run.task.state === "running"
+      ? "Saved for the next attempt"
+      : "Instructions stay with this task"
+    : "Create a task, then prepare its context";
+  byId("request").placeholder = run?.task ? "Add instructions to this task…" : "Describe what you want to work on…";
+  byId("ask").hidden = Boolean(run?.task?.archivedAt);
+  byId("welcome").hidden = Boolean(run);
+  byId("request-view").hidden = !run || documentOpen;
+  byId("document-view").hidden = !documentOpen;
+  if (!run) return;
+  renderHeader(run);
+  for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab;
+  if (documentOpen) return;
+  if (tab === "activity") renderActivity(run);
+  if (tab === "context") renderContext(run);
+  if (tab === "changes") renderChanges(run);
+}
+
+function openDoc(doc) {
+  documentOpen = true;
+  byId("welcome").hidden = true;
+  byId("request-view").hidden = true;
+  byId("document-view").hidden = false;
+  renderDoc(doc, byId("document-content"), { open: openDoc, rootLabel: (id) => (id === "repo" ? "Main checkout" : "Agent worktree") });
+  if (window.innerWidth < 1000) setSidebar(false);
+}
+
+function applyEvent(event) {
+  if (event.source === "task") return;
+  let run = runs.get(event.id);
+  if (!run) {
+    run = { id: event.id, request: "Earlier request", stages: new Map(), events: [], agent: null, done: false, failed: false };
+    runs.set(event.id, run);
+  }
+  run.events.push(event);
+  if (run.events.length > 500) run.events.shift();
+  run.latest = event;
+  if (event.stage === "received") run.request = event.data.request ?? run.request;
+  if (event.stage === "route") run.pick = event.data.agent;
+  if (event.stage === "agent") {
+    run.agent = { ...run.agent, ...event.data, phase: event.data.phase === "step" ? "running" : event.data.phase };
+  } else {
+    run.stages.set(event.stage, event);
+  }
+  if (event.stage === "result") run.done = true;
+  if (event.status === "error") run.failed = true;
+  listRequests();
+  if (selected === event.id) render();
+}
+
+function openDialog(id) {
+  const dialog = byId(id);
+  if (!dialog.open) dialog.showModal();
+}
+
+function details() {
+  const run = currentRun();
+  const panel = byId("details-content");
+  panel.replaceChildren();
+  if (!run) panel.append(el("p", "doc-note", "Select a request to inspect its recorded events."));
+  for (const event of run?.events ?? []) {
+    const item = el("details", "event-details");
+    const latency = typeof event.latencyMs === "number" ? `${Math.round(event.latencyMs)} ms` : "duration not measured";
+    item.append(el("summary", null, `${event.stage} · ${event.kind} · ${event.status} · ${latency}`), el("pre", null, JSON.stringify(event, null, 2)));
+    panel.append(item);
+  }
+  openDialog("details");
+}
+
+function newRequest() {
+  selected = null;
+  taskDetail = null;
+  pref.set("workspace-task", "");
+  documentOpen = false;
+  error("");
+  render();
+  if (window.innerWidth < 1000) setSidebar(false);
+  byId("request").focus();
+}
+
+function commands() {
+  const query = byId("command-search").value.trim().toLowerCase();
+  const panel = byId("command-results");
+  panel.replaceChildren();
+  const choices = [
+    ["New task", newRequest],
+    ["Open file", openFiles],
+    ["Settings", () => openDialog("settings")],
+    ["Details", details],
+    ...[...tasks.values()].map((task) => [task.title, () => pick(task.id)]),
+    ...[...runs.values()].reverse().map((run) => [run.request, () => pick(run.id)]),
+  ];
+  for (const [label, action] of choices.filter(([label]) => label.toLowerCase().includes(query)).slice(0, 30)) {
+    panel.append(
+      button(label, () => {
+        byId("search").close();
+        action();
+      }),
+    );
+  }
+  if (!panel.children.length) panel.append(el("p", "doc-note", "No matching requests or commands."));
+}
+
+function drawFiles() {
+  const query = byId("file-search").value.trim().toLowerCase();
+  const panel = byId("file-results");
+  panel.replaceChildren();
+  for (const file of files.filter((file) => file.path.toLowerCase().includes(query)).slice(0, 100)) {
+    panel.append(
+      button(file.path, () => {
+        byId("files").close();
+        openDoc({ kind: "file", root: root(), path: file.path });
+      }),
+    );
+  }
+  if (!panel.children.length) panel.append(el("p", "doc-note", "No matching files."));
+}
+
+async function openFiles() {
+  openDialog("files");
+  byId("file-results").replaceChildren(el("p", "doc-note", "Loading files…"));
+  try {
+    const answer = await api("/workspace/tree", { root: root() });
+    files = answer.files.map((path) => ({ path }));
+    drawFiles();
+  } catch (problem) {
+    byId("file-results").replaceChildren(el("p", "failed", problem.message));
+  }
+}
+
+byId("ask").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = byId("request");
+  const text = input.value.trim();
+  if (!text) return;
+  error("");
+  byId("send").disabled = true;
+  try {
+    if (currentRun()?.task) await taskAction("messages", { body: text });
+    else {
+      const outcome = await post("/tasks", { request: text, mutationId: window.crypto.randomUUID() });
+      tasks.set(outcome.task.id, outcome.task);
+      await pick(outcome.task.id);
+    }
+    input.value = "";
+  } catch (problem) {
+    error(problem.message);
+  } finally {
+    byId("send").disabled = false;
+  }
+});
+byId("request-search").addEventListener("input", listRequests);
+byId("task-filter").addEventListener("change", listRequests);
+byId("sidebar-toggle").addEventListener("click", () => setSidebar(!sidebarOpen));
+byId("sidebar-scrim").addEventListener("click", () => setSidebar(false));
+byId("new-request").addEventListener("click", newRequest);
+byId("details-open").addEventListener("click", details);
+byId("settings-open").addEventListener("click", () => openDialog("settings"));
+byId("file-open").addEventListener("click", openFiles);
+byId("document-back").addEventListener("click", () => {
+  documentOpen = false;
+  render();
+});
+byId("search-open").addEventListener("click", () => {
+  commands();
+  openDialog("search");
+});
+byId("command-search").addEventListener("input", commands);
+byId("file-search").addEventListener("input", drawFiles);
+for (const node of document.querySelectorAll("[data-close]")) node.addEventListener("click", () => byId(node.dataset.close).close());
+for (const node of document.querySelectorAll("[data-tab]")) node.addEventListener("click", () => setTab(node.dataset.tab));
+byId("tabs").addEventListener("keydown", (event) => {
+  const names = ["activity", "changes", "context"];
+  const index = names.indexOf(tab);
+  const next =
+    event.key === "ArrowRight" ? (index + 1) % 3 : event.key === "ArrowLeft" ? (index + 2) % 3 : event.key === "Home" ? 0 : event.key === "End" ? 2 : null;
+  if (next === null) return;
+  event.preventDefault();
+  setTab(names[next], true);
+});
+const appearance = byId("appearance");
+appearance.value = document.documentElement.dataset.appearance;
+appearance.addEventListener("change", async () => {
+  pref.set("appearance", appearance.value);
+  window.dispatchEvent(new window.CustomEvent("canvas:appearance", { detail: appearance.value }));
+  try {
+    await post("/settings", { values: { appearance: appearance.value } });
+    byId("settings-error").textContent = "";
+  } catch (problem) {
+    byId("settings-error").textContent = `Appearance changed for this window but could not be saved: ${problem.message}`;
+  }
+});
+byId("online-analysis").addEventListener("change", async (event) => {
+  const input = event.target;
+  try {
+    await post("/settings", { values: { online: input.checked } });
+    await refreshHealth();
+    byId("settings-error").textContent = "";
+  } catch (problem) {
+    input.checked = !input.checked;
+    byId("settings-error").textContent = problem.message;
+  }
+});
+function openTaskSettings() {
+  const task = currentRun()?.task;
+  if (!task) return;
+  byId("task-title-input").value = task.title;
+  byId("task-criteria-input").value = task.criteria.join("\n");
+  byId("task-archive").textContent = task.archivedAt ? "Restore task" : "Archive task";
+  byId("task-settings-error").textContent = "";
+  openDialog("task-settings");
+}
+byId("task-options-open").addEventListener("click", openTaskSettings);
+byId("task-settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const task = currentRun().task;
+    const criteria = byId("task-criteria-input")
+      .value.split("\n")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const values = { title: byId("task-title-input").value };
+    if (JSON.stringify(criteria) !== JSON.stringify(task.criteria)) values.criteria = criteria;
+    await taskAction("", values, "PATCH");
+    byId("task-settings").close();
+  } catch (problem) {
+    byId("task-settings-error").textContent = problem.message;
+  }
+});
+byId("task-archive").addEventListener("click", async () => {
+  try {
+    await taskAction("", { archived: !currentRun().task.archivedAt }, "PATCH");
+    byId("task-settings").close();
+  } catch (problem) {
+    byId("task-settings-error").textContent = problem.message;
+  }
+});
+byId("storage-export").addEventListener("click", async () => {
+  try {
+    const result = await post("/storage", { action: "export" });
+    byId("settings-error").textContent = `Export saved to ${result.file}`;
+  } catch (problem) {
+    byId("settings-error").textContent = problem.message;
+  }
+});
+byId("storage-backup").addEventListener("click", async () => {
+  try {
+    const result = await post("/storage", { action: "backup" });
+    byId("storage-status").textContent = `Backup saved: ${result.name}`;
+  } catch (problem) {
+    byId("settings-error").textContent = problem.message;
+  }
+});
+document.addEventListener("keydown", (event) => {
+  const modifier = event.metaKey || event.ctrlKey;
+  if (!modifier || event.altKey || document.querySelector("dialog[open]")) return;
+  if (event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    commands();
+    openDialog("search");
+  }
+  if (event.key.toLowerCase() === "b" && !event.shiftKey) {
+    event.preventDefault();
+    setSidebar(!sidebarOpen);
+  }
+});
+if (!navigator.platform.startsWith("Mac")) byId("search-open").querySelector("kbd").textContent = "Ctrl K";
+window.addEventListener("resize", () => setSidebar(window.innerWidth >= 1000 ? pref.get("workspace-sidebar") !== "closed" : false));
+
+async function refreshHealth() {
+  try {
+    health = await api("/health");
+    byId("repo").textContent = `${health.repo.split(/[/\\]/).at(-1)}${health.branch ? ` / ${health.branch}` : ""}`;
+    byId("analysis-mode").textContent = health.online ? "Model-assisted analysis" : "Local analysis";
+    byId("settings-analysis").textContent = health.online
+      ? "Model-assisted analysis is enabled for this server. Routing may call an external model."
+      : "Repository analysis runs locally. An explicitly launched coding agent may use its own model provider.";
+    storage = await api("/storage");
+    byId("online-analysis").checked = health.online;
+    if (!storage.healthy) byId("connection").textContent = "Could not save · Open Settings";
+    else if (health.dropped?.appends) byId("connection").textContent = "JSONL export incomplete · Tasks saved";
+    else byId("connection").textContent = storage.durable ? "Connected · Saved" : "Connected · In-memory session";
+    byId("storage-status").textContent = storage.healthy
+      ? `${storage.durable ? "SQLite history" : "In-memory test session"} · ${Math.ceil((storage.bytes ?? 0) / 1024)} KB`
+      : storage.error;
+    byId("storage-backup").disabled = !storage.durable || !storage.healthy;
+    byId("storage-export").disabled = !storage.durable || !storage.healthy;
+    if (currentRun()) renderHeader(currentRun());
+  } catch {
+    byId("connection").textContent = "Disconnected · Reconnecting";
+  }
+}
+const stream = new EventSource("/events");
+stream.addEventListener("message", (event) => {
+  try {
+    applyEvent(JSON.parse(event.data));
+  } catch {
+    error("An event could not be displayed. Open Details to inspect the recorded history.");
+  }
+});
+stream.addEventListener("error", () => {
+  byId("connection").textContent = "Disconnected · Reconnecting";
+});
+stream.addEventListener("open", refreshHealth);
+window.setInterval(() => {
+  if (document.visibilityState !== "visible") return;
+  refreshHealth();
+  if (selected && tab === "changes" && !documentOpen) renderChanges(currentRun());
+}, 5000);
+window.setInterval(() => {
+  if (document.visibilityState === "visible") refreshTasks();
+}, 1000);
+setSidebar(sidebarOpen);
+render();
+refreshHealth();
+refreshTasks(true).then(async () => {
+  const saved = pref.get("workspace-task");
+  if (!selected && tasks.has(saved)) await pick(saved);
+});
+api("/settings")
+  .then(({ settings }) => {
+    appearance.value = settings.appearance;
+    pref.set("appearance", settings.appearance);
+    window.dispatchEvent(new window.CustomEvent("canvas:appearance", { detail: settings.appearance }));
+  })
+  .catch((problem) => {
+    byId("settings-error").textContent = problem.message;
+  });

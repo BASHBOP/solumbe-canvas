@@ -1,4 +1,5 @@
 node_modules
+.playwright-mcp
 package-lock.json
 .solumbe
 src-tauri/target

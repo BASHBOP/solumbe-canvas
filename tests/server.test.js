@@ -136,7 +136,13 @@ test("the canvas page and its assets are served", async () => {
   await withServer(async ({ url }) => {
     const page = await fetch(url);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /Solumbe Realtime Canvas/);
+    const html = await page.text();
+    assert.match(html, /Solumbe Canvas/);
+    assert.match(html, /workspace\.css/);
+    assert.doesNotMatch(html, /id="flow"/);
+
+    const diagnostics = await fetch(`${url}/diagnostics`);
+    assert.match(await diagnostics.text(), /id="flow"/);
 
     const styles = await fetch(`${url}/canvas.css`);
     assert.equal(styles.status, 200);

@@ -23,6 +23,7 @@ import {
   transcriptExcerpt,
 } from "../src/agents.js";
 import { EventBus } from "../src/bus.js";
+import { runGit } from "../src/git.js";
 import { invalidReason } from "../src/schema.js";
 
 const ctx = (/** @type {any} */ summary) => ({ summary: { candidates: 2, riskPaths: [], ...summary } });
@@ -275,6 +276,31 @@ const managerWith = (/** @type {any} */ overrides) => {
   });
   return { bus, manager, gitCalls, spawned };
 };
+
+test("a later task attempt preserves earlier worktree edits across agent manager restart", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-continue-"));
+  const repo = path.join(root, "repo");
+  fs.mkdirSync(repo);
+  try {
+    await runGit(["init", "-q"], repo);
+    await runGit(["-c", "user.email=canvas@example.invalid", "-c", "user.name=Canvas Test", "commit", "--allow-empty", "-qm", "base"], repo);
+    const manager = () => managerWith({ child: () => fakeChild([]), options: { repo, git: runGit, worktreeRoot: path.join(root, "trees") } });
+    const first = manager();
+    const id = "run_task_" + "a".repeat(32);
+    const launch = await first.manager.launch({ id, request: "First edit", agent: "codex" });
+    assert.ok(launch.ok);
+    await waitFor(first.bus, (events) => events.some((e) => e.data.phase === "done"));
+    fs.writeFileSync(path.join(launch.worktree, "note.txt"), "previous edit");
+    const later = manager();
+    const next = await later.manager.launch({ id: "run_task_" + "b".repeat(32), workspaceId: id, request: "Continue", agent: "codex" });
+    assert.ok(next.ok);
+    assert.equal(next.worktree, launch.worktree);
+    assert.equal(fs.readFileSync(path.join(later.spawned[0].opts.cwd, "note.txt"), "utf8"), "previous edit");
+    await waitFor(later.bus, (events) => events.some((e) => e.data.phase === "done"));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("a launch publishes preparing, running, each step, then done, all as valid agent records", async () => {
   const lines = [

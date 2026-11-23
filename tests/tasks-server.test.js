@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+
+import { createCanvasServer } from "../src/server/index.js";
+import { fingerprint } from "../src/tasks/fingerprint.js";
+
+const repo = path.resolve("fixtures/sample-repo");
+
+/** @param {string} url @param {string} endpoint @param {any} body @param {string} [method] */
+async function request(url, endpoint, body, method = "POST") {
+  const response = await fetch(`${url}${endpoint}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  return { status: response.status, body: await response.json() };
+}
+
+test("task APIs persist context and conversation across server restart and reject cross-site or stale mutations", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-task-server-"));
+  let server = createCanvasServer({ repo, dataDir });
+  try {
+    let { url } = await server.listen({ port: 0 });
+    const created = await request(url, "/tasks", { request: "explain the session middleware", mutationId: "new-task" });
+    assert.equal(created.status, 200);
+    const taskId = created.body.task.id;
+    const endpoint = `/tasks/${taskId}`;
+    const refusal = await fetch(`${url}${endpoint}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://another.example" },
+      body: JSON.stringify({ body: "must not save" }),
+    });
+    assert.equal(refusal.status, 403);
+    assert.equal((await fetch(`${url}${endpoint}`, { headers: { "sec-fetch-site": "cross-site" } })).status, 403);
+    const stale = await request(url, endpoint, { version: 100, mutationId: "stale", title: "Wrong" }, "PATCH");
+    assert.equal(stale.status, 409);
+    assert.equal((await request(url, endpoint, { version: 1, mutationId: "bypass", state: "done" }, "PATCH")).status, 400);
+    const followup = await request(url, `${endpoint}/messages`, { version: 1, mutationId: "followup", body: "Focus on cookie expiry" });
+    const scoped = await request(
+      url,
+      endpoint,
+      { version: followup.body.task.version, mutationId: "scope", criteria: ["Explain when the cookie expires"] },
+      "PATCH",
+    );
+    const prepare = { version: scoped.body.task.version, mutationId: "prepare" };
+    assert.equal((await request(url, `${endpoint}/prepare`, prepare)).status, 200);
+    let detail;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      detail = await fetch(`${url}${endpoint}`).then((response) => response.json());
+      if (detail.task.state !== "running") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(detail.task.state, "ready");
+    assert.equal(detail.runs.length, 1);
+    assert.equal(detail.runs[0].status, "succeeded");
+    assert.ok(detail.stages.some((stage) => stage.stage === "context"));
+    assert.equal((await request(url, `${endpoint}/prepare`, prepare)).body.replayed, true);
+    assert.equal((await fetch(`${url}${endpoint}`).then((response) => response.json())).runs.length, 1);
+    await request(url, "/settings", { values: { appearance: "dark", online: false } });
+    const events = await fetch(`${url}/task-events?after=0&limit=2`).then((response) => response.json());
+    assert.equal(events.events.length, 2);
+    const resumed = await fetch(`${url}/task-events?after=${events.cursor}`).then((response) => response.json());
+    assert.ok(resumed.events.length > 0);
+    assert.ok(resumed.events.every((event) => event.sequence > events.cursor));
+    await server.close();
+    server = createCanvasServer({ repo, dataDir });
+    ({ url } = await server.listen({ port: 0 }));
+    const restored = await fetch(`${url}${endpoint}`).then((response) => response.json());
+    assert.equal(restored.task.id, taskId);
+    assert.equal(restored.task.state, "ready");
+    assert.equal(restored.messages.length, 2);
+    assert.equal(restored.runs.length, 1);
+    assert.ok(restored.stages.length >= 8);
+    assert.equal((await fetch(`${url}/settings`).then((response) => response.json())).settings.appearance, "dark");
+    const storage = await fetch(`${url}/storage`).then((response) => response.json());
+    assert.equal(storage.durable, true);
+    assert.equal(storage.healthy, true);
+    assert.ok(storage.bytes > 0);
+  } finally {
+    await server.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a storage lock refuses mutations without losing task state and requires visible recovery", async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-task-lock-"));
+  let server = createCanvasServer({ repo, dataDir });
+  let locker;
+  try {
+    let { url } = await server.listen({ port: 0 });
+    const created = await request(url, "/tasks", { request: "Retain this task", mutationId: "create" });
+    locker = new DatabaseSync(path.join(dataDir, "workspace.sqlite"));
+    locker.exec("BEGIN IMMEDIATE");
+    const refused = await request(url, `/tasks/${created.body.task.id}/messages`, { version: 1, mutationId: "locked", body: "Must not appear" });
+    assert.equal(refused.status, 503);
+    locker.exec("ROLLBACK");
+    locker.close();
+    locker = null;
+    const storage = await fetch(`${url}/storage`).then((response) => response.json());
+    assert.equal(storage.healthy, false);
+    assert.match(storage.error, /locked/);
+    assert.equal((await request(url, "/tasks", { request: "Do not claim saved", mutationId: "new" })).status, 503);
+    await server.close();
+    server = createCanvasServer({ repo, dataDir });
+    ({ url } = await server.listen({ port: 0 }));
+    const restored = await fetch(`${url}/tasks/${created.body.task.id}`).then((response) => response.json());
+    assert.equal(restored.task.version, 1);
+    assert.equal(restored.messages.length, 1);
+    assert.equal((await fetch(`${url}/storage`).then((response) => response.json())).healthy, true);
+  } finally {
+    if (locker) {
+      locker.exec("ROLLBACK");
+      locker.close();
+    }
+    await server.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("an unexpected launcher error records a failed attempt instead of leaving a task stuck running", async () => {
+  const agentManager = {
+    status: () => ({ enabled: true, running: 0, available: { claude: true, codex: true } }),
+    launch: async () => {
+      throw new Error("Worktree preparation failed unexpectedly");
+    },
+    stopAll() {},
+  };
+  const server = createCanvasServer({ repo, agentManager });
+  try {
+    const { url } = await server.listen({ port: 0 });
+    const created = await server.tasks.call("createTask", { request: "Fix session expiry", mutationId: "create" });
+    const taskId = created.task.id;
+    const scoped = await server.tasks.call("updateTask", { taskId, version: 1, criteria: ["Verify expiry"], mutationId: "scope" });
+    await server.tasks.call("beginRun", { taskId, version: scoped.task.version, runId: "run_prepared", purpose: "context", input: {}, mutationId: "context" });
+    const ready = await server.tasks.call("finishContext", {
+      taskId,
+      runId: "run_prepared",
+      context: { pick: { agent: "codex" }, summary: {}, snapshot: await fingerprint(repo) },
+    });
+    const launch = await request(url, `/tasks/${taskId}/launch`, { version: ready.task.version, mutationId: "launch" });
+    assert.equal(launch.status, 500);
+    const failed = await fetch(`${url}/tasks/${taskId}`).then((response) => response.json());
+    assert.equal(failed.task.state, "blocked");
+    assert.equal(failed.runs.at(-1).status, "failed");
+    assert.match(failed.task.blockedReason, /preparation failed/);
+    assert.equal((await fetch(`${url}/storage`).then((response) => response.json())).healthy, true);
+  } finally {
+    await server.close();
+  }
+});
+
+test("acceptance requires a real passing check on the current task content and records the human decision", async () => {
+  const checkout = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-checks-"));
+  const git = (...args) => execFileSync("git", args, { cwd: checkout });
+  git("init", "-q");
+  git("-c", "user.name=Canvas Test", "-c", "user.email=canvas@example.invalid", "commit", "--allow-empty", "-qm", "base");
+  const server = createCanvasServer({ repo: checkout, agentManager: { worktree: () => checkout, stopAll() {}, status: () => ({ enabled: true }) } });
+  try {
+    const { url } = await server.listen({ port: 0 });
+    const create = await server.tasks.call("createTask", { request: "Review saved notes", mutationId: "create" });
+    const taskId = create.task.id;
+    const endpoint = `/tasks/${taskId}`;
+    const scoped = await server.tasks.call("updateTask", { taskId, version: 1, criteria: ["Notes remain readable"], mutationId: "scope" });
+    await server.tasks.call("beginRun", { taskId, version: scoped.task.version, runId: "context", purpose: "context", input: {}, mutationId: "context" });
+    const commands = [[process.execPath, "-e", "process.stdout.write('verified')"]];
+    const context = { snapshot: await fingerprint(checkout), commands };
+    const ready = await server.tasks.call("finishContext", { taskId, runId: "context", context });
+    await server.tasks.call("beginRun", { taskId, version: ready.task.version, runId: "agent", purpose: "execution", input: { context }, mutationId: "agent" });
+    await server.tasks.call("recordStage", { eventId: "finished", stage: { id: "agent", stage: "agent", data: { phase: "done", worktree: checkout } } });
+    let detail = await server.tasks.call("getTask", { taskId });
+    const action = (name, id) => request(url, `${endpoint}/${name}`, { version: detail.task.version, mutationId: id });
+    assert.equal((await action("accept", "early")).status, 409);
+    detail = (await action("validate", "check")).body;
+    assert.equal(detail.checks.at(-1).verdict, "passed");
+    assert.equal(detail.checks.at(-1).evidence.results[0].output, "verified");
+    await fs.writeFile(path.join(checkout, "notes.txt"), "a");
+    assert.equal((await action("accept", "stale")).status, 409);
+    const dirty = await fingerprint(checkout);
+    await fs.writeFile(path.join(checkout, "notes.txt"), "b");
+    assert.notEqual((await fingerprint(checkout)).digest, dirty.digest);
+    detail = (await action("validate", "recheck")).body;
+    detail = (await action("accept", "accepted")).body;
+    assert.equal(detail.task.state, "done");
+    assert.equal((await action("reopen", "reopened")).body.task.state, "draft");
+  } finally {
+    await server.close();
+    await fs.rm(checkout, { recursive: true, force: true });
+  }
+});

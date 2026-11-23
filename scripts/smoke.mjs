@@ -9,8 +9,11 @@
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { requiredChecks, runCheck } from "../src/tasks/checks.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = Number(process.env.SMOKE_PORT ?? 7899);
@@ -25,23 +28,38 @@ function bundledNode() {
 
 const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** @param {string} route @param {RequestInit} [options] */
+function request(route, options = {}) {
+  return fetch(url + route, { ...options, headers: { connection: "close", ...options.headers } });
+}
+
 async function main() {
   const node = process.argv[2] ?? bundledNode();
-  const child = spawn(node, [path.join(root, "src", "cli.js"), "serve", "--repo", path.join(root, "fixtures", "sample-repo"), "--port", String(PORT)], {
+  const repo = path.join(root, "fixtures", "sample-repo");
+  const [command] = await requiredChecks(repo);
+  if (!command) throw new Error("The smoke fixture does not declare a project check.");
+  const check = await runCheck(repo, command);
+  if (!check.passed) throw new Error(`The project check failed: ${check.output}`);
+
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-smoke-"));
+  const child = spawn(node, [path.join(root, "src", "cli.js"), "serve", "--repo", repo, "--port", String(PORT)], {
     cwd: root,
-    env: { ...process.env, SOLUMBE_CANVAS_APP: "1" },
+    env: { ...process.env, SOLUMBE_CANVAS_APP: "1", SOLUMBE_CANVAS_DATA_DIR: dataDir },
     stdio: ["pipe", "ignore", "inherit"],
   });
   let exited = false;
-  child.on("exit", () => {
+  let exitDetail = "";
+  let step = "server startup";
+  child.on("exit", (code, signal) => {
     exited = true;
+    exitDetail = ` (server exited: ${signal ?? code})`;
   });
 
   try {
     /** @type {any} */
     let health = null;
     for (let attempt = 0; attempt < 80 && !health && !exited; attempt += 1) {
-      health = await fetch(`${url}/health`)
+      health = await request("/health")
         .then((response) => response.json())
         .catch(() => null);
       if (!health) await sleep(250);
@@ -49,27 +67,46 @@ async function main() {
     if (!health?.ok) throw new Error("the server did not answer /health");
     if (health.app !== true) throw new Error("/health did not report app: true");
 
-    const ingest = await fetch(`${url}/ingest`, {
+    step = "request ingestion";
+    const ingest = await request("/ingest", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ request: "fix the session cookie in auth middleware", source: "smoke" }),
     }).then((response) => response.json());
     if (!ingest.ok || !ingest.id) throw new Error(`/ingest refused the request: ${JSON.stringify(ingest)}`);
 
-    const tree = await fetch(`${url}/workspace/tree`).then((response) => response.json());
+    step = "workspace tree";
+    const tree = await request("/workspace/tree").then((response) => response.json());
     if (!tree.ok || !tree.files.includes("src/auth/session.js"))
       throw new Error(`/workspace/tree did not list the fixture: ${JSON.stringify(tree).slice(0, 200)}`);
 
-    const page = await fetch(`${url}/`).then((response) => response.text());
+    step = "workspace page";
+    const page = await request("/").then((response) => response.text());
     if (!page.includes('id="frame"')) throw new Error("the page was not served");
 
+    step = "durable task";
+    const task = await request("/tasks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ request: "Check the packaged task store", mutationId: "smoke-task" }),
+    }).then((response) => response.json());
+    if (task.task?.state !== "draft" || !fs.existsSync(path.join(dataDir, "workspace.sqlite")))
+      throw new Error("the packaged runtime did not save a draft task");
+
     // Closing stdin is how the app says stop.
+    step = "server shutdown";
     child.stdin.end();
     for (let attempt = 0; attempt < 40 && !exited; attempt += 1) await sleep(250);
     if (!exited) throw new Error("the server was still running 10 seconds after its stdin closed");
-    console.log(`smoke ok: ${path.basename(node)} served ${health.repo}, took a request, listed ${tree.total} files, and stopped when asked`);
+    console.log(
+      `smoke ok: ${path.basename(node)} served ${health.repo}, took a request, listed ${tree.total} files, saved a task, ran a project check, and stopped when asked`,
+    );
+  } catch (error) {
+    throw new Error(`${step}: ${error.cause?.message ?? error.message}${exitDetail}`, { cause: error });
   } finally {
     if (!exited) child.kill();
+    for (let attempt = 0; attempt < 40 && !exited; attempt += 1) await sleep(100);
+    if (exited) fs.rmSync(dataDir, { recursive: true, force: true });
   }
 }
 
