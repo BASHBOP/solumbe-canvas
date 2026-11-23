@@ -369,6 +369,19 @@ test("a non-zero exit is published as failed with the reason", async () => {
   assert.match(events.at(-1).data.error, /quota/);
 });
 
+test("a Codex turn that completes and exits cleanly can recover from a warning event", async () => {
+  const lines = [
+    JSON.stringify({ type: "error", message: "Under-development features enabled: chronicle" }),
+    JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Review complete." } }),
+    JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 5 } }),
+  ];
+  const { bus, manager } = managerWith({ child: () => fakeChild(lines) });
+  await manager.launch({ id: "run_warning", request: "review", agent: "codex" });
+  const events = await waitFor(bus, (all) => all.some((event) => ["done", "failed"].includes(event.data?.phase)));
+  assert.equal(events.at(-1).data.phase, "done");
+  assert.equal(events.at(-1).data.result, "Review complete.");
+});
+
 test("launch refuses an unknown agent, a missing CLI, and too many at once", async () => {
   const { manager } = managerWith({ child: () => fakeChild([], { hold: true }), options: { maxConcurrent: 1 } });
   assert.equal((await manager.launch({ id: "run_a", request: "x", agent: /** @type {any} */ ("cursor") })).status, 400);

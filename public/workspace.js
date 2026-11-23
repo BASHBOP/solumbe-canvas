@@ -1,11 +1,14 @@
 import { api, el, pref } from "/dom.js";
 import { renderDoc } from "/viewer.js";
+import { renderMarkdown } from "/markdown.js";
 
 const byId = (id) => document.getElementById(id);
 const runs = new Map();
 const tasks = new Map();
 const pendingWrites = new Map();
 let taskDetail = null;
+let agentChoice = "";
+const agentLabels = { claude: "Claude Code", codex: "Codex CLI" };
 let eventCursor = 0;
 let pollingTasks = false;
 let busyTask = false;
@@ -72,7 +75,9 @@ function status(run) {
     return {
       draft: run.task.criteria.length ? "Draft saved · Ready to prepare context" : "Draft saved · Add acceptance criteria",
       ready: "Context ready · Choose your next step",
-      running: run.agent ? "Agent working" : "Preparing context",
+      running: run.agent
+        ? `${agentLabels[run.agent.agent] ?? "Coding agent"} ${run.agent.phase === "preparing" ? "is starting" : "is working"}`
+        : "Preparing context",
       blocked: run.task.blockedReason ?? "Needs attention",
       review: "Ready to review · Project checks and acceptance are separate",
       done: "Accepted",
@@ -99,6 +104,7 @@ function setSidebar(open) {
 }
 
 async function pick(id) {
+  if (selected !== id) agentChoice = "";
   selected = id;
   taskDetail = null;
   pref.set("workspace-task", tasks.has(id) ? id : "");
@@ -129,7 +135,11 @@ function currentRun() {
   let agent = null;
   if (latest?.purpose === "execution") {
     const phases = { queued: "preparing", running: "running", succeeded: "done", cancelled: "cancelled", interrupted: "failed", failed: "failed" };
-    agent = { ...latest.outcome, phase: phases[latest.status] };
+    agent = {
+      agent: latest.input?.agent,
+      ...latest.outcome,
+      phase: latest.status === "running" && latest.outcome?.phase === "preparing" ? "preparing" : phases[latest.status],
+    };
   }
   return {
     id: latest?.id ?? selected,
@@ -263,13 +273,62 @@ async function agentAction(run, action) {
   }
 }
 
+function renderTaskLaunch(actions, recommendation, disabled) {
+  const selector = el("select");
+  selector.setAttribute("aria-label", "Coding agent");
+  const available = health.agents.available ?? {};
+  for (const [agent, label] of Object.entries(agentLabels)) {
+    const suffix = available[agent] === false ? " (unavailable)" : agent === recommendation ? " (recommended)" : "";
+    const option = el("option", null, label + suffix);
+    option.value = agent;
+    option.disabled = available[agent] === false;
+    selector.append(option);
+  }
+  const preferred =
+    recommendation && available[recommendation] !== false ? recommendation : Object.keys(agentLabels).find((agent) => available[agent] !== false);
+  selector.value = agentChoice || preferred || recommendation || "";
+  const launch = button("Start agent", () => taskAction("launch", { agent: selector.value }).catch(() => {}), "primary");
+  const syncLaunch = () => {
+    launch.textContent = selector.value ? `Start ${agentLabels[selector.value]}` : "Start agent";
+    launch.disabled = disabled || !selector.value || available[selector.value] === false;
+  };
+  selector.disabled = disabled;
+  selector.addEventListener("change", () => {
+    agentChoice = selector.value;
+    syncLaunch();
+  });
+  syncLaunch();
+  actions.append(selector, launch);
+}
+
+function latestAgentStep(run) {
+  return run.events.findLast((event) => event.id === run.id && event.stage === "agent" && event.data.step)?.data.step;
+}
+
 function renderHeader(run) {
   byId("request-title").textContent = run.task?.title ?? run.request;
   byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
   byId("request-source").hidden = !byId("request-source").textContent;
   byId("task-options-open").hidden = !run.task;
-  byId("request-status").textContent = status(run);
+  const statusText = status(run);
+  const statusNode = byId("request-status");
+  const agentWorking = run.task?.state === "running" && Boolean(run.agent);
+  statusNode.classList.toggle("agent-working", agentWorking);
+  if (statusNode.textContent !== statusText) statusNode.textContent = statusText;
+  const stepNode = byId("request-live-step");
+  const step = agentWorking ? (latestAgentStep(run)?.label ?? "") : "";
+  stepNode.hidden = !step;
+  if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
+  // Leave a native selector in place while someone is choosing an agent.
+  if (
+    actions.contains(document.activeElement) &&
+    document.activeElement.tagName === "SELECT" &&
+    run.task?.state === "ready" &&
+    !busyTask &&
+    storage?.healthy !== false
+  )
+    return;
   actions.replaceChildren();
   if (run.task) {
     const task = run.task;
@@ -286,9 +345,10 @@ function renderHeader(run) {
       );
     else if (!task.archivedAt && ["draft", "blocked", "cancelled"].includes(task.state))
       actions.append(button("Prepare context", () => runTaskAction("prepare"), "primary"));
-    else if (!task.archivedAt && task.state === "ready" && health?.agents?.enabled && run.pick)
-      actions.append(button(`Start ${run.pick.label ?? run.pick.agent}`, () => runTaskAction("launch"), "primary"));
-    else if (task.state === "running" && run.agent) actions.append(button("Cancel", () => runTaskAction("cancel")));
+    else if (!task.archivedAt && task.state === "ready" && health?.agents?.enabled && run.detail.runs.length) {
+      renderTaskLaunch(actions, run.pick?.agent, busyTask || storage?.healthy === false);
+      return;
+    } else if (task.state === "running" && run.agent) actions.append(button("Cancel", () => runTaskAction("cancel")));
     else if (!task.archivedAt && task.state === "review" && tab === "changes") {
       const latest = run.detail.checks?.at(-1);
       const passed = latest?.verdict === "passed" && latest.run_id === run.id && latest.evidence.revision === task.revision;
@@ -330,7 +390,7 @@ function renderActivity(run) {
       ),
     );
   const result = run.agent?.result ?? (run.task ? null : execution?.data?.output?.text);
-  const latestStep = run.events.filter((event) => event.stage === "agent" && event.data.step).at(-1)?.data.step;
+  const latestStep = latestAgentStep(run);
   const summary =
     result ??
     run.agent?.error ??
@@ -345,7 +405,10 @@ function renderActivity(run) {
           : run.done
             ? "Repository context is ready to inspect."
             : "Solumbe is preparing the repository context for this request.");
-  panel.append(el("div", "activity-summary", summary));
+  const overview = el("div", result ? "activity-summary report-markdown" : "activity-summary");
+  if (result) overview.append(renderMarkdown(result));
+  else overview.textContent = summary;
+  panel.append(overview);
   const caption =
     run.agent?.phase === "done"
       ? "Agent completion is separate from project validation and human acceptance."
@@ -376,12 +439,21 @@ function renderActivity(run) {
     activity.append(row);
   }
   if (useful.length) panel.append(activity);
-  if (run.detail?.messages.length) {
+  const displayedReport = run.agent?.result;
+  const messages = (run.detail?.messages ?? []).filter(
+    (message) => !(displayedReport && message.role === "assistant" && message.runId === run.id && message.body === displayedReport),
+  );
+  if (messages.length) {
     const conversation = el("details", "output-details");
-    conversation.append(el("summary", null, `Conversation · ${run.detail.messages.length} message${run.detail.messages.length === 1 ? "" : "s"}`));
-    for (const message of run.detail.messages) {
+    conversation.append(el("summary", null, `Conversation · ${messages.length} message${messages.length === 1 ? "" : "s"}`));
+    for (const message of messages) {
       const item = el("section", "conversation-message");
-      item.append(el("h3", null, message.role === "user" ? "You" : message.role === "assistant" ? "Agent" : "Workspace"), el("p", null, message.body));
+      item.append(el("h3", null, message.role === "user" ? "You" : message.role === "assistant" ? "Agent" : "Workspace"));
+      if (message.role === "assistant") {
+        const report = el("div", "report-markdown");
+        report.append(renderMarkdown(message.body));
+        item.append(report);
+      } else item.append(el("p", null, message.body));
       conversation.append(item);
     }
     panel.append(conversation);
@@ -526,7 +598,11 @@ function openDoc(doc) {
 }
 
 function applyEvent(event) {
-  if (event.source === "task") return;
+  if (event.source === "task") {
+    // Task events reach this stream after the store has committed them.
+    if (event.stage === "agent" && taskDetail?.runs.at(-1)?.id === event.id) void refreshTasks();
+    return;
+  }
   let run = runs.get(event.id);
   if (!run) {
     run = { id: event.id, request: "Earlier request", stages: new Map(), events: [], agent: null, done: false, failed: false };

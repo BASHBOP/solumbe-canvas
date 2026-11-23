@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -597,6 +598,12 @@ fn main() {
                 .title("Solumbe Canvas")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(720.0, 480.0)
+                .on_new_window(|url, _features| {
+                    if matches!(url.scheme(), "https" | "http") {
+                        let _ = open::that_detached(url.as_str());
+                    }
+                    NewWindowResponse::Deny
+                })
                 .build()?;
             build_menu(&handle, &recent)?;
 

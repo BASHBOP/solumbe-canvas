@@ -356,8 +356,48 @@ kbd {
   font-size: 12px;
   color: var(--muted);
 }
+#request-status.agent-working {
+  color: var(--accent);
+  font-weight: 700;
+}
+#request-status.agent-working::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: agent-pulse 1.5s ease-in-out infinite alternate;
+}
+#request-live-step {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+@keyframes agent-pulse {
+  to {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #request-status.agent-working::before {
+    animation: none;
+  }
+}
 .request-action {
-  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.request-action select {
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  background: var(--surface);
 }
 .task-nav {
   border-bottom: 1px solid var(--border);
@@ -392,6 +432,73 @@ kbd {
   line-height: 1.8;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.report-markdown,
+.conversation-message .report-markdown p {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.report-markdown :is(p, ul, ol, pre, blockquote, .md-table) {
+  margin: 0 0 14px;
+}
+.report-markdown > :last-child {
+  margin-bottom: 0;
+}
+.report-markdown :is(h4, h5) {
+  color: var(--text);
+  font-size: 1.08em;
+  font-weight: 700;
+  margin: 20px 0 6px;
+}
+.report-markdown > :first-child {
+  margin-top: 0;
+}
+.report-markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+.report-markdown code {
+  background: var(--raised);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-family: var(--mono);
+}
+.report-markdown pre,
+.report-markdown .md-table {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.report-markdown pre {
+  padding: 12px;
+  background: var(--raised);
+}
+.report-markdown pre code {
+  padding: 0;
+}
+.report-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.report-markdown :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.report-markdown th {
+  background: var(--raised);
+}
+.report-markdown tbody tr:last-child td {
+  border-bottom: 0;
+}
+.report-markdown blockquote {
+  padding-left: 12px;
+  border-left: 2px solid var(--control-border);
+  color: var(--muted);
 }
 .activity-caption {
   margin-top: 10px;

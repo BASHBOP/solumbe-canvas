@@ -294,6 +294,7 @@ export function buildAgentPrompt({ request, context, branch, earlier = [], resum
     `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. Make the change in this directory.`,
     "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
     "Do not commit, push or open a pull request; the person reviewing will do that. Finish with a short summary of what you changed and anything you could not verify.",
+    "Use Markdown headings or lists for the report. Use a table for comparisons when it makes them easier to scan, and link to any GitHub pull requests or issues you reference when you know the URL.",
   ]
     .filter((line, index, all) => line !== "" || all[index - 1] !== "")
     .join("\n");
@@ -898,6 +899,12 @@ export function createAgentManager(options) {
         parsed = JSON.parse(raw);
       } catch {
         return; // a non-JSON line (a banner, a warning) is not an event
+      }
+      if (agent === "codex" && parsed.type === "turn.completed") {
+        // Codex may emit generic error events for warnings or recoverable
+        // failures. An explicit completion supersedes them, provided it exits cleanly.
+        agentError = false;
+        agentErrorText = null;
       }
       const steps = agent === "claude" ? parseClaudeLine(parsed, worktree) : parseCodexLine(parsed);
       for (const step of steps) {
