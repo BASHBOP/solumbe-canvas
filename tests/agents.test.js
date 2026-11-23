@@ -369,6 +369,44 @@ test("a non-zero exit is published as failed with the reason", async () => {
   assert.match(events.at(-1).data.error, /quota/);
 });
 
+test("a Codex turn that completes and exits cleanly can recover from a warning event", async () => {
+  const lines = [
+    JSON.stringify({ type: "error", message: "Under-development features enabled: chronicle" }),
+    JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Review complete." } }),
+    JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 5 } }),
+  ];
+  const { bus, manager } = managerWith({ child: () => fakeChild(lines) });
+  await manager.launch({ id: "run_warning", request: "review", agent: "codex" });
+  const events = await waitFor(bus, (all) => all.some((event) => ["done", "failed"].includes(event.data?.phase)));
+  assert.equal(events.at(-1).data.phase, "done");
+  assert.equal(events.at(-1).data.result, "Review complete.");
+});
+
+test("Claude and Codex receive image content through their respective launch inputs", async () => {
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xN1sAAAAASUVORK5CYII=";
+  const images = [{ type: /** @type {const} */ ("image/png"), data }];
+  const claudeChild = fakeChild([]);
+  claudeChild.stdin = new PassThrough();
+  const claudeInput = new Promise((resolve) => claudeChild.stdin.once("data", (/** @type {Buffer} */ bytes) => resolve(JSON.parse(String(bytes)))));
+  const claude = managerWith({ child: () => claudeChild });
+  await claude.manager.launch({ id: "run_claude_image", request: "Inspect screenshot", agent: "claude", images });
+  assert.ok(claude.spawned[0].args.includes("stream-json"));
+  const message = /** @type {any} */ (await claudeInput);
+  assert.match(message.message.content[0].text, /Inspect screenshot/);
+  assert.deepEqual(message.message.content[1], { type: "image", source: { type: "base64", media_type: "image/png", data } });
+  const codex = managerWith({ child: () => fakeChild([], { hold: true }) });
+  await codex.manager.launch({ id: "run_codex_image", request: "Inspect screenshot", agent: "codex", images });
+  const imagePath = codex.spawned[0].args.find((/** @type {string} */ arg) => arg.startsWith("--image=")).slice("--image=".length);
+  try {
+    assert.equal(fs.readFileSync(imagePath).toString("base64"), data);
+    assert.match(codex.spawned[0].args.at(-1), /Inspect screenshot/);
+  } finally {
+    codex.manager.cancel("run_codex_image");
+  }
+  await waitFor(codex.bus, (events) => events.some((event) => event.data?.phase === "cancelled"));
+  assert.equal(fs.existsSync(imagePath), false);
+});
+
 test("launch refuses an unknown agent, a missing CLI, and too many at once", async () => {
   const { manager } = managerWith({ child: () => fakeChild([], { hold: true }), options: { maxConcurrent: 1 } });
   assert.equal((await manager.launch({ id: "run_a", request: "x", agent: /** @type {any} */ ("cursor") })).status, 400);

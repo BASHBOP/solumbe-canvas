@@ -1,3 +1,4 @@
+import { TASK_IMAGE_LIMIT, validateTaskImages } from "./images.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -134,7 +135,10 @@ function detail(taskId) {
     .prepare("SELECT * FROM checks WHERE task_id=? ORDER BY rowid")
     .all(taskId)
     .map((row) => ({ ...row, evidence: JSON.parse(String(row.evidence)) }));
-  return { task, messages, runs, stages, checks, cursor: cursor() };
+  const attachments = db
+    .prepare("SELECT id, message_id AS messageId, name, media_type AS type, bytes FROM task_images WHERE task_id=? ORDER BY rowid")
+    .all(taskId);
+  return { task, messages, attachments, runs, stages, checks, cursor: cursor() };
 }
 
 function cursor() {
@@ -144,7 +148,7 @@ function cursor() {
 function initialize() {
   if (initialized) return { sqlite: version(), journal: journal(), repository, durable: filename !== ":memory:" };
   const schema = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-  if (schema > 1) fail("This task database was created by a newer Canvas version. Update the app before opening it.", 503);
+  if (schema > 2) fail("This task database was created by a newer Canvas version. Update the app before opening it.", 503);
   db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;");
   const parts = version().split(".").map(Number);
   const patched = parts[0] > 3 || (parts[0] === 3 && (parts[1] > 51 || (parts[1] === 51 && parts[2] >= 3)));
@@ -189,6 +193,19 @@ function initialize() {
         PRAGMA user_version=1;
       `);
       db.prepare("INSERT INTO schema_migrations VALUES (1, ?)").run(now());
+    });
+  }
+  if (schema < 2) {
+    transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS task_images (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), message_id TEXT NOT NULL REFERENCES messages(id),
+          name TEXT NOT NULL, media_type TEXT NOT NULL, bytes INTEGER NOT NULL, data TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS task_images_task ON task_images(task_id);
+        PRAGMA user_version=2;
+      `);
+      db.prepare("INSERT OR IGNORE INTO schema_migrations VALUES (2, ?)").run(now());
     });
   }
   transaction(() => {
@@ -237,6 +254,18 @@ function journal() {
   return String(db.prepare("PRAGMA journal_mode").get()?.journal_mode);
 }
 
+/** @param {string} taskId @param {string} body @param {unknown} attachments */
+function saveUserMessage(taskId, body, attachments) {
+  const images = validateTaskImages(attachments);
+  const count = Number(db.prepare("SELECT COUNT(*) AS count FROM task_images WHERE task_id=?").get(taskId)?.count);
+  if (count + images.length > TASK_IMAGE_LIMIT) fail("Attach up to four images per task.");
+  const messageId = uuid();
+  db.prepare("INSERT INTO messages (id, task_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)").run(messageId, taskId, body, now());
+  if (!images.length) return;
+  const insert = db.prepare("INSERT INTO task_images (id, task_id, message_id, name, media_type, bytes, data) VALUES (?, ?, ?, ?, ?, ?, ?)");
+  for (const image of images) insert.run(uuid(), taskId, messageId, image.name, image.type, image.bytes, image.data);
+}
+
 /** @type {Record<string, (input: any) => any>} */
 const methods = {
   initialize,
@@ -254,7 +283,7 @@ const methods = {
         at,
         at,
       );
-      db.prepare("INSERT INTO messages (id, task_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)").run(uuid(), id, request, at);
+      saveUserMessage(id, request, input.attachments);
       event(id, null, "task-created", { title });
       return detail(id);
     });
@@ -270,6 +299,19 @@ const methods = {
   },
   getTask(input) {
     return detail(input.taskId);
+  },
+  taskImage(input) {
+    const task = taskRow(input.taskId);
+    const image = db.prepare("SELECT media_type AS type, data FROM task_images WHERE task_id=? AND id=?").get(task.id, input.imageId);
+    if (!image) fail("Image not found", 404);
+    return image;
+  },
+  taskImages(input) {
+    const task = taskRow(input.taskId);
+    return db
+      .prepare("SELECT id, name, media_type AS type, data FROM task_images WHERE task_id=? ORDER BY rowid")
+      .all(task.id)
+      .filter((image) => input.imageIds.includes(image.id));
   },
   updateTask(input) {
     return mutation({ ...input, operation: "updateTask" }, () => {
@@ -304,7 +346,7 @@ const methods = {
       const task = editable(input);
       if (task.archived_at) fail("Restore the task before adding instructions", 409);
       const body = text(input.body, 16000, "message");
-      db.prepare("INSERT INTO messages (id, task_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)").run(uuid(), task.id, body, now());
+      saveUserMessage(task.id, body, input.attachments);
       db.prepare(
         "UPDATE tasks SET revision=revision+1, version=version+1, updated_at=?, state=CASE WHEN state='running' THEN 'running' ELSE 'draft' END, blocked_reason=NULL WHERE id=?",
       ).run(now(), task.id);
@@ -553,7 +595,7 @@ const methods = {
     try {
       db.exec("BEGIN");
       write({ format: "solumbe-canvas-history", version: 1, repository, cursor: cursor() });
-      for (const table of ["tasks", "runs", "messages", "checks", "artifacts", "events"]) {
+      for (const table of ["tasks", "runs", "messages", "task_images", "checks", "artifacts", "events"]) {
         const filter = ["tasks", "events"].includes(table) ? "repository_id=?" : "task_id IN (SELECT id FROM tasks WHERE repository_id=?)";
         for (const row of db.prepare(`SELECT * FROM ${table} WHERE ${filter} ORDER BY rowid`).iterate(repository.id)) write({ table, row });
       }

@@ -164,6 +164,9 @@ export function createTaskService(options) {
         agent,
         picked: context?.pick?.agent,
         context: context?.summary,
+        images: detail.attachments.length
+          ? await call("taskImages", { ...body, imageIds: detail.attachments.map((/** @type {any} */ image) => image.id) })
+          : [],
       });
     } catch (error) {
       await writes.get(id);
