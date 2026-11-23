@@ -1,6 +1,6 @@
 # Solumbe Canvas: a focused agent workspace
 
-Local implementation for version 0.2.0. Desktop release verification is in progress.
+Version 0.2.0 is implemented and available for review.
 
 Reviewed: 2026-11-22, checkout `d18eed3` on `feat/flow-wave`.
 
@@ -12,11 +12,11 @@ Priority: reduce visual noise first, add durable task tracking second.
 - SQLite stores tasks, messages, and attempts. It supports archive and restore, migrations and backups, version conflicts, idempotent writes, repository isolation, and interrupted-attempt recovery. Settings exports repository history to JSONL. The CLI imports legacy stage logs as unassigned observations.
 - The empty workspace pairs one question with one composer. A new task offers **Define success** before **Prepare context**. An execution requires saved acceptance criteria.
 - Context captures the Solumbe version, HEAD, index, dirty files, untracked content, and required commands. Launch checks the snapshot. Follow-ups reuse the saved task worktree. Project checks record command results against a fingerprint, and acceptance checks the fingerprint again. Analysis-only tasks can be accepted explicitly. Settings persists the online-analysis choice.
-- Local version files agree on 0.2.0. Verified the bundled macOS Node sidecar, Linux Node 22.23.3 smoke test, and macOS Rust formatting, Clippy, and tests. The native Linux and Windows desktop builds still need their platform runners.
+- The version files agree on 0.2.0. The bundled Node smoke test passed on macOS, Linux, and Windows, including SQLite task creation, project checks, and shutdown. [Desktop verification run](https://github.com/BASHBOP/solumbe-canvas/actions/runs/45086479493)
 
 The source review below describes the starting implementation at `d18eed3`. It is retained as the rationale, not a claim that those UI elements remain on the default screen.
 
-Verified for the first slice: `npm run quality` (146 tests passed), bundled macOS Node `npm run app:smoke`, and browser checks for request submission, stable selection during incoming events, source/Markdown previews, real working-tree diffs, optional Details, theme persistence/system changes, and a 390px drawer layout without horizontal overflow. These checks do not establish completion of the pending task and evidence slices or the other desktop platforms.
+The initial workspace checks covered `npm run quality` (146 tests passed), bundled macOS Node `npm run app:smoke`, and browser checks for request submission, stable selection during incoming events, source/Markdown previews, real working-tree diffs, optional Details, theme persistence/system changes, and a 390px drawer layout without horizontal overflow.
 
 ## Product decision
 
