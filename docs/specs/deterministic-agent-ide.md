@@ -10,7 +10,7 @@ Priority: reduce visual noise first, add durable task tracking second.
 
 - Implemented: calm shell and appearance. The default route serves the two-region task workspace with Activity/Changes/Context, file previews, keyboard search, optional Details, and System/Light/Dark. The original dashboard remains at `/diagnostics`; unassigned host observations do not take over the selected task.
 - SQLite stores tasks, messages, and attempts. It supports archive and restore, migrations and backups, version conflicts, idempotent writes, repository isolation, and interrupted-attempt recovery. Settings exports repository history to JSONL. The CLI imports legacy stage logs as unassigned observations.
-- The empty workspace pairs one question with one composer. A new task offers **Define success** before **Prepare context**. An execution requires saved acceptance criteria.
+- The empty workspace pairs one question with one composer. **Start task** saves the request and queues Solumbe context immediately. Ranked files appear in Activity. New instructions refresh context when the task is idle. Execution requires saved criteria and a separate launch decision. Returning users resume the selected task and tab.
 - Context captures the Solumbe version, HEAD, index, dirty files, untracked content, and required commands. Launch checks the snapshot. Follow-ups reuse the saved task worktree. Project checks record command results against a fingerprint, and acceptance checks the fingerprint again. Analysis-only tasks can be accepted explicitly. Settings persists the online-analysis choice.
 - The version files agree on 0.2.0. The bundled Node smoke test passed on macOS, Linux, and Windows, including SQLite task creation, project checks, and shutdown. [Desktop verification run](https://github.com/BASHBOP/solumbe-canvas/actions/runs/45086479493)
 
@@ -19,6 +19,8 @@ The source review below describes the starting implementation at `d18eed3`. It i
 The initial workspace checks covered `npm run quality` (146 tests passed), bundled macOS Node `npm run app:smoke`, and browser checks for request submission, stable selection during incoming events, source/Markdown previews, real working-tree diffs, optional Details, theme persistence/system changes, and a 390px drawer layout without horizontal overflow.
 
 ## Product decision
+
+The November 25 browser walkthrough covered first submission, automatic context preparation, file inspection, explicit agent launch, diff review, a real project test, service restart, restored Changes tab, and explicit acceptance at 390px. The agent executable was a local fixture. The Node suite passed all 158 tests. Repository-wide formatting also scans unrelated generated video directories, which currently fail that check. [First submission](../screenshots/first-task-light.png) · [Prepared context in light mode](../screenshots/task-context-light.png) · [Prepared context in dark mode](../screenshots/task-context-dark.png) · [Restored review](../screenshots/task-review-dark.png)
 
 Solumbe Canvas should be a calm, local workspace for taking one software task from context to reviewed changes. Its default screen should answer three questions: what am I working on, what happened, and what do I do next?
 
@@ -119,7 +121,7 @@ A task is the durable user intention: title, request, acceptance criteria, repos
 
 Task states: `draft`, `ready`, `running`, `blocked`, `review`, `done`, `cancelled`. Archive is a separate timestamp, not another execution state.
 
-- New task starts as draft. Prepare context captures Solumbe evidence and makes it ready once the request and acceptance criteria are present.
+- A new task starts as a saved draft. Submitting from the workspace starts context preparation. A current successful result makes the context ready. Criteria are required for agent execution.
 - Start agent creates an execution attempt and moves ready to running after durable acceptance. This is an explicit action; a model tier or action classifier is advisory.
 - Successful agent exit moves the task to review. A failed attempt, missing required check, stale context that needs a decision, or interruption moves it to blocked with a concrete reason. An analysis-only task can enter review after its result is available.
 - Review changes opens the diff and validation evidence. Mark done requires required checks to be satisfied for the current content and explicit human acceptance. For analysis-only work, the acceptance checklist can require review of the answer rather than project tests. Do not invent checks that do not apply.

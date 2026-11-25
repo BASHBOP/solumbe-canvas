@@ -297,7 +297,7 @@ export function createCanvasServer(options = {}) {
             limit: url.searchParams.get("limit"),
             offset: url.searchParams.get("offset"),
           });
-        else if (url.pathname === "/tasks" && req.method === "POST") result = await tasks.call("createTask", body);
+        else if (url.pathname === "/tasks" && req.method === "POST") result = await tasks.create(body);
         else if (url.pathname === "/task-events" && req.method === "GET")
           result = await tasks.call("events", { after: Number(url.searchParams.get("after") ?? 0), limit: Number(url.searchParams.get("limit") ?? 100) });
         else if (url.pathname === "/settings" && req.method === "GET") result = { settings: await tasks.settings() };

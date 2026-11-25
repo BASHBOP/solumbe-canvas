@@ -247,6 +247,18 @@ export function createTaskService(options) {
     bus,
     ready,
     call,
+    async create(/** @type {any} */ body) {
+      const created = await call("createTask", body);
+      if (body.prepare !== true) return created;
+      const taskId = created.task.id;
+      const saved = await call("getTask", { taskId });
+      if (saved.runs.length || saved.task.version !== created.task.version) return saved;
+      try {
+        return await prepare({ taskId, version: created.task.version, mutationId: `initial-${taskId}` });
+      } catch (problem) {
+        return { ...(await call("getTask", { taskId })), preparationError: String(/** @type {Error} */ (problem).message) };
+      }
+    },
     prepare,
     launch,
     cancel,

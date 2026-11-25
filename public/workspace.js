@@ -15,6 +15,8 @@ const agentLabels = { claude: "Claude Code", codex: "Codex CLI" };
 let eventCursor = 0;
 let pollingTasks = false;
 let busyTask = false;
+let checkingTask = null;
+let restoringTask = Boolean(pref.get("workspace-task"));
 let storage = null;
 const phases = {
   received: "Preparing context",
@@ -77,7 +79,7 @@ function status(run) {
     if (run.task.archivedAt) return "Archived · History and changes are preserved";
     return {
       draft: run.task.criteria.length ? "Draft saved · Ready to prepare context" : "Draft saved · Add acceptance criteria",
-      ready: "Context ready · Choose your next step",
+      ready: "Context ready",
       running: run.agent
         ? `${agentLabels[run.agent.agent] ?? "Coding agent"} ${run.agent.phase === "preparing" ? "is starting" : "is working"}`
         : "Preparing context",
@@ -114,7 +116,8 @@ async function pick(id) {
   documentOpen = false;
   changesCache = "";
   error("");
-  render();
+  const savedTab = pref.get(`task-view-${id}`);
+  setTab(["activity", "changes", "context"].includes(savedTab) ? savedTab : "activity");
   if (window.innerWidth < 1000) setSidebar(false);
   if (tasks.has(id)) {
     try {
@@ -224,6 +227,7 @@ async function taskAction(action, values = {}, method = "POST") {
   const task = currentRun()?.task;
   if (!task) return;
   busyTask = true;
+  if (action === "validate") checkingTask = taskId;
   error("");
   renderHeader(currentRun());
   try {
@@ -244,6 +248,7 @@ async function taskAction(action, values = {}, method = "POST") {
     throw problem;
   } finally {
     busyTask = false;
+    if (action === "validate") checkingTask = null;
     render();
   }
 }
@@ -254,6 +259,7 @@ function runTaskAction(action) {
 
 function setTab(next, focus = false) {
   tab = next;
+  if (tasks.has(selected)) pref.set(`task-view-${selected}`, next);
   documentOpen = false;
   for (const node of document.querySelectorAll("[data-tab]")) {
     const current = node.dataset.tab === tab;
@@ -335,10 +341,10 @@ function renderHeader(run) {
   actions.replaceChildren();
   if (run.task) {
     const task = run.task;
-    if (!task.archivedAt && ["draft", "ready", "blocked", "cancelled"].includes(task.state) && !task.criteria.length)
+    if (!task.archivedAt && task.state === "ready" && health?.agents?.enabled && run.pick && !task.criteria.length)
       actions.append(
         button(
-          "Define success",
+          "Set run criteria",
           () => {
             openTaskSettings();
             byId("task-criteria-input").focus();
@@ -355,10 +361,16 @@ function renderHeader(run) {
     else if (!task.archivedAt && task.state === "review" && tab === "changes") {
       const latest = run.detail.checks?.at(-1);
       const passed = latest?.verdict === "passed" && latest.run_id === run.id && latest.evidence.revision === task.revision;
-      actions.append(button(passed ? "Accept changes" : "Run project checks", () => runTaskAction(passed ? "accept" : "validate"), "primary"));
+      actions.append(
+        button(
+          checkingTask === task.id ? "Running checks…" : passed ? "Accept changes" : "Run project checks",
+          () => runTaskAction(passed ? "accept" : "validate"),
+          "primary",
+        ),
+      );
     } else if (!task.archivedAt && task.state === "done") actions.append(button("Reopen task", () => runTaskAction("reopen")));
     else if (task.state === "review") actions.append(button("Review changes", () => setTab("changes"), "primary"));
-    else if (!task.archivedAt && task.state === "ready" && tab === "context" && !run.detail.runs.some((item) => item.purpose === "execution"))
+    else if (!task.archivedAt && task.state === "ready" && !run.detail.runs.some((item) => item.purpose === "execution"))
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
     for (const node of actions.querySelectorAll("button")) node.disabled = (busyTask && task.state !== "running") || storage?.healthy === false;
@@ -405,7 +417,7 @@ function renderActivity(run) {
   panel.replaceChildren();
   const execution = run.stages.get("execute");
   if (run.task && run.agent) panel.append(el("span", "provenance", "Agent output"));
-  else if (run.task && run.stages.has("context")) panel.append(el("span", "provenance", "Repository context · Deterministic"));
+  else if (run.task && run.stages.has("context")) panel.append(el("h2", "result-heading", "Repository context"));
   else if (execution)
     panel.append(
       el(
@@ -430,12 +442,27 @@ function renderActivity(run) {
           : run.done
             ? "Repository context is ready to inspect."
             : "Solumbe is preparing the repository context for this request.");
-  const overview = el("div", result ? "activity-summary report-markdown" : "activity-summary");
-  if (result) {
-    const attempt = run.detail?.runs.find((entry) => entry.id === run.id) ?? { id: run.id, outcome: run.agent };
-    overview.append(renderAgentReport(result, attempt));
-  } else overview.textContent = summary;
-  panel.append(overview);
+  const context = run.stages.get("context")?.data;
+  const ranked = context?.topFiles ?? context?.summary?.topFiles ?? [];
+  if (run.task && !run.agent && run.task.state === "ready") {
+    panel.append(el("p", "context-intro", ranked.length ? "Solumbe identified these files for your task." : "Solumbe found no matching files for this task."));
+    const group = el("div", "ranked-files");
+    for (const item of ranked.slice(0, 4)) {
+      const path = typeof item === "string" ? item : item.path;
+      if (!path) continue;
+      const row = button("", () => openDoc({ kind: "file", root: root(run), path }), "ranked-file");
+      row.append(el("strong", null, path.split("/").at(-1)), el("small", null, path));
+      group.append(row);
+    }
+    if (group.childElementCount) panel.append(group);
+  } else {
+    const overview = el("div", result ? "activity-summary report-markdown" : "activity-summary");
+    if (result) {
+      const attempt = run.detail?.runs.find((entry) => entry.id === run.id) ?? { id: run.id, outcome: run.agent };
+      overview.append(renderAgentReport(result, attempt));
+    } else overview.textContent = run.task?.state === "done" ? "Task accepted." : summary;
+    panel.append(overview);
+  }
   const caption =
     run.agent?.phase === "done"
       ? "Agent completion is separate from project validation and human acceptance."
@@ -449,8 +476,8 @@ function renderActivity(run) {
         event.status === "error" || ["received", "context", "result"].includes(event.stage) || (event.stage === "agent" && terminal.includes(event.data.phase)),
     )
     .slice(-8);
-  const activity = el("section", "activity-section");
-  activity.append(el("h3", null, "Recent activity"));
+  const activity = el("details", "output-details");
+  activity.append(el("summary", null, "Recent activity"));
   for (const event of useful) {
     const row = el("div", "activity-row");
     const label =
@@ -570,6 +597,7 @@ async function renderChanges(run) {
   const token = ++changesVersion;
   const selectedRoot = root(run);
   const panel = byId("panel-changes");
+  if (!panel.childElementCount) panel.append(el("p", "quiet", "Loading changes…"));
   try {
     const answer = await api("/workspace/changes", { root: selectedRoot });
     if (token !== changesVersion || selected !== (run.task?.id ?? run.id) || tab !== "changes" || documentOpen) return;
@@ -612,16 +640,22 @@ async function renderChanges(run) {
 function render() {
   listRequests();
   const run = currentRun();
-  byId("send").textContent = run?.task ? "Save instructions" : "Create task";
+  byId("send").textContent = run?.task ? "Add instructions" : "Start task";
+  byId("ask").classList.toggle("follow-up", Boolean(run?.task));
+  byId("send").classList.toggle("primary", !run?.task);
   byId("composer-caption").textContent = run?.task
     ? run.task.state === "running"
       ? "Saved for the next attempt"
       : "Instructions stay with this task"
-    : "Create a task, then prepare its context";
+    : "Solumbe will find the relevant files.";
+  byId("request-search").hidden = tasks.size < 2 && !runs.size;
+  byId("task-filter").hidden = ![...tasks.values()].some((task) => task.archivedAt);
+  document.body.classList.toggle("empty-workspace", !tasks.size && !runs.size && !run);
   byId("request").placeholder = run?.task ? "Add instructions to this task…" : "Describe what you want to work on…";
-  byId("ask").hidden = Boolean(run?.task?.archivedAt);
   renderComposerImages();
-  byId("welcome").hidden = Boolean(run);
+  byId("ask").hidden = (!run && restoringTask) || Boolean(run?.task?.archivedAt);
+  byId("request-view").classList.toggle("preparing", run?.task?.state === "running" && !run.agent);
+  byId("welcome").hidden = Boolean(run) || restoringTask;
   byId("request-view").hidden = !run || documentOpen;
   byId("document-view").hidden = !documentOpen;
   if (!run) return;
@@ -831,14 +865,19 @@ byId("ask").addEventListener("submit", async (event) => {
   error("");
   byId("send").disabled = true;
   renderComposerImages();
+  if (!existingTask) byId("send").textContent = "Starting…";
   try {
     const attachments = await Promise.all(images.map(({ file }) => readImage(file)));
     if (selected !== taskKey) throw new Error("Return to the original task to save these instructions.");
-    if (existingTask) await taskAction("messages", { body: text, attachments });
-    else {
-      const outcome = await post("/tasks", { request: text, attachments, mutationId: window.crypto.randomUUID() });
+    if (existingTask) {
+      const saved = await taskAction("messages", { body: text, attachments });
+      input.value = "";
+      if (saved?.task.id === selected && saved.task.state === "draft") await taskAction("prepare");
+    } else {
+      const outcome = await post("/tasks", { request: text, attachments, prepare: true, mutationId: window.crypto.randomUUID() });
       tasks.set(outcome.task.id, outcome.task);
       await pick(outcome.task.id);
+      if (outcome.preparationError) error(outcome.preparationError);
     }
     input.value = "";
     for (const image of images) URL.revokeObjectURL(image.url);
@@ -848,7 +887,7 @@ byId("ask").addEventListener("submit", async (event) => {
   } finally {
     savingInstructions = false;
     byId("send").disabled = false;
-    renderComposerImages();
+    render();
   }
 });
 byId("request-search").addEventListener("input", listRequests);
@@ -923,8 +962,9 @@ byId("task-settings-form").addEventListener("submit", async (event) => {
       .filter(Boolean);
     const values = { title: byId("task-title-input").value };
     if (JSON.stringify(criteria) !== JSON.stringify(task.criteria)) values.criteria = criteria;
-    await taskAction("", values, "PATCH");
+    const saved = await taskAction("", values, "PATCH");
     byId("task-settings").close();
+    if (values.criteria && saved?.task.id === selected && !saved.task.archivedAt) await taskAction("prepare");
   } catch (problem) {
     byId("task-settings-error").textContent = problem.message;
   }
@@ -1018,6 +1058,12 @@ refreshHealth();
 refreshTasks(true).then(async () => {
   const saved = pref.get("workspace-task");
   if (!selected && tasks.has(saved)) await pick(saved);
+  else if (!selected && saved !== "") {
+    const latest = [...tasks.values()].find((task) => !task.archivedAt);
+    if (latest) await pick(latest.id);
+  }
+  restoringTask = false;
+  render();
 });
 api("/settings")
   .then(({ settings }) => {

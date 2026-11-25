@@ -328,8 +328,102 @@ kbd {
   color: var(--muted);
 }
 .welcome h1 {
-  font-size: 30px;
-  margin: 16px 0;
+  font-size: clamp(30px, 4vw, 46px);
+  letter-spacing: -0.045em;
+  margin: 0 0 24px;
+}
+.empty-workspace .workspace-frame {
+  grid-template-columns: minmax(0, 1fr);
+}
+.empty-workspace .sidebar,
+.empty-workspace #sidebar-toggle {
+  display: none;
+}
+.welcome:not([hidden]) ~ .composer {
+  border-color: var(--control-border);
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--text) 5%, transparent);
+}
+.task-tools {
+  position: relative;
+  margin-left: auto;
+}
+.task-tools summary,
+.output-details summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.task-tools .view-tools {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 3;
+  min-width: 145px;
+  display: grid;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.task-tools .view-tools button {
+  text-align: left;
+}
+.result-heading {
+  font-size: 20px;
+  letter-spacing: -0.025em;
+}
+.context-intro {
+  margin: 6px 0 20px;
+  color: var(--muted);
+}
+.ranked-files {
+  display: grid;
+  gap: 1px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--border);
+  margin-bottom: 24px;
+}
+.ranked-file {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+  padding: 12px 16px;
+}
+.ranked-file small {
+  font: 12px var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.preparing #request-status::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-right: 8px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .preparing #request-status::before {
+    animation: context-progress 1.4s ease-in-out infinite alternate;
+  }
+  .ranked-files {
+    animation: context-appear 0.2s ease-out;
+  }
+  @keyframes context-progress {
+    to {
+      opacity: 0.35;
+    }
+  }
+  @keyframes context-appear {
+    from {
+      opacity: 0.4;
+      transform: translateY(3px);
+    }
+  }
 }
 .quiet {
   color: var(--muted);
@@ -651,6 +745,28 @@ summary {
   background: var(--raised);
   border: 1px solid var(--border);
   border-radius: 6px;
+}
+.composer.follow-up {
+  display: flex;
+  align-items: center;
+}
+.composer.follow-up textarea {
+  min-height: 44px;
+  height: 44px;
+  resize: none;
+  padding: 10px 14px;
+  flex: 1;
+  min-width: 0;
+}
+.composer.follow-up:focus-within textarea {
+  min-height: 68px;
+  resize: vertical;
+}
+.composer.follow-up .composer-foot {
+  padding: 6px;
+}
+.composer.follow-up .composer-foot span {
+  display: none;
 }
 .composer-foot {
   padding: 0 12px 12px 16px;
