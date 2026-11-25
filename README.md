@@ -73,7 +73,7 @@ The default page is a focused workspace: a task sidebar and one work area, with 
 
 ### Saved tasks
 
-Start with a request, choose **Define success**, and enter one acceptance criterion per line. **Prepare context** records Solumbe's analysis against those instructions.
+Describe the task and choose **Start task**. Solumbe prepares context and lists the relevant files in Activity. To run an agent, set its success criteria and explicitly start it. Reopening Canvas restores the selected task and tab. [First task](docs/screenshots/first-task-light.png) · [Prepared context](docs/screenshots/task-context-dark.png) · [Review and checks](docs/screenshots/task-review-dark.png)
 
 In **Changes**, inspect the diff and the listed commands before choosing **Run project checks**. Canvas uses the project's `quality` script when present, otherwise its available `lint`, `typecheck`, and `test` scripts. For other projects, configure `.solumbe/canvas-checks.json` with a `commands` array, for example `{"commands":[["cargo","test"]]}`. Canvas runs these commands in the saved task worktree. **Accept changes** records your decision after checks pass for the current content. For a context-only task, review the **Context** tab and choose **Accept analysis**.
 

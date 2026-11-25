@@ -426,7 +426,7 @@ const methods = {
         now(),
         run.id,
       );
-      const state = changed ? "draft" : input.error ? "blocked" : JSON.parse(task.criteria).length ? "ready" : "draft";
+      const state = changed ? "draft" : input.error ? "blocked" : "ready";
       changeState(task.id, state, input.error ?? null);
       event(task.id, run.id, "context-finished", { ready: state === "ready", error: input.error ?? null });
       return detail(task.id);

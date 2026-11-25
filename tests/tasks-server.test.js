@@ -186,6 +186,34 @@ test("instruction images persist across restarts and are scoped to their task an
   }
 });
 
+test("starting a workspace task prepares context once and leaves execution and acceptance to the user", async () => {
+  const server = createCanvasServer({ repo, offline: true });
+  try {
+    const { url } = await server.listen({ port: 0 });
+    const input = { request: "Review session expiry", prepare: true, mutationId: "start" };
+    const started = await request(url, "/tasks", input);
+    assert.equal(started.status, 200);
+    assert.equal(started.body.task.state, "running");
+    const repeated = await request(url, "/tasks", input);
+    assert.equal(repeated.body.task.id, started.body.task.id);
+    let detail;
+    for (let n = 0; n < 150; n++) {
+      detail = await server.tasks.call("getTask", { taskId: started.body.task.id });
+      if (detail.task.state !== "running") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(detail.task.state, "ready");
+    assert.deepEqual(
+      detail.runs.map((run) => run.purpose),
+      ["context"],
+    );
+    assert.deepEqual(detail.task.criteria, []);
+    assert.ok(detail.runs[0].context.snapshot.digest);
+  } finally {
+    await server.close();
+  }
+});
+
 test("an unexpected launcher error records a failed attempt instead of leaving a task stuck running", async () => {
   const agentManager = {
     status: () => ({ enabled: true, running: 0, available: { claude: true, codex: true } }),

@@ -59,10 +59,13 @@
                 Context
               </button>
             </nav>
-            <div class="view-tools">
-              <button id="task-options-open" class="subtle" type="button" hidden>Task settings</button
-              ><button id="file-open" class="subtle" type="button">Open file</button>
-            </div>
+            <details class="task-tools">
+              <summary aria-label="Task tools">Tools</summary>
+              <div class="view-tools">
+                <button id="task-options-open" class="subtle" type="button" hidden>Task settings</button
+                ><button id="file-open" class="subtle" type="button">Open file</button>
+              </div>
+            </details>
           </div>
           <div id="panel-activity" class="task-panel" role="tabpanel" aria-labelledby="tab-activity"></div>
           <div id="panel-changes" class="task-panel" role="tabpanel" aria-labelledby="tab-changes" hidden></div>
@@ -80,7 +83,7 @@
           <input id="image-input" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden />
           <div class="composer-foot">
             <button id="attach-image" class="subtle" type="button">Attach images</button>
-            <span id="composer-caption">Create a task, then prepare its context</span><button id="send" class="primary" type="submit">Create task</button>
+            <span id="composer-caption">Solumbe will find the relevant files.</span><button id="send" class="primary" type="submit">Start task</button>
           </div>
         </form>
       </main>
