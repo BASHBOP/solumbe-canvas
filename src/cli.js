@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 // solumbe-canvas: serve the canvas, or drive the pipeline from a terminal.
 //
-// Every subcommand runs offline. `serve` binds loopback, the pipeline calls no
-// vendor, and the model lanes are simulated until someone registers a real
-// executor. Nothing here can spend money by accident, which is the only
-// acceptable default for a process you might leave running.
+// The standalone pipeline runs locally by default. The task command submits to
+// the running workspace and uses its saved analysis preference.
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -31,7 +30,7 @@ async function maybeGoLive(/** @type {Record<string, string|boolean>} */ flags) 
   }
   const { enableLiveLanes } = await import(provider.module);
   const { models } = enableLiveLanes();
-  process.stdout.write(
+  process.stderr.write(
     [
       `  LIVE model lanes (${name}): real API calls that spend real tokens (cost shows as not measured; the API returns none)`,
       `  models: cheap=${models.cheap} mid=${models.mid} premium=${models.premium}`,
@@ -49,30 +48,57 @@ const DEMO_REQUESTS = [
   "review the changes on this branch before merge",
 ];
 
-/**
- * @param {string[]} argv
- */
+const commandOptions = {
+  serve: ["repo", "port", "host", "data-dir", "online", "offline", "log", "demo", "live", "agents", "auto-launch"],
+  task: ["port", "json"],
+  emit: ["repo", "log", "json", "live"],
+  demo: ["repo", "log", "json", "live"],
+  replay: ["repo", "port", "speed", "serve"],
+  usage: ["repo", "port", "file", "limit", "serve"],
+  setup: ["port", "yes", "json"],
+  "import-log": ["repo", "data-dir"],
+};
+const valueOptions = new Set(["repo", "port", "host", "data-dir", "log", "speed", "file", "limit"]);
+
+/** @param {string[]} argv */
 function parseArgs(argv) {
   const positional = [];
   /** @type {Record<string, string|boolean>} */
   const flags = {};
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === "--") {
+      positional.push(...argv.slice(index + 1));
+      break;
+    }
     if (!arg.startsWith("--")) {
       positional.push(arg);
       continue;
     }
-    const [name, inline] = arg.slice(2).split("=");
-    if (inline !== undefined) {
-      flags[name] = inline;
-    } else if (argv[index + 1] && !argv[index + 1].startsWith("--")) {
-      flags[name] = argv[index + 1];
-      index += 1;
+    const equals = arg.indexOf("=");
+    const name = arg.slice(2, equals < 0 ? undefined : equals);
+    const inline = equals < 0 ? undefined : arg.slice(equals + 1);
+    const next = argv[index + 1];
+    if (valueOptions.has(name)) {
+      const value = inline ?? (next && !next.startsWith("--") ? argv[++index] : "");
+      if (!value) throw new Error(`--${name} requires a value`);
+      flags[name] = value;
+    } else if (name === "live") {
+      flags.live = inline ?? (next && !next.startsWith("--") ? argv[++index] : true);
+      if (!flags.live) throw new Error("--live requires a provider after =");
     } else {
+      if (inline !== undefined) throw new Error(`--${name} does not take a value`);
       flags[name] = true;
     }
   }
   return { positional, flags };
+}
+
+/** @param {string|boolean|number} raw @param {string} name @param {number} [max] */
+function integerOption(raw, name, max = Number.MAX_SAFE_INTEGER) {
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new Error(`${name} must be a whole number between 0 and ${max}`);
+  return value;
 }
 
 const pad = (/** @type {string} */ value, /** @type {number} */ width) => String(value).padEnd(width);
@@ -107,6 +133,7 @@ function summariseData(event) {
     case "validate":
       return `${(data.checks ?? []).filter((/** @type {any} */ check) => check.ok === true).length} passed, ${(data.checks ?? []).filter((/** @type {any} */ check) => check.ok === null).length} skipped`;
     case "result":
+      if (event.source?.startsWith("solumbe-usage:")) return `${data.capability ?? "(unnamed command)"} · ${data.outcome ?? "unknown outcome"}`;
       return `${data.valid ? "valid" : "INVALID"} · ${data.totalMs?.toFixed?.(1) ?? "?"}ms total · tokens ${event.tokens ?? "—"} · cost ${event.costUsd ?? "—"}`;
     default:
       return "";
@@ -119,11 +146,41 @@ async function main() {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
-  const command = positional[0] ?? "help";
+  const command = flags.help || positional[0] === "-h" ? "help" : (positional[0] ?? "help");
+  if (command !== "help" && !Object.hasOwn(commandOptions, command)) throw new Error(`Unknown command "${command}". Run solumbe-canvas --help.`);
+  const allowed = commandOptions[/** @type {keyof typeof commandOptions} */ (command)] ?? [];
+  for (const name of Object.keys(flags)) {
+    if (name !== "help" && !allowed.includes(name)) throw new Error(`Unknown option --${name} for ${command}`);
+  }
+  if (!["help", "emit", "task"].includes(command)) {
+    const maxArgs = ["replay", "import-log"].includes(command) ? 2 : 1;
+    if (positional.length > maxArgs) throw new Error(`Unexpected argument for ${command}: ${positional[maxArgs]}`);
+  }
+  if (flags.offline && flags.online) throw new Error("Choose either --online or --offline");
+  const port = () => integerOption(flags.port ?? process.env.SOLUMBE_CANVAS_PORT ?? DEFAULT_PORT, "--port", 65535);
   const repo = path.resolve(String(flags.repo ?? "."));
   const logPath = flags.log === undefined ? null : path.resolve(String(flags.log));
 
   if (command === "serve" || command === "emit" || command === "demo") await maybeGoLive(flags);
+
+  if (command === "task") {
+    const request = positional.slice(1).join(" ").trim();
+    if (!request) throw new Error('task needs a request: solumbe-canvas task "explain the session middleware"');
+    const url = `http://${DEFAULT_HOST}:${port()}`;
+    const response = await fetch(`${url}/tasks`, {
+      method: "POST",
+      redirect: "error",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ request, prepare: true, mutationId: randomUUID() }),
+    }).catch((error) => {
+      throw new Error(`Could not reach Canvas at ${url}. Check that the desktop app or serve is running on that port.`, { cause: error });
+    });
+    const result = await response.json();
+    if (!response.ok || !result.task?.id) throw new Error(result.error ?? `Canvas could not create the task (HTTP ${response.status})`);
+    process.stdout.write(flags.json ? `${JSON.stringify(result)}\n` : `Task ${result.task.id} (${result.task.state}) in ${url}\n`);
+    if (result.preparationError) throw new Error(`Task saved, but context preparation failed: ${result.preparationError}`);
+    return;
+  }
 
   if (command === "import-log") {
     if (!positional[1]) throw new Error("Specify a stage log file to import");
@@ -154,7 +211,7 @@ async function main() {
     });
     let address;
     try {
-      address = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT), host: String(flags.host ?? DEFAULT_HOST) });
+      address = await canvas.listen({ port: port(), host: String(flags.host ?? DEFAULT_HOST) });
     } catch (error) {
       await canvas.close().catch(() => {});
       throw error;
@@ -202,7 +259,7 @@ async function main() {
   if (command === "setup") {
     // Without --yes this only reports what it would do.
     const { runSetup } = await import("./setup.js");
-    const outcome = await runSetup({ apply: flags.yes === true, canvasUrl: `http://${DEFAULT_HOST}:${Number(flags.port ?? DEFAULT_PORT)}` });
+    const outcome = await runSetup({ apply: flags.yes === true, canvasUrl: `http://${DEFAULT_HOST}:${port()}` });
     if (flags.json) process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`);
     else {
       process.stdout.write(`${outcome.applied ? "solumbe setup" : "solumbe setup (dry run; pass --yes to apply)"}\n`);
@@ -219,11 +276,13 @@ async function main() {
     /** @type {any[]} */
     const results = [];
     for (const request of requests) {
-      process.stdout.write(`\n▸ ${request}\n`);
+      if (!flags.json) process.stdout.write(`\n▸ ${request}\n`);
       const unsubscribe = bus.subscribe((event) => (flags.json ? undefined : printStage(event)));
       results.push(await runPipeline(request, { bus, repo, source: command }));
       unsubscribe();
     }
+    if (results.some((result) => !result.ok) || bus.dropped.appends) process.exitCode = 1;
+    if (bus.dropped.appends) process.stderr.write(`Could not append ${bus.dropped.appends} stage events to ${logPath}\n`);
     if (flags.json) process.stdout.write(`${JSON.stringify(bus.recent, null, 2)}\n`);
     else process.stdout.write(`\n${results.filter((result) => result.ok).length}/${results.length} runs valid${logPath ? `, stage log at ${logPath}` : ""}\n`);
     return;
@@ -232,15 +291,22 @@ async function main() {
   if (command === "replay") {
     const file = positional[1];
     if (!file) throw new Error("replay needs a stage log: solumbe-canvas replay .solumbe/canvas.jsonl");
+    const speed = Number(flags.speed ?? (flags.serve ? 1 : 0));
+    if (!Number.isFinite(speed) || speed < 0) throw new Error("--speed must be a finite non-negative number");
     const bus = new EventBus({ buffer: 5000 });
+    /** @type {ReturnType<typeof createCanvasServer>|undefined} */
+    let canvas;
     if (flags.serve) {
-      const canvas = createCanvasServer({ repo, bus });
-      const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT) });
-      process.stdout.write(`solumbe canvas on ${url}, replaying ${file}\n`);
+      canvas = createCanvasServer({ repo, bus });
+      const { url } = await canvas.listen({ port: port() });
+      process.stdout.write(`solumbe canvas on ${url}/diagnostics, replaying ${file}\n`);
     } else {
       bus.subscribe((event) => printStage(event));
     }
-    const outcome = await replayLog(file, { bus, speed: Number(flags.speed ?? (flags.serve ? 1 : 0)) });
+    const outcome = await replayLog(file, { bus, speed }).catch(async (error) => {
+      await canvas?.close();
+      throw error;
+    });
     process.stdout.write(`\nreplayed ${outcome.replayed} stage events${outcome.skipped.length ? `, skipped ${outcome.skipped.length}` : ""}\n`);
     return;
   }
@@ -249,12 +315,15 @@ async function main() {
     const bus = new EventBus({ buffer: 5000 });
     const file = flags.file ? String(flags.file) : usageLogPath();
     if (!fs.existsSync(file)) throw new Error(`no solumbe usage log at ${file}. Enable it with \`solumbe telemetry on\`.`);
+    const mapped = replayUsage({ bus, file, limit: integerOption(flags.limit ?? 200, "--limit") });
     if (flags.serve) {
       const canvas = createCanvasServer({ repo, bus });
-      const { url } = await canvas.listen({ port: Number(flags.port ?? DEFAULT_PORT) });
-      process.stdout.write(`solumbe canvas on ${url}, showing ${file}\n`);
+      const { url } = await canvas.listen({ port: port() });
+      process.stdout.write(`solumbe canvas on ${url}/diagnostics, showing ${file}\n`);
     }
-    const mapped = replayUsage({ bus, file, limit: Number(flags.limit ?? 200) });
+
+    const skipped = mapped.unmapped.unparseable + mapped.unmapped.newerSchema;
+    if (skipped) process.stderr.write(`Skipped ${skipped} malformed or unsupported usage record(s)\n`);
     process.stdout.write(`mapped ${mapped.runs} solumbe command(s) from ${mapped.file}\n`);
     process.stdout.write("  tier, lane, tokens and cost are not recorded in that log and show as not measured\n");
     if (!flags.serve) for (const event of bus.recent.slice(-10)) printStage(event);
@@ -266,11 +335,12 @@ async function main() {
       `solumbe-canvas ${VERSION} — an observable surface for solumbe's own decisions`,
       "",
       "  serve   [--repo .] [--port 7801] [--data-dir directory] [--online|--offline] [--log file] [--demo] [--live [provider]] [--agents] [--auto-launch]",
+      '  task    "<request>" [--port 7801] [--json]  start a saved task in the running Canvas workspace',
       '  emit    "<request>" [--repo .] [--log file] [--json] [--live [provider]]',
-      "  demo    [--repo .] [--log file] [--live [provider]]  run the built-in request corpus",
-      "  replay  <log.jsonl> [--speed 1] [--serve]",
+      "  demo    [--repo .] [--json] [--log file] [--live [provider]]  run the built-in request corpus",
+      "  replay  <log.jsonl> [--speed 1] [--serve] [--port 7801]",
       "  import-log <log.jsonl> [--repo path] [--data-dir path]",
-      "  usage   [--file ~/.solumbe/usage.jsonl] [--limit 200] [--serve]",
+      "  usage   [--file ~/.solumbe/usage.jsonl] [--limit 200] [--serve] [--port 7801]",
       "  setup   [--yes] [--json]  install the solumbe CLI and register its MCP server where either is missing; changes nothing without --yes",
       "",
       "Analysis starts locally. The server remembers an explicit online-analysis preference; --offline resets it. Model execution lanes stay simulated unless --live (ANTHROPIC_API_KEY) or --live deepseek (DEEPSEEK_API_KEY) is enabled.",

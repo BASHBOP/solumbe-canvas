@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { readLog } from "./bus.js";
-import { SCHEMA_VERSION, stageEvent } from "./schema.js";
+import { stageEvent } from "./schema.js";
 
 const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -51,7 +51,7 @@ export async function replayLog(file, options) {
 
 /** solumbe's local usage log, the one `solumbe telemetry on` writes. */
 export function usageLogPath(env = process.env) {
-  return env.SOLUMBE_USAGE_LOG ?? path.join(os.homedir(), ".solumbe", "usage.jsonl");
+  return env.SOLUMBE_USAGE_LOG ?? env.SOLUMBE_TELEMETRY_PATH ?? path.join(os.homedir(), ".solumbe", "usage.jsonl");
 }
 
 /**
@@ -80,7 +80,7 @@ export function fromUsageLog(file = usageLogPath(), options = {}) {
   }
 
   const lines = raw.split("\n").filter((line) => line.trim());
-  const selected = options.limit ? lines.slice(-options.limit) : lines;
+  const selected = options.limit === 0 ? [] : options.limit === undefined ? lines : lines.slice(-options.limit);
 
   selected.forEach((line, index) => {
     /** @type {any} */
@@ -93,7 +93,11 @@ export function fromUsageLog(file = usageLogPath(), options = {}) {
     }
     // solumbe stamps its own schema version; a record from a newer solumbe may mean
     // something different by the same field name, so it is counted, not read.
-    if (typeof record.v === "number" && record.v > SCHEMA_VERSION + 1) {
+    if (!record || typeof record !== "object" || Array.isArray(record) || !Number.isFinite(new Date(record.ts ?? Date.now()).getTime())) {
+      unmapped.unparseable += 1;
+      return;
+    }
+    if (typeof record.v === "number" && record.v > 1) {
       unmapped.newerSchema += 1;
       return;
     }

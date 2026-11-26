@@ -107,3 +107,13 @@ test("usage replay publishes onto the bus", () => {
 test("a missing usage log explains how to turn capture on", () => {
   assert.throws(() => fromUsageLog("/nope/usage.jsonl"), /solumbe telemetry on/);
 });
+
+test("usage skips malformed and newer records and honors a zero limit", () => {
+  const file = path.join(tmp(), "usage.jsonl");
+  fs.writeFileSync(file, ["null", '{"ts":"invalid"}', '{"v":2}', '{"v":1,"cmd":"impact","outcome":"ok","ts":123}'].join("\n"));
+  const result = fromUsageLog(file);
+  assert.equal(result.runs, 1);
+  assert.equal(result.unmapped.unparseable, 2);
+  assert.equal(result.unmapped.newerSchema, 1);
+  assert.equal(fromUsageLog(file, { limit: 0 }).runs, 0);
+});

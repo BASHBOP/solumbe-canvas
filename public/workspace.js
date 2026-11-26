@@ -230,7 +230,6 @@ async function refreshTasks(force = false) {
   try {
     const events = await api("/task-events", { after: String(eventCursor), limit: "500" });
     if (!force && !events.events.length && !events.reset) return;
-    eventCursor = events.reset ? 0 : events.cursor;
     const listing = await api("/tasks", { archived: "true", limit: "200" });
     let page = listing;
     const rows = [...listing.tasks];
@@ -240,13 +239,13 @@ async function refreshTasks(force = false) {
     }
     tasks.clear();
     for (const task of rows) tasks.set(task.id, task);
-    eventCursor = listing.cursor;
     if (tasks.has(selected)) {
       const taskId = selected;
       const detail = await api(`/tasks/${taskId}`);
       if (selected === taskId) taskDetail = detail;
     }
     render();
+    eventCursor = listing.cursor;
   } catch (problem) {
     error(problem.message);
   } finally {
