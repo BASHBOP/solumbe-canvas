@@ -24,6 +24,7 @@
       "../src/": "app/src/",
       "../public/": "app/public/",
       "../node_modules/@bashbop/solumbe/": "app/node_modules/@bashbop/solumbe/",
+      "../node_modules/@nugehs/": "app/node_modules/@nugehs/",
       "../node_modules/typescript/": "app/node_modules/typescript/"
     },
     "macOS": {

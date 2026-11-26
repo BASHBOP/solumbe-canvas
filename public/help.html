@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Help · Solumbe Canvas</title>
+    <script src="/theme.js"></script>
+    <link rel="icon" href="/brand-favicon.svg" />
+    <link rel="stylesheet" href="/brand.css" />
+    <link rel="stylesheet" href="/workspace.css" />
+    <link rel="stylesheet" href="/help.css" />
+    <script type="module" src="/help.js"></script>
+  </head>
+  <body class="help-page">
+    <header class="app-header">
+      <a class="brand" href="/" aria-label="Back to Canvas">
+        <img class="brand-light" src="/brand-wordmark-light.svg" width="125" height="28" alt="" />
+        <img class="brand-dark" src="/brand-wordmark-dark.svg" width="125" height="28" alt="" />
+      </a>
+      <nav class="header-actions" aria-label="Help navigation">
+        <a class="header-link" href="#faq">FAQ</a>
+        <a class="header-link" href="#feedback">Feedback</a>
+        <a class="header-link" href="/">Back to Canvas</a>
+      </nav>
+    </header>
+    <main class="help-content">
+      <h1>Canvas help</h1>
+      <section aria-labelledby="workflow">
+        <h2 id="workflow">From task to review</h2>
+        <ol>
+          <li>
+            <strong>Start a task.</strong> Describe the outcome. Solumbe prepares context and shows the files and suggested agent in <strong>Context</strong>.
+          </li>
+          <li>
+            <strong>Start an agent.</strong> Use <strong>Task settings</strong> to add acceptance criteria, then start an available agent. Follow its progress
+            in <strong>Activity</strong>.
+          </li>
+          <li>
+            <strong>Review changes.</strong> Inspect the worktree diff in <strong>Changes</strong>, run the listed project checks, and accept the changes when
+            ready. For context-only tasks, choose <strong>Accept analysis</strong>.
+          </li>
+        </ol>
+      </section>
+      <section aria-labelledby="reports-help">
+        <h2 id="reports-help">Repository reports</h2>
+        <p>
+          Open <strong>Reports</strong> in the status bar. Bouncer looks for compliance controls in the connected checkout. AIGlare looks for AI surfaces and
+          guardrails in JavaScript and TypeScript.
+        </p>
+        <p>
+          Expand <strong>Findings</strong> to inspect source evidence. Choose <strong>Run again</strong> after editing or switching branches. Use
+          <strong>Changes → Run project checks</strong> to validate a task’s worktree.
+        </p>
+      </section>
+      <section aria-labelledby="shortcuts">
+        <h2 id="shortcuts">Keyboard shortcuts</h2>
+        <dl class="help-shortcuts">
+          <dt>Find tasks and commands</dt>
+          <dd><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>K</kbd></dd>
+          <dt>Toggle the task sidebar</dt>
+          <dd><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>B</kbd></dd>
+          <dt>Submit from the composer</dt>
+          <dd><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>Enter</kbd></dd>
+          <dt>Close a panel or dialog</dt>
+          <dd><kbd>Esc</kbd></dd>
+        </dl>
+      </section>
+      <section id="faq" class="help-faq" aria-labelledby="faq-heading">
+        <h2 id="faq-heading">Frequently asked questions</h2>
+        <details>
+          <summary>Why can’t I start an agent?</summary>
+          <p>
+            Wait for context to finish, then add acceptance criteria in <strong>Tools → Task settings</strong>. Agent execution also needs an enabled and
+            available agent. If you only needed repository context, choose <strong>Accept analysis</strong>.
+          </p>
+        </details>
+        <details>
+          <summary>Where did the agent change files?</summary>
+          <p>
+            Canvas runs task agents in a separate Git worktree. Open <strong>Changes</strong> to review the diff. <strong>Accept changes</strong> records your
+            decision in Canvas. Merging is a separate Git or pull request action.
+          </p>
+        </details>
+        <details>
+          <summary>What’s the difference between Reports and project checks?</summary>
+          <p>
+            <strong>Reports</strong> runs Bouncer and AIGlare against the connected checkout. <strong>Run project checks</strong> runs the listed project
+            validation commands in the task’s worktree. Use the project checks before accepting task changes.
+          </p>
+        </details>
+        <details>
+          <summary>What does an unknown Bouncer result mean?</summary>
+          <p>
+            Bouncer couldn’t determine whether the control was present. Expand the finding to see the reason, then check the selected packs and scan roots.
+            Choose <strong>Run again</strong> after updating the checkout or configuration.
+          </p>
+        </details>
+        <details>
+          <summary>How do I switch repositories?</summary>
+          <p>
+            In the desktop app, use <strong>File → Open Repository</strong>. From the CLI, start Canvas with
+            <code>solumbe-canvas serve --repo /path/to/repo</code>. Check the repository name in the header before starting a task or running Reports.
+          </p>
+        </details>
+        <details>
+          <summary>How do I share feedback without GitHub access?</summary>
+          <p>
+            Fill in <a href="#feedback">Feedback</a>, then choose <strong>Copy feedback</strong> or <strong>Download Markdown</strong> to share it through your
+            usual channel.
+          </p>
+        </details>
+      </section>
+      <section id="feedback" aria-labelledby="feedback-heading">
+        <h2 id="feedback-heading">Feedback</h2>
+        <p id="feedback-hint">
+          Describe what happened, what you expected, and any steps that reproduce it. GitHub issue drafts require access to the Canvas repository.
+        </p>
+        <form id="feedback-form" aria-describedby="feedback-hint">
+          <label for="feedback-kind">Type</label>
+          <select id="feedback-kind" name="kind">
+            <option>Bug report</option>
+            <option>Feature request</option>
+            <option>General feedback</option>
+          </select>
+          <label for="feedback-title">Title</label>
+          <input id="feedback-title" name="title" required maxlength="120" />
+          <label for="feedback-details">Details</label>
+          <textarea id="feedback-details" name="details" required maxlength="3000" rows="6"></textarea>
+          <div class="feedback-actions">
+            <button class="primary" type="submit" value="issue">Open GitHub draft</button>
+            <button type="submit" value="copy">Copy feedback</button>
+            <button type="submit" value="download">Download Markdown</button>
+          </div>
+          <p id="feedback-status" role="status"></p>
+        </form>
+      </section>
+    </main>
+  </body>
+</html>
