@@ -4,8 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Solumbe IDE</title>
-    <link rel="icon" href="data:," />
     <script src="/theme.js"></script>
+    <link rel="icon" type="image/svg+xml" href="/brand-favicon.svg" />
+    <link rel="stylesheet" href="/brand.css" />
     <link rel="stylesheet" href="/workspace.css" />
     <script type="module" src="/workspace.js"></script>
   </head>
@@ -14,7 +15,10 @@
       <button id="sidebar-toggle" class="subtle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Toggle sidebar">
         <span class="sidebar-icon" aria-hidden="true"></span>
       </button>
-      <a class="brand" href="/">Solumbe</a>
+      <a class="brand" href="/" aria-label="Solumbe">
+        <img class="brand-light" src="/brand-wordmark-light.svg" width="125" height="28" alt="" />
+        <img class="brand-dark" src="/brand-wordmark-dark.svg" width="125" height="28" alt="" />
+      </a>
       <span id="repo" class="repository">Connecting…</span>
       <div class="header-actions">
         <button id="search-open" class="subtle" type="button">Search <kbd>⌘ K</kbd></button>
@@ -39,7 +43,10 @@
       <button id="sidebar-scrim" class="scrim" type="button" aria-label="Close sidebar" hidden></button>
       <main id="main" class="work-area">
         <section id="welcome" class="welcome">
-          <div class="canvas-mark" aria-hidden="true"><i></i><i></i><i></i></div>
+          <svg class="canvas-mark" viewBox="0 0 64 64" fill="none" stroke-width="7.5" aria-hidden="true">
+            <path d="M50 13H27L14 26V37H33" stroke="var(--accent)" />
+            <path d="M14 51H37L50 38V27H31" stroke="currentColor" />
+          </svg>
           <h1>What are you working on?</h1>
           <p class="welcome-tagline">Deterministic context. Verifiable changes.</p>
         </section>
@@ -55,12 +62,14 @@
           </header>
           <div class="task-nav">
             <nav id="tabs" role="tablist" aria-label="Request views">
-              <button type="button" id="tab-activity" role="tab" aria-selected="true" aria-controls="panel-activity" data-tab="activity">Activity</button>
+              <button type="button" id="tab-activity" role="tab" aria-selected="true" aria-controls="panel-activity" data-tab="activity">
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#activity" /></svg>Activity
+              </button>
               <button type="button" id="tab-changes" role="tab" aria-selected="false" aria-controls="panel-changes" data-tab="changes" tabindex="-1">
-                Changes
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#changes" /></svg>Changes
               </button>
               <button type="button" id="tab-context" role="tab" aria-selected="false" aria-controls="panel-context" data-tab="context" tabindex="-1">
-                Context
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#context" /></svg>Context
               </button>
             </nav>
             <details class="task-tools">

@@ -15,14 +15,20 @@
         place-content: center;
         gap: 10px;
         text-align: center;
-        color: #e4f0f4;
-        background: #04070a;
+        color: #f6f5ff;
+        --accent: #bab5ff;
+        background: #161625;
         font:
           14px/1.5 ui-sans-serif,
           system-ui,
           -apple-system,
           "Segoe UI",
           sans-serif;
+      }
+      .mark {
+        width: 54px;
+        height: 54px;
+        justify-self: center;
       }
       h1 {
         margin: 0;
@@ -37,11 +43,15 @@
       }
       p {
         margin: 0;
-        color: #8297a4;
+        color: #babad0;
       }
     </style>
   </head>
   <body>
+    <svg class="mark" viewBox="0 0 64 64" fill="none" stroke-width="7.5" aria-hidden="true">
+      <path d="M50 13H27L14 26V37H33" stroke="var(--accent)" />
+      <path d="M14 51H37L50 38V27H31" stroke="currentColor" />
+    </svg>
     <h1>Solumbe IDE</h1>
     <p>Starting the canvas…</p>
     <p>No repository yet? Choose File ▸ Open Repository… to pick one.</p>

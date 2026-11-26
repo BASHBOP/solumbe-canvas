@@ -83,7 +83,12 @@ export function earlierRequests(log, id, options = {}) {
 }
 
 /** @type {Record<string, string>} */
-const CONTENT_TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
+const CONTENT_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+};
 
 /**
  * @param {{ app?: boolean, bus?: EventBus, repo?: string, dataDir?: string|null, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, autoLaunch?: boolean, agentManager?: ReturnType<typeof createAgentManager> }} [options]
@@ -268,7 +273,8 @@ export function createCanvasServer(options = {}) {
 
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) return sendFile(res, path.join(publicDir, "workspace.html"));
     if (req.method === "GET" && url.pathname === "/diagnostics") return sendFile(res, path.join(publicDir, "canvas.html"));
-    if (req.method === "GET" && /^\/[\w.-]+\.(js|css)$/.test(url.pathname)) return sendFile(res, path.join(publicDir, path.basename(url.pathname)));
+    if (req.method === "GET" && /^\/(?:[\w.-]+\.(?:js|css)|brand-[\w-]+\.svg)$/.test(url.pathname))
+      return sendFile(res, path.join(publicDir, path.basename(url.pathname)));
 
     if (["/tasks", "/task-events", "/settings", "/storage"].includes(url.pathname) || url.pathname.startsWith("/tasks/")) {
       const refused = req.method === "GET" ? refuseCrossSiteRead(req) : refuseCrossSite(req);

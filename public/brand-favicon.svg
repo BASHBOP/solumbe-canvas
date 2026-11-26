@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img" aria-label="Solumbe">
+  <rect width="16" height="16" rx="3.5" fill="#17172B"/>
+  <g fill="none" stroke-width="2">
+    <path d="M13 4H7L4 7V10H8" stroke="#BAB5FF"/>
+    <path d="M3 13H9L12 10V7H8" stroke="#F6F5FF"/>
+  </g>
+</svg>

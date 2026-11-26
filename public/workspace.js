@@ -38,6 +38,7 @@ const taskLabels = {
   done: "Accepted",
   cancelled: "Cancelled",
 };
+const taskStateIcons = { running: "activity", blocked: "blocked", done: "checks" };
 const motion = window.matchMedia("(prefers-reduced-motion: no-preference)");
 const compactLayout = window.matchMedia("(max-width: 999px)");
 let selected = null;
@@ -195,7 +196,21 @@ function listRequests() {
       const item = button("", () => pick(task.id), "request-item");
       item.setAttribute("aria-current", String(task.id === selected));
       item.dataset.state = task.archivedAt ? "archived" : task.state;
-      item.append(el("span", null, task.title), el("small", null, task.archivedAt ? "Archived" : taskLabels[task.state]));
+      const status = el("small", null, task.archivedAt ? "Archived" : taskLabels[task.state]);
+      const iconName = taskStateIcons[item.dataset.state];
+      if (iconName) {
+        const namespace = "http://www.w3.org/2000/svg";
+        const icon = document.createElementNS(namespace, "svg");
+        icon.setAttribute("viewBox", "0 0 24 24");
+        icon.setAttribute("width", "14");
+        icon.setAttribute("height", "14");
+        icon.setAttribute("aria-hidden", "true");
+        const shape = document.createElementNS(namespace, "use");
+        shape.setAttribute("href", `/brand-icons.svg#${iconName}`);
+        icon.append(shape);
+        status.prepend(icon);
+      }
+      item.append(el("span", null, task.title), status);
       container.append(item);
     }
   }

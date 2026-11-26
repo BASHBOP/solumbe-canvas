@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+
+- Apply the Solumbe wordmark, desktop icon, and favicon.
+- Use the tested light and dark palette across the workspace and diagnostics, with clearer keyboard focus and status icons.
+
 ## 0.2.2
 
 - The desktop app is now Solumbe IDE. Its bundle identity and task history carry through the upgrade.

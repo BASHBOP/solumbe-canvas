@@ -148,6 +148,13 @@ test("the IDE workspace and its assets are served", async () => {
     const styles = await fetch(`${url}/canvas.css`);
     assert.equal(styles.status, 200);
     assert.match(styles.headers.get("content-type") ?? "", /text\/css/);
+
+    for (const asset of ["favicon", "wordmark-light", "wordmark-dark", "icons"]) {
+      const svg = await fetch(`${url}/brand-${asset}.svg`);
+      assert.equal(svg.status, 200);
+      assert.match(svg.headers.get("content-type") ?? "", /^image\/svg\+xml/);
+      assert.match(await svg.text(), /^<svg\b/);
+    }
   });
 });
 

@@ -13,21 +13,21 @@
 
 :root {
   color-scheme: dark;
-  --void: #04070a;
-  --bg: #070c11;
-  --panel: rgba(13, 21, 29, 0.78);
-  --panel-solid: #0c141b;
-  --raise: #111c25;
-  --ink: #e4f0f4;
-  --muted: #8297a4;
-  --line: rgba(120, 200, 225, 0.13);
-  --line-strong: rgba(120, 215, 240, 0.34);
-  --accent: #4fe0ff;
-  --deterministic: #5fe39a;
-  --model: #b597ff;
-  --simulated: #f0c25a;
-  --error: #ff6b7a;
-  --on-solid: #04070a;
+  --void: var(--sl-bg);
+  --bg: var(--sl-bg);
+  --panel: var(--sl-surface);
+  --panel-solid: var(--sl-surface);
+  --raise: var(--sl-raised);
+  --ink: var(--sl-text);
+  --muted: var(--sl-muted);
+  --line: var(--sl-border);
+  --line-strong: var(--sl-control);
+  --accent: var(--sl-accent);
+  --deterministic: var(--sl-success);
+  --model: #93c5fd;
+  --simulated: var(--sl-warning);
+  --error: var(--sl-danger);
+  --on-solid: var(--sl-on-accent);
   --glow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 0 24px -4px color-mix(in srgb, var(--accent) 55%, transparent);
   --radius: 6px;
   --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -110,57 +110,6 @@ h1 {
 h1 b {
   font-weight: 400;
   color: var(--muted);
-}
-
-/* The mark is the pipeline itself: eight stages on a ring. */
-.mark {
-  position: relative;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  box-shadow: inset 0 0 8px color-mix(in srgb, var(--accent) 30%, transparent);
-}
-.mark i {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 3px;
-  height: 3px;
-  margin: -1.5px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.mark i:nth-child(1) {
-  transform: rotate(0deg) translateY(-7px);
-}
-.mark i:nth-child(2) {
-  transform: rotate(45deg) translateY(-7px);
-  opacity: 0.85;
-}
-.mark i:nth-child(3) {
-  transform: rotate(90deg) translateY(-7px);
-  opacity: 0.7;
-}
-.mark i:nth-child(4) {
-  transform: rotate(135deg) translateY(-7px);
-  opacity: 0.6;
-}
-.mark i:nth-child(5) {
-  transform: rotate(180deg) translateY(-7px);
-  opacity: 0.5;
-}
-.mark i:nth-child(6) {
-  transform: rotate(225deg) translateY(-7px);
-  opacity: 0.4;
-}
-.mark i:nth-child(7) {
-  transform: rotate(270deg) translateY(-7px);
-  opacity: 0.3;
-}
-.mark i:nth-child(8) {
-  transform: rotate(315deg) translateY(-7px);
-  opacity: 0.2;
 }
 
 .repo {

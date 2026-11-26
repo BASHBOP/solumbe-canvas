@@ -10,6 +10,8 @@ Version 0.2 introduces System, Light, and Dark appearance and SQLite task histor
 
 Repository analysis starts locally. Run the desktop app or start the server from a terminal with Node 22.23.3 or newer. [Desktop app](#the-desktop-app)
 
+[Solumbe brand guide](docs/brand/README.md)
+
 ## Why this is a separate package
 
 solumbe makes three standing promises: the gate is a pure function of repository state, it needs no network, key or vendor, and every number it reports traces to a measurement. A socket server that watches models execute would break all three if it lived inside the CLI.
