@@ -808,6 +808,80 @@ summary {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.composer-traces {
+  --drift: 0;
+  pointer-events: none;
+  position: absolute;
+  inset: 12px 16px auto auto;
+  width: clamp(64px, 18vw, 126px);
+  height: 51px;
+  color: var(--accent);
+  opacity: 0.65;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 23%, transparent) 1px, transparent 1.2px) right center / 10px 10px;
+  mask-image: linear-gradient(to right, transparent, black 24%);
+}
+.composer-traces i {
+  position: absolute;
+  top: 24%;
+  left: 8%;
+  width: 68%;
+  height: 1px;
+  background: linear-gradient(to right, transparent, currentColor);
+  transform-origin: right;
+}
+.composer-traces i:nth-child(2) {
+  top: 50%;
+  left: 25%;
+  width: 60%;
+}
+.composer-traces i:nth-child(3) {
+  top: 76%;
+  left: 16%;
+  width: 52%;
+}
+.composer-traces i::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border: 1px solid currentColor;
+  background: var(--surface);
+  border-radius: 2px;
+  transform: translateY(-50%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-traces="draft"] .composer-traces i {
+    transition: transform 260ms ease-out;
+    transform: translateX(calc(var(--drift) * 6px)) rotate(calc(-5deg + var(--drift) * 3deg));
+  }
+  [data-traces="draft"] .composer-traces i:nth-child(2) {
+    transform: translateX(calc(var(--drift) * -5px));
+  }
+  [data-traces="draft"] .composer-traces i:nth-child(3) {
+    transform: translateX(calc(var(--drift) * 4px)) rotate(calc(5deg + var(--drift) * 3deg));
+  }
+  [data-traces="preparing"] .composer-traces i {
+    animation: trace-settle 550ms ease-out both;
+  }
+  [data-traces="preparing"] .composer-traces i:nth-child(2) {
+    animation-delay: 50ms;
+  }
+  [data-traces="preparing"] .composer-traces i:nth-child(3) {
+    animation-delay: 100ms;
+  }
+  @keyframes trace-settle {
+    from {
+      transform: translateX(-5px) rotate(-8deg);
+      opacity: 0.4;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+}
 .composer {
   position: sticky;
   bottom: 16px;
@@ -883,6 +957,12 @@ summary {
   padding: 15px 12px 12px 15px;
   flex: 1;
   min-width: 0;
+}
+.composer:has(.composer-traces:not([hidden])) textarea {
+  padding-inline-end: calc(clamp(64px, 18vw, 126px) + 28px);
+}
+.follow-up .composer-traces {
+  height: 28px;
 }
 .composer.follow-up .composer-foot {
   flex-wrap: wrap;
