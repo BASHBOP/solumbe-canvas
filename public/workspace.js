@@ -677,7 +677,27 @@ async function renderChanges(run) {
   }
 }
 
+function renderComposerTraces() {
+  const form = byId("ask");
+  const graphic = form.querySelector(".composer-traces");
+  const initial = !selected && !documentOpen && !restoringTask;
+  const first = taskDetail?.task.id === selected && taskDetail.runs.length === 1 ? taskDetail.runs[0] : null;
+  let state = "";
+  if (initial) state = "draft";
+  else if (!documentOpen && !taskDetail?.task.archivedAt && first?.purpose === "context" && first.input.revision === taskDetail.task.revision) {
+    if (taskDetail.task.state === "running" && ["queued", "running"].includes(first.status)) state = "preparing";
+    if (taskDetail.task.state === "ready" && first.status === "succeeded") state = "ready";
+  }
+  graphic.hidden = !state;
+  form.dataset.traces = state;
+  if (state === "draft") {
+    const length = byId("request").value.length;
+    graphic.style.setProperty("--drift", Math.sin(length / 5).toFixed(3));
+  }
+}
+
 function render() {
+  renderComposerTraces();
   listRequests();
   const run = currentRun();
   const composer = byId("ask");
@@ -730,6 +750,7 @@ function render() {
 
 function openDoc(doc) {
   documentOpen = true;
+  renderComposerTraces();
   byId("welcome").hidden = true;
   byId("request-view").hidden = true;
   byId("document-view").hidden = false;
@@ -899,6 +920,7 @@ byId("image-input").addEventListener("change", (event) => {
   event.target.value = "";
 });
 const composer = byId("ask");
+byId("request").addEventListener("input", renderComposerTraces);
 document.addEventListener("dragover", (event) => {
   if (!event.dataTransfer?.types.includes("Files")) return;
   event.preventDefault();
