@@ -184,10 +184,8 @@ kbd {
   color: var(--text);
   text-decoration: none;
   font-size: 15px;
-  white-space: nowrap;
-}
-.brand strong {
   font-weight: 700;
+  white-space: nowrap;
 }
 .sidebar-icon {
   display: block;
