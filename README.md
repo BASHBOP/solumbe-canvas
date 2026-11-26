@@ -2,6 +2,10 @@
 
 **Deterministic context. Verifiable changes.** Start with a task, inspect the repository context, and review the agent's changes and project checks before accepting the result.
 
+![Solumbe IDE tracing a session-cookie question from the task composer to the line that sets SameSite](docs/media/solumbe-ide-walkthrough.gif)
+
+[Watch the walkthrough in 1080p with sound](docs/media/solumbe-ide-walkthrough.mp4)
+
 ```
 Task → Context → Changes → Checks → Acceptance
 ```
