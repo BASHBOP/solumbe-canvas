@@ -9,10 +9,19 @@
     <link rel="stylesheet" href="/brand.css" />
     <link rel="stylesheet" href="/workspace.css" />
     <script type="module" src="/workspace.js"></script>
+    <script type="module" src="/tooltips.js"></script>
   </head>
   <body>
     <header class="app-header">
-      <button id="sidebar-toggle" class="subtle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Toggle sidebar">
+      <button
+        id="sidebar-toggle"
+        data-tip="Show or hide Tasks. Shortcut: ⌘B or Ctrl+B."
+        class="subtle"
+        type="button"
+        aria-controls="sidebar"
+        aria-expanded="true"
+        aria-label="Toggle sidebar"
+      >
         <span class="sidebar-icon" aria-hidden="true"></span>
       </button>
       <a class="brand" href="/" aria-label="Solumbe">
@@ -21,7 +30,8 @@
       </a>
       <span id="repo" class="repository">Connecting…</span>
       <div class="header-actions">
-        <button id="search-open" class="subtle" type="button">Search <kbd>⌘ K</kbd></button>
+        <button id="search-open" data-tip="Find tasks, files, and workspace commands." class="subtle" type="button">Search <kbd>⌘ K</kbd></button>
+        <a class="header-link" href="/help" target="_blank" rel="noopener">Help</a>
         <button id="settings-open" class="subtle" type="button">Settings</button>
       </div>
     </header>
@@ -62,13 +72,39 @@
           </header>
           <div class="task-nav">
             <nav id="tabs" role="tablist" aria-label="Request views">
-              <button type="button" id="tab-activity" role="tab" aria-selected="true" aria-controls="panel-activity" data-tab="activity">
+              <button
+                type="button"
+                id="tab-activity"
+                data-tip="Review task progress and the latest outcome."
+                role="tab"
+                aria-selected="true"
+                aria-controls="panel-activity"
+                data-tab="activity"
+              >
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#activity" /></svg>Activity
               </button>
-              <button type="button" id="tab-changes" role="tab" aria-selected="false" aria-controls="panel-changes" data-tab="changes" tabindex="-1">
+              <button
+                type="button"
+                id="tab-changes"
+                data-tip="Inspect the worktree diff and run project checks."
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-changes"
+                data-tab="changes"
+                tabindex="-1"
+              >
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#changes" /></svg>Changes
               </button>
-              <button type="button" id="tab-context" role="tab" aria-selected="false" aria-controls="panel-context" data-tab="context" tabindex="-1">
+              <button
+                type="button"
+                id="tab-context"
+                data-tip="See the files, instructions, and agent Solumbe selected."
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-context"
+                data-tab="context"
+                tabindex="-1"
+              >
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#context" /></svg>Context
               </button>
             </nav>
@@ -115,10 +151,28 @@
           </div>
         </form>
       </main>
+      <aside id="repo-checks" class="sidebar reports-sidebar" aria-labelledby="checks-title" hidden>
+        <header class="sidebar-head">
+          <h2 id="checks-title">Repository reports</h2>
+          <button id="checks-close" class="subtle" type="button" aria-label="Hide repository reports">×</button>
+        </header>
+        <p id="checks-repo" class="quiet">Connecting…</p>
+        <div id="checks-content"></div>
+        <p id="checks-error" class="error-message" role="alert"></p>
+      </aside>
     </div>
     <footer class="status-strip">
       <span id="analysis-mode">Local analysis</span><span id="connection" role="status">Connecting…</span
-      ><button id="details-open" class="subtle" type="button">Details</button>
+      ><button
+        id="checks-open"
+        data-tip="Open Bouncer and AIGlare reports for the connected checkout."
+        class="subtle"
+        type="button"
+        aria-controls="repo-checks"
+        aria-expanded="false"
+      >
+        Reports</button
+      ><button id="details-open" data-tip="Inspect recorded events, timing, and model usage." class="subtle" type="button">Details</button>
     </footer>
     <dialog id="settings" aria-labelledby="settings-title">
       <header class="dialog-head">

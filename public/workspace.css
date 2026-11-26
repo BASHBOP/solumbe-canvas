@@ -1427,3 +1427,208 @@ dialog::backdrop {
     height: auto;
   }
 }
+
+.status-strip #details-open {
+  margin-left: 0;
+}
+#checks-repo,
+.repo-check {
+  overflow-wrap: anywhere;
+}
+.repo-check {
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+.repo-check button {
+  float: right;
+}
+.repo-check p,
+.repo-check li {
+  margin: 8px 0;
+}
+
+.repo-check .check-evidence {
+  display: block;
+  float: none;
+  text-align: left;
+  font: inherit;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.repo-check li {
+  padding-block: 6px;
+}
+
+.reports-open .workspace-frame {
+  grid-template-columns: 248px minmax(0, 1fr) min(364px, 35vw);
+}
+.reports-open.sidebar-closed .workspace-frame,
+.reports-open.empty-workspace .workspace-frame {
+  grid-template-columns: minmax(0, 1fr) min(364px, 35vw);
+}
+.reports-open .reports-sidebar {
+  display: flex;
+  overflow: hidden;
+  border-right: 0;
+  border-left: 1px solid var(--border);
+}
+.reports-sidebar #checks-content {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  min-height: 0;
+}
+.reports-sidebar .sidebar-head {
+  padding-left: 0;
+}
+.reports-sidebar #checks-close {
+  font-size: 20px;
+  line-height: 1;
+}
+.reports-sidebar #checks-repo,
+.reports-sidebar #checks-error {
+  margin: 0;
+}
+.repo-check .check-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.verdict {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 5px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.verdict[data-tone="success"] {
+  color: var(--success);
+  background: var(--added);
+}
+.verdict[data-tone="danger"] {
+  color: var(--danger);
+  background: var(--removed);
+}
+.verdict[data-tone="warning"],
+#checks-open[data-tone="warning"] {
+  color: var(--working);
+  background: var(--sl-warning-bg);
+}
+.verdict[data-tone="active"],
+#checks-open[data-tone="active"] {
+  color: var(--accent);
+  background: var(--selection);
+}
+.repo-check ul {
+  list-style: none;
+  padding: 0;
+}
+.repo-check li + li {
+  border-top: 1px solid var(--border);
+}
+.repo-check li strong {
+  display: block;
+  margin-top: 5px;
+}
+@media (max-width: 999px) {
+  .reports-open .workspace-frame,
+  .reports-open.sidebar-closed .workspace-frame,
+  .reports-open.empty-workspace .workspace-frame {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .reports-open #sidebar {
+    display: none;
+  }
+  .reports-open .reports-sidebar {
+    width: min(364px, 89vw);
+    left: auto;
+    right: 0;
+  }
+  .reports-open .scrim:not([hidden]) {
+    left: 0;
+    right: min(364px, 89vw);
+  }
+}
+
+.check-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-block: 12px 8px;
+}
+.check-metric {
+  display: grid;
+  gap: 2px;
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 11px;
+}
+.check-metric strong {
+  font-size: 23px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.check-metric[data-tone="success"] {
+  color: var(--success);
+}
+.check-metric[data-tone="warning"] {
+  color: var(--working);
+}
+.check-metric[data-tone="danger"] {
+  color: var(--danger);
+}
+.check-bar {
+  display: flex;
+  gap: 2px;
+  height: 5px;
+  margin-bottom: 10px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.check-bar span {
+  flex-basis: 0;
+}
+.check-bar [data-tone="success"] {
+  background: var(--success);
+}
+.check-bar [data-tone="warning"] {
+  background: var(--working);
+}
+.check-bar [data-tone="danger"] {
+  background: var(--danger);
+}
+
+@media (max-width: 999px) and (prefers-reduced-motion: no-preference) {
+  .reports-sidebar {
+    animation-name: reports-appear;
+  }
+  @keyframes reports-appear {
+    from {
+      translate: 100% 0;
+    }
+  }
+}
+
+.header-link {
+  align-self: center;
+  padding: 5px 8px;
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.workspace-tooltip {
+  position: fixed;
+  z-index: 10;
+  max-width: min(260px, calc(100vw - 16px));
+  padding: 6px 9px;
+  background: var(--text);
+  color: var(--surface);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+}

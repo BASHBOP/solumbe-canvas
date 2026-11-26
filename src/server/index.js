@@ -28,6 +28,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { AGENT_NAMES, EVIDENCE_TYPES, claudeSession, createAgentManager } from "../agents.js";
+import { createRepositoryChecks } from "../checks/service.js";
 import { EventBus } from "../bus.js";
 import { runPipeline } from "../pipeline.js";
 import { newRunId, stageEvent } from "../schema.js";
@@ -96,6 +97,7 @@ const CONTENT_TYPES = {
 export function createCanvasServer(options = {}) {
   const bus = options.bus ?? new EventBus({ logPath: options.logPath ?? null, buffer: SERVER_BUFFER });
   const repo = path.resolve(options.repo ?? ".");
+  const checks = createRepositoryChecks(repo);
   /** @type {ReturnType<typeof createAgentManager>|null} */
   let agents = null;
   const tasks = createTaskService({ repo, dataDir: options.dataDir, bus, agents: () => agents, offline: options.offline, apiKey: options.apiKey });
@@ -272,9 +274,24 @@ export function createCanvasServer(options = {}) {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
 
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) return sendFile(res, path.join(publicDir, "workspace.html"));
+    if (req.method === "GET" && url.pathname === "/help") return sendFile(res, path.join(publicDir, "help.html"));
     if (req.method === "GET" && url.pathname === "/diagnostics") return sendFile(res, path.join(publicDir, "canvas.html"));
     if (req.method === "GET" && /^\/(?:[\w.-]+\.(?:js|css)|brand-[\w-]+\.svg)$/.test(url.pathname))
       return sendFile(res, path.join(publicDir, path.basename(url.pathname)));
+
+    if (url.pathname === "/repository-checks") {
+      const refused = req.method === "GET" ? refuseCrossSiteRead(req) : refuseCrossSite(req);
+      if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
+      if (req.method === "GET") return sendJson(res, 200, { ok: true, repo, checks: checks.list() });
+      if (req.method === "POST")
+        return readJson(req, res, (body) => {
+          if (body.action === "connect") {
+            for (const check of checks.list()) if (check.state === "Not run") checks.start(check.tool);
+          } else checks.start(body.tool);
+          return sendJson(res, 202, { ok: true, repo, checks: checks.list() });
+        });
+      return sendJson(res, 405, { ok: false, error: "Unsupported method" });
+    }
 
     if (["/tasks", "/task-events", "/settings", "/storage"].includes(url.pathname) || url.pathname.startsWith("/tasks/")) {
       const refused = req.method === "GET" ? refuseCrossSiteRead(req) : refuseCrossSite(req);
@@ -565,6 +582,7 @@ export function createCanvasServer(options = {}) {
       });
     },
     close() {
+      checks.close();
       agents?.stopAll();
       for (const stream of streams) {
         try {
@@ -678,7 +696,9 @@ function readJson(req, res, handle, maxBytes = 16000) {
     } catch {
       return sendJson(res, 400, { ok: false, error: "body must be JSON" });
     }
-    Promise.resolve(handle(body ?? {})).catch((error) => sendJson(res, error.status ?? 500, { ok: false, error: String(error?.message ?? error) }));
+    Promise.resolve()
+      .then(() => handle(body ?? {}))
+      .catch((error) => sendJson(res, error.status ?? 500, { ok: false, error: String(error?.message ?? error) }));
     return undefined;
   });
 }

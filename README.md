@@ -76,9 +76,12 @@ The default CI build uses ad-hoc signing on macOS and ships unsigned installers 
 
 The default page is a focused workspace: a task sidebar and one work area, with Activity, Changes, and Context tabs. There is one next action for the selected task. The sidebar collapses with `⌘B` / `Ctrl+B`; on a narrow window it becomes a drawer. Background requests do not switch the selection.
 
+Toggle **Reports** in the status bar to open or hide the right panel and see Bouncer compliance controls and AIGlare AI guardrail findings for the connected checkout. Both scans run locally when the workspace first connects. Results stay available for the server session. Use **Run again** after editing or switching branches. Bouncer reads the repository’s `bouncer.config.json` when present and otherwise uses its default UK OSA and AADC packs.
+
 - **Activity** shows a concise outcome and recent milestones. **Context** shows the request, relevant files, and suggested agent. **Changes** lists what differs from `HEAD`, using the selected agent's worktree when one exists.
 - **Open file** searches repository files. A file or diff replaces the main view with a return button. Markdown has preview/source modes; images and changed-image comparisons are supported.
 - **Settings** offers System, Light, and Dark appearance, applied before first paint. **Search** (`⌘K` / `Ctrl+K`) finds requests and commands.
+- **Help** covers the task workflow, reports, shortcuts, and FAQ. Its feedback form can copy or download Markdown or open a GitHub issue draft.
 - **Details** holds stage records and measured usage. The original pipeline dashboard is available at `/diagnostics` for deeper inspection.
 - The file viewer is read-only. Starting an agent is a separate explicit action. An agent finishing does not establish that project checks passed or that its change was accepted.
 - Tasks retain instructions, acceptance criteria, attempts, and results across restarts. Follow-ups use the saved task worktree. Task settings lets you rename, archive, and restore tasks. Host observations stay under Unassigned activity.

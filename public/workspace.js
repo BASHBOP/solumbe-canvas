@@ -48,11 +48,20 @@ let files = [];
 let changesVersion = 0;
 let changesCache = "";
 let documentOpen = false;
+let reportsOpen = false;
 let sidebarOpen = !compactLayout.matches && pref.get("workspace-sidebar") !== "closed";
 
 function button(label, action, className = "") {
   const node = el("button", className, label);
   node.type = "button";
+  const tip = {
+    "Set run criteria": "Describe what the agent must accomplish before you start it.",
+    "Prepare context": "Find relevant repository files and prepare the task for review or execution.",
+    "Run project checks": "Run the listed validation commands in the task worktree.",
+    "Accept changes": "Record your approval of the changes after project checks pass.",
+    "Accept analysis": "Mark the context-only task complete.",
+  }[label];
+  if (tip) node.dataset.tip = tip;
   node.addEventListener("click", action);
   return node;
 }
@@ -115,9 +124,23 @@ function status(run) {
 function setSidebar(open) {
   sidebarOpen = open;
   document.body.classList.toggle("sidebar-closed", !open);
-  byId("sidebar-toggle").setAttribute("aria-expanded", String(open));
-  byId("sidebar-scrim").hidden = !open || !compactLayout.matches;
+  updateSidebarScrim();
   if (!compactLayout.matches) pref.set("workspace-sidebar", open ? "open" : "closed");
+}
+
+function updateSidebarScrim() {
+  byId("sidebar-toggle").setAttribute("aria-expanded", String(sidebarOpen && (!compactLayout.matches || !reportsOpen)));
+  byId("sidebar-scrim").setAttribute("aria-label", reportsOpen ? "Hide repository reports" : "Close sidebar");
+  byId("sidebar-scrim").hidden = !compactLayout.matches || (!sidebarOpen && !reportsOpen);
+}
+
+function setReports(open, restoreFocus = false) {
+  reportsOpen = open;
+  byId("repo-checks").hidden = !open;
+  document.body.classList.toggle("reports-open", open);
+  byId("checks-open").setAttribute("aria-expanded", String(open));
+  updateSidebarScrim();
+  if (restoreFocus) byId(open ? "checks-close" : "checks-open").focus();
 }
 
 function closeSidebar() {
@@ -976,8 +999,13 @@ byId("ask").addEventListener("submit", async (event) => {
 });
 byId("request-search").addEventListener("input", listRequests);
 byId("task-filter").addEventListener("change", listRequests);
-byId("sidebar-toggle").addEventListener("click", () => setSidebar(!sidebarOpen));
-byId("sidebar-scrim").addEventListener("click", closeSidebar);
+byId("sidebar-toggle").addEventListener("click", () => {
+  if (reportsOpen && compactLayout.matches) {
+    setReports(false);
+    setSidebar(true);
+  } else setSidebar(!sidebarOpen);
+});
+byId("sidebar-scrim").addEventListener("click", () => (reportsOpen ? setReports(false, true) : closeSidebar()));
 byId("new-request").addEventListener("click", newRequest);
 byId("details-open").addEventListener("click", details);
 byId("settings-open").addEventListener("click", () => openDialog("settings"));
@@ -1078,6 +1106,10 @@ byId("storage-backup").addEventListener("click", async () => {
   }
 });
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && reportsOpen && !document.querySelector("dialog[open]")) {
+    setReports(false, true);
+    return;
+  }
   if (event.key === "Escape" && compactLayout.matches && sidebarOpen && !document.querySelector("dialog[open]")) {
     closeSidebar();
     return;
@@ -1095,7 +1127,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key.toLowerCase() === "b" && !event.shiftKey) {
     event.preventDefault();
-    setSidebar(!sidebarOpen);
+    byId("sidebar-toggle").click();
   }
 });
 if (!navigator.platform.startsWith("Mac")) {
@@ -1169,3 +1201,141 @@ api("/settings")
   .catch((problem) => {
     byId("settings-error").textContent = problem.message;
   });
+
+const verdictTones = {
+  "Gate passed": "success",
+  pass: "success",
+  green: "success",
+  "Gate blocked": "danger",
+  "Scan error": "danger",
+  fail: "danger",
+  red: "danger",
+  Inconclusive: "warning",
+  unknown: "warning",
+  amber: "warning",
+  Running: "active",
+};
+const checkNames = { bouncer: "Bouncer", aiglare: "AIGlare" };
+const statLabels = { pass: "Passed", fail: "Failed", unknown: "Unknown", red: "Red", amber: "Amber", green: "Green" };
+
+function renderCheckStats(counts) {
+  const stats = el("div", "check-stats");
+  const bar = el("div", "check-bar");
+  bar.setAttribute("aria-hidden", "true");
+  for (const [status, count] of Object.entries(counts)) {
+    const metric = el("div", "check-metric");
+    metric.dataset.tone = verdictTones[status];
+    metric.append(el("strong", "", String(count)), el("span", "", statLabels[status]));
+    stats.append(metric);
+    if (count > 0) {
+      const segment = el("span");
+      segment.dataset.tone = verdictTones[status];
+      segment.style.flexGrow = String(count);
+      bar.append(segment);
+    }
+  }
+  return [stats, bar];
+}
+const checkRows = new Map();
+let loadingChecks = false;
+let checksRevision = 0;
+const startingChecks = new Set();
+async function refreshChecks(tool) {
+  if (tool ? startingChecks.has(tool) : loadingChecks || startingChecks.size) return;
+  const revision = tool ? ++checksRevision : checksRevision;
+  if (tool) startingChecks.add(tool);
+  else loadingChecks = true;
+  if (tool && checkRows.has(tool)) checkRows.get(tool).button.disabled = true;
+  try {
+    const data = tool ? await post("/repository-checks", tool === "connect" ? { action: "connect" } : { tool }) : await api("/repository-checks");
+    if (!tool && revision !== checksRevision) return;
+    if (tool && startingChecks.size > 1) return;
+    byId("checks-error").textContent = "";
+    byId("checks-repo").textContent = data.repo;
+    const label = data.checks.some((check) => check.state === "Running")
+      ? "Running"
+      : data.checks.some((check) => ["Gate blocked", "Scan error", "Inconclusive"].includes(check.state))
+        ? "Review"
+        : "Ready";
+    byId("checks-open").textContent = "Reports · " + label;
+    byId("checks-open").dataset.tone = { Running: "active", Review: "warning" }[label] ?? "";
+    for (const check of data.checks) {
+      let row = checkRows.get(check.tool);
+      if (!row) {
+        const section = el("section", "repo-check");
+        const button = el("button", "subtle", "Run");
+        button.type = "button";
+        button.dataset.tip = "Scan the connected checkout using " + checkNames[check.tool] + ".";
+        button.onclick = () => refreshChecks(check.tool);
+        const status = el("p", "check-status");
+        status.setAttribute("role", "status");
+        const content = el("div");
+        section.append(button, el("h3", "", checkNames[check.tool]), status, content);
+        byId("checks-content").append(section);
+        row = { button, status, content };
+        checkRows.set(check.tool, row);
+      }
+      const version = [data.repo, check.state, check.checkedAt].join("|");
+      row.button.disabled = check.state === "Running" || (startingChecks.has(check.tool) && check.tool !== tool);
+      if (version === row.version) continue;
+      row.version = version;
+      row.button.textContent = check.checkedAt ? "Run again" : "Run";
+      row.button.setAttribute("aria-label", row.button.textContent + " " + checkNames[check.tool]);
+      row.status.replaceChildren(el("span", "verdict", check.state));
+      row.status.firstElementChild.dataset.tone = verdictTones[check.state] ?? "";
+      if (check.summary && !check.counts) row.status.append(el("span", "quiet", check.summary));
+      row.content.replaceChildren();
+      if (check.counts) row.content.append(...renderCheckStats(check.counts));
+      if (check.checkedAt) row.content.append(el("small", "quiet", "Last run " + new Date(check.checkedAt).toLocaleString()));
+      if (check.scope) row.content.append(el("p", "quiet", check.scope));
+      for (const warning of check.warnings ?? []) row.content.append(el("p", "", warning));
+      if (check.findings?.length) {
+        const details = el("details");
+        details.open = row.content.dataset.findingsOpen === "true";
+        details.ontoggle = () => {
+          row.content.dataset.findingsOpen = String(details.open);
+        };
+        const list = el("ul");
+        for (const finding of check.findings) {
+          const item = el("li");
+          const verdict = el("span", "verdict", finding.status);
+          verdict.dataset.tone = verdictTones[finding.status] ?? "";
+          item.append(verdict, el("strong", "", finding.title), el("p", "", finding.detail));
+          if (finding.note) item.append(el("p", "quiet", finding.note));
+          for (const source of finding.evidence) {
+            const location = source.line ? `${source.path}:${source.line}` : source.path;
+            const caption = source.label ? `${location} · ${source.label}` : location;
+            item.append(
+              button(
+                caption,
+                () => {
+                  if (compactLayout.matches) setReports(false);
+                  openDoc({ kind: "file", root: "repo", path: source.path });
+                },
+                "subtle check-evidence",
+              ),
+            );
+          }
+          list.append(item);
+        }
+        details.append(el("summary", "", "Findings (" + check.findings.length + ")"), list);
+        row.content.append(details);
+      }
+    }
+  } catch (problem) {
+    byId("checks-error").textContent = problem.message;
+    if (tool && checkRows.has(tool)) checkRows.get(tool).button.disabled = false;
+  } finally {
+    if (tool) startingChecks.delete(tool);
+    else loadingChecks = false;
+  }
+}
+byId("checks-open").onclick = () => {
+  setReports(!reportsOpen, true);
+  if (reportsOpen) refreshChecks();
+};
+byId("checks-close").onclick = () => setReports(false, true);
+window.setInterval(() => {
+  if ((reportsOpen || [...checkRows.values()].some((row) => row.button.disabled)) && document.visibilityState === "visible") refreshChecks();
+}, 1500);
+refreshChecks("connect");

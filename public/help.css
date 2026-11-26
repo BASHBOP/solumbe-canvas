@@ -1,0 +1,84 @@
+.help-page {
+  height: auto;
+  min-height: 100dvh;
+}
+.help-content {
+  width: min(760px, calc(100% - 32px));
+  margin-inline: auto;
+  padding-block: 36px 60px;
+}
+.help-content h1 {
+  font-size: clamp(27px, 5vw, 38px);
+  margin-bottom: 24px;
+}
+.help-content section {
+  padding-block: 18px;
+  border-top: 1px solid var(--border);
+}
+.help-content h2 {
+  margin-bottom: 10px;
+}
+.help-content p,
+.help-content li {
+  margin-block: 8px;
+}
+.help-content ol {
+  padding-left: 22px;
+}
+.help-shortcuts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+.help-shortcuts dd {
+  margin: 0;
+}
+#feedback-form {
+  display: grid;
+  gap: 8px;
+  max-width: 600px;
+  margin-top: 16px;
+}
+#feedback-form input,
+#feedback-form textarea,
+#feedback-form select {
+  width: 100%;
+  padding: 8px 10px;
+}
+.feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+#feedback-status {
+  min-height: 1.55em;
+  color: var(--muted);
+}
+
+.help-faq details {
+  border-bottom: 1px solid var(--border);
+  padding: 12px 4px;
+}
+.help-faq details:last-child {
+  border-bottom: 0;
+}
+.help-faq summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.help-faq details p {
+  margin-bottom: 0;
+  padding-inline-start: 18px;
+}
+@media (max-width: 420px) {
+  .help-page .app-header {
+    gap: 4px;
+    padding-inline: 10px;
+  }
+  .help-page .header-link {
+    padding-inline: 4px;
+  }
+}
