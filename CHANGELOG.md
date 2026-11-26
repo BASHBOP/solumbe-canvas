@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.2
+
+- The desktop app is now Solumbe IDE. Its bundle identity and task history carry through the upgrade.
+- The task workspace has a focused composer, clearer task status, and reduced-motion-aware transitions.
+- The app skips an incompatible Canvas server on the default port so the upgraded workspace can start.
+
+## 0.2.0
 
 - Canvas opens on a task workspace with Activity, Changes, and Context tabs and a system, light, or dark appearance. The stage dashboard is available at `/diagnostics`.
 - Tasks, acceptance criteria, conversations, and execution attempts persist in a local SQLite database. Settings includes backup and history export. Existing stage logs can be imported as unassigned observations.

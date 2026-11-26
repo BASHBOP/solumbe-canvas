@@ -1,6 +1,6 @@
-# Solumbe Canvas
+# Solumbe IDE
 
-**A local agent workspace built around Solumbe.** Start with a task, inspect the repository context, and review the agent's changes and project checks before accepting the result.
+**Deterministic context. Verifiable changes.** Start with a task, inspect the repository context, and review the agent's changes and project checks before accepting the result.
 
 ```
 Task → Context → Changes → Checks → Acceptance
@@ -43,7 +43,7 @@ npm run app:dev        # run the app from source
 ```
 
 - **Choosing a repository.** `File ▸ Open Repository…`, `Open Recent`, or `--repo <path>` on the command line. Starting the app a second time does not open a second one: its `--repo` retargets the one already running. No HTTP endpoint can change the repository; see [the three constraints](#three-constraints-because-this-listens-on-a-socket).
-- **Port.** `7801`, the port the prompt hook and every MCP host already post to. `SOLUMBE_CANVAS_PORT` changes it. If a canvas the app did not start already holds the port, the window attaches to that one and says so in its title.
+- **Port.** `7801`, the port the prompt hook and every MCP host already post to. `SOLUMBE_CANVAS_PORT` changes it. The window can attach to a running server with the same app version. If an older Canvas server is on the default port, the IDE opens on a free port.
 - **Your shell's `PATH`.** An app started from the Dock gets a bare one, so the app reads `PATH` and `TYPESAFE_API_KEY` from your login shell and gives them to the server. That is how it finds `git`, `claude` and `codex`. A key alone does not enable online analysis; choose it in Settings.
 - **The page cannot reach the shell.** It is loaded from the local server and is granted no commands and no capabilities.
 
@@ -56,7 +56,7 @@ node src/cli.js setup --yes    # do it
 
 It installs the solumbe CLI (`npm install -g @bashbop/solumbe`) and registers the solumbe MCP server with Claude Code, Claude Desktop, Codex, Cursor, VS Code and Gemini, **only where either is missing**. A solumbe that is already installed is left at its version, and an MCP entry that already exists is never replaced, because replacing it would drop whatever you added to it.
 
-**The builds are not signed with a developer certificate.** macOS is ad-hoc signed and not notarised; Windows is unsigned. A downloaded copy is blocked by Gatekeeper, or warned about by SmartScreen, until you allow it by hand. A copy you build yourself runs without that step.
+The default CI build uses ad-hoc signing on macOS and ships unsigned installers on Windows. A notarized macOS installer is signed with a Developer ID and includes an Apple notarization ticket.
 
 **Windows.** The canvas, the explorer and the diff views are built for Windows, but launching a coding agent there is untested: the launcher relies on process groups and POSIX paths.
 
@@ -73,7 +73,7 @@ The default page is a focused workspace: a task sidebar and one work area, with 
 
 ### Saved tasks
 
-Describe the task and choose **Start task**. Solumbe prepares context and lists the relevant files in Activity. To run an agent, set its success criteria and explicitly start it. Reopening Canvas restores the selected task and tab. [First task](docs/screenshots/first-task-light.png) · [Prepared context](docs/screenshots/task-context-dark.png) · [Review and checks](docs/screenshots/task-review-dark.png)
+Describe the task and choose **Start task**. Solumbe prepares context and lists the relevant files in Activity. To run an agent, set its success criteria and explicitly start it. Reopening Solumbe IDE restores the selected task and tab. [First task](docs/screenshots/first-task-light.png) · [Prepared context](docs/screenshots/task-context-dark.png) · [Review and checks](docs/screenshots/task-review-dark.png)
 
 In **Changes**, inspect the diff and the listed commands before choosing **Run project checks**. Canvas uses the project's `quality` script when present, otherwise its available `lint`, `typecheck`, and `test` scripts. For other projects, configure `.solumbe/canvas-checks.json` with a `commands` array, for example `{"commands":[["cargo","test"]]}`. Canvas runs these commands in the saved task worktree. **Accept changes** records your decision after checks pass for the current content. For a context-only task, review the **Context** tab and choose **Accept analysis**.
 

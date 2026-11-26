@@ -23,7 +23,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,11 +40,26 @@ const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// SOLUMBE_CANVAS_PORT overrides the port, the same variable the hooks read.
 fn port() -> u16 {
-    std::env::var("SOLUMBE_CANVAS_PORT")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .filter(|port| *port > 0)
-        .unwrap_or(DEFAULT_PORT)
+    static PORT: OnceLock<u16> = OnceLock::new();
+    *PORT.get_or_init(|| {
+        if let Some(port) = std::env::var("SOLUMBE_CANVAS_PORT")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .filter(|port| *port > 0)
+        {
+            return port;
+        }
+        if health(DEFAULT_PORT).is_some_and(|server| !compatible_server(&server)) {
+            return (DEFAULT_PORT + 1..=u16::MAX)
+                .find(|port| !port_in_use(*port))
+                .unwrap_or(DEFAULT_PORT);
+        }
+        DEFAULT_PORT
+    })
+}
+
+fn compatible_server(server: &serde_json::Value) -> bool {
+    server.get("version").and_then(|value| value.as_str()) == Some(env!("CARGO_PKG_VERSION"))
 }
 
 /// What the app remembers between launches.
@@ -256,7 +271,7 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
             tell(
                 &app,
                 MessageDialogKind::Error,
-                "Solumbe Canvas",
+                "Solumbe IDE",
                 format!("{} is not a folder.", repo.display()),
             );
             return;
@@ -269,7 +284,7 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
             tell(
                 &app,
                 MessageDialogKind::Warning,
-                "Solumbe Canvas",
+                "Solumbe IDE",
                 format!("A canvas that this app did not start is using port {}. Stop it, then open the repository again.", port()),
             );
             return;
@@ -278,6 +293,18 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
 
         // Something else may already hold the port: a canvas a hook started, or another program.
         if let Some(existing) = health(port()) {
+            if !compatible_server(&existing) {
+                tell(
+                    &app,
+                    MessageDialogKind::Error,
+                    "Solumbe IDE",
+                    format!(
+                        "Another Canvas version is using port {}. Choose a free port for this app.",
+                        port()
+                    ),
+                );
+                return;
+            }
             let theirs = existing
                 .get("repo")
                 .and_then(|value| value.as_str())
@@ -286,7 +313,7 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
             show_page(
                 &app,
                 &format!(
-                    "Solumbe Canvas — attached to a running canvas ({})",
+                    "Solumbe IDE — attached to a running canvas ({})",
                     name_of(theirs)
                 ),
             );
@@ -296,7 +323,7 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
             tell(
                 &app,
                 MessageDialogKind::Error,
-                "Solumbe Canvas",
+                "Solumbe IDE",
                 format!("Port {} is in use by another program, so the canvas cannot start. Quit that program and try again.", port()),
             );
             return;
@@ -305,7 +332,7 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
         let mut command = match node_command(&app) {
             Ok(command) => command,
             Err(reason) => {
-                tell(&app, MessageDialogKind::Error, "Solumbe Canvas", reason);
+                tell(&app, MessageDialogKind::Error, "Solumbe IDE", reason);
                 return;
             }
         };
@@ -326,7 +353,7 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
                     tell(
                         &app,
                         MessageDialogKind::Error,
-                        "Solumbe Canvas",
+                        "Solumbe IDE",
                         reason.to_string(),
                     );
                     return;
@@ -346,7 +373,7 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
                 tell(
                     &app,
                     MessageDialogKind::Error,
-                    "Solumbe Canvas",
+                    "Solumbe IDE",
                     format!("The canvas server could not start: {error}"),
                 );
                 return;
@@ -370,7 +397,7 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
             tell(
                 &app,
                 MessageDialogKind::Error,
-                "Solumbe Canvas",
+                "Solumbe IDE",
                 format!("The canvas server did not come up for {}.", repo.display()),
             );
             return;
@@ -386,7 +413,7 @@ fn open_repo(app: &AppHandle, repo: PathBuf) {
         let offer = !shell.saved.setup_offered;
         drop(shell);
 
-        show_page(&app, &format!("Solumbe Canvas — {}", name_of(&repo_text)));
+        show_page(&app, &format!("Solumbe IDE — {}", name_of(&repo_text)));
         let _ = build_menu(&app, &recent);
         if offer {
             offer_setup(&app);
@@ -423,7 +450,7 @@ fn offer_setup(app: &AppHandle) {
              • Registers the solumbe MCP server with Claude Code, Claude Desktop, Codex, Cursor, VS Code and Gemini, where it is not registered.\n\n\
              Anything already set up is left exactly as it is. You can run this later from File ▸ Set Up Solumbe…",
         )
-        .title("Solumbe Canvas")
+        .title("Solumbe IDE")
         .buttons(MessageDialogButtons::OkCancelCustom("Set Up".into(), "Not Now".into()))
         .show(move |yes| {
             if yes {
@@ -534,7 +561,7 @@ fn build_menu(app: &AppHandle, recent: &[String]) -> tauri::Result<()> {
     // macOS puts the app's own menu first; the other systems have none.
     #[cfg(target_os = "macos")]
     let menu = {
-        let about = SubmenuBuilder::new(app, "Solumbe Canvas")
+        let about = SubmenuBuilder::new(app, "Solumbe IDE")
             .about(None)
             .separator()
             .hide()
@@ -595,7 +622,7 @@ fn main() {
             handle.state::<State>().0.lock().unwrap().saved = saved;
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Solumbe Canvas")
+                .title("Solumbe IDE")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(720.0, 480.0)
                 .disable_drag_drop_handler()
@@ -650,7 +677,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("the Solumbe Canvas shell could not start");
+        .expect("the Solumbe IDE shell could not start");
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
@@ -662,6 +689,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_attach_to_the_bundled_canvas_version() {
+        assert!(compatible_server(
+            &serde_json::json!({"version": env!("CARGO_PKG_VERSION")})
+        ));
+        assert!(!compatible_server(&serde_json::json!({"version":"0.1.0"})));
+        assert!(!compatible_server(&serde_json::json!({})));
+    }
 
     #[test]
     fn repo_arg_reads_both_spellings_and_resolves_against_the_launch_directory() {

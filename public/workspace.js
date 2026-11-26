@@ -29,6 +29,17 @@ const phases = {
   result: "Analysis finished",
 };
 const terminal = ["done", "failed", "cancelled"];
+const taskLabels = {
+  draft: "Draft",
+  ready: "Context ready",
+  running: "In progress",
+  blocked: "Needs attention",
+  review: "Ready to review",
+  done: "Accepted",
+  cancelled: "Cancelled",
+};
+const motion = window.matchMedia("(prefers-reduced-motion: no-preference)");
+const compactLayout = window.matchMedia("(max-width: 999px)");
 let selected = null;
 let tab = "activity";
 let health = null;
@@ -36,7 +47,7 @@ let files = [];
 let changesVersion = 0;
 let changesCache = "";
 let documentOpen = false;
-let sidebarOpen = window.innerWidth >= 1000 && pref.get("workspace-sidebar") !== "closed";
+let sidebarOpen = !compactLayout.matches && pref.get("workspace-sidebar") !== "closed";
 
 function button(label, action, className = "") {
   const node = el("button", className, label);
@@ -104,8 +115,13 @@ function setSidebar(open) {
   sidebarOpen = open;
   document.body.classList.toggle("sidebar-closed", !open);
   byId("sidebar-toggle").setAttribute("aria-expanded", String(open));
-  byId("sidebar-scrim").hidden = !open || window.innerWidth >= 1000;
-  if (window.innerWidth >= 1000) pref.set("workspace-sidebar", open ? "open" : "closed");
+  byId("sidebar-scrim").hidden = !open || !compactLayout.matches;
+  if (!compactLayout.matches) pref.set("workspace-sidebar", open ? "open" : "closed");
+}
+
+function closeSidebar() {
+  setSidebar(false);
+  byId("sidebar-toggle").focus();
 }
 
 async function pick(id) {
@@ -118,7 +134,7 @@ async function pick(id) {
   error("");
   const savedTab = pref.get(`task-view-${id}`);
   setTab(["activity", "changes", "context"].includes(savedTab) ? savedTab : "activity");
-  if (window.innerWidth < 1000) setSidebar(false);
+  if (compactLayout.matches && sidebarOpen) closeSidebar();
   if (tasks.has(id)) {
     try {
       const detail = await api(`/tasks/${id}`);
@@ -178,7 +194,8 @@ function listRequests() {
     for (const task of group) {
       const item = button("", () => pick(task.id), "request-item");
       item.setAttribute("aria-current", String(task.id === selected));
-      item.append(el("span", null, task.title), el("small", null, status({ task }).split(" · ")[0]));
+      item.dataset.state = task.archivedAt ? "archived" : task.state;
+      item.append(el("span", null, task.title), el("small", null, task.archivedAt ? "Archived" : taskLabels[task.state]));
       container.append(item);
     }
   }
@@ -414,7 +431,12 @@ function renderAgentReport(text, attempt) {
 function renderActivity(run) {
   const panel = byId("panel-activity");
   const scroll = byId("main").scrollTop;
+  const filesAlreadyShown = panel.dataset.runId === run.id && panel.querySelector(".ranked-files");
+  const activityWasOpen = panel.dataset.runId === run.id && panel.querySelector(".recent-activity")?.open;
+  const conversationWasOpen = panel.dataset.runId === run.id && panel.querySelector(".task-conversation")?.open;
+  panel.dataset.runId = run.id;
   panel.replaceChildren();
+
   const execution = run.stages.get("execute");
   if (run.task && run.agent) panel.append(el("span", "provenance", "Agent output"));
   else if (run.task && run.stages.has("context")) panel.append(el("h2", "result-heading", "Repository context"));
@@ -446,11 +468,12 @@ function renderActivity(run) {
   const ranked = context?.topFiles ?? context?.summary?.topFiles ?? [];
   if (run.task && !run.agent && run.task.state === "ready") {
     panel.append(el("p", "context-intro", ranked.length ? "Solumbe identified these files for your task." : "Solumbe found no matching files for this task."));
-    const group = el("div", "ranked-files");
+    const group = el("div", filesAlreadyShown ? "ranked-files" : "ranked-files files-arriving");
     for (const item of ranked.slice(0, 4)) {
       const path = typeof item === "string" ? item : item.path;
       if (!path) continue;
       const row = button("", () => openDoc({ kind: "file", root: root(run), path }), "ranked-file");
+      row.style.setProperty("--step-delay", `${group.childElementCount * 45}ms`);
       row.append(el("strong", null, path.split("/").at(-1)), el("small", null, path));
       group.append(row);
     }
@@ -476,7 +499,8 @@ function renderActivity(run) {
         event.status === "error" || ["received", "context", "result"].includes(event.stage) || (event.stage === "agent" && terminal.includes(event.data.phase)),
     )
     .slice(-8);
-  const activity = el("details", "output-details");
+  const activity = el("details", "output-details recent-activity");
+  activity.open = Boolean(activityWasOpen);
   activity.append(el("summary", null, "Recent activity"));
   for (const event of useful) {
     const row = el("div", "activity-row");
@@ -498,7 +522,8 @@ function renderActivity(run) {
     (message) => !(displayedReport && message.role === "assistant" && message.runId === run.id && message.body === displayedReport),
   );
   if (messages.length) {
-    const conversation = el("details", "output-details");
+    const conversation = el("details", "output-details task-conversation");
+    conversation.open = Boolean(conversationWasOpen);
     conversation.append(el("summary", null, `Conversation · ${messages.length} message${messages.length === 1 ? "" : "s"}`));
     for (const message of messages) {
       const item = el("section", "conversation-message");
@@ -640,8 +665,14 @@ async function renderChanges(run) {
 function render() {
   listRequests();
   const run = currentRun();
-  byId("send").textContent = run?.task ? "Add instructions" : "Start task";
-  byId("ask").classList.toggle("follow-up", Boolean(run?.task));
+  const composer = byId("ask");
+  const welcome = byId("welcome");
+  const showWelcome = !run && !restoringTask;
+  const wasWelcome = !welcome.hidden;
+  const composerMoves = motion.matches && !composer.hidden && wasWelcome !== showWelcome;
+  const from = composerMoves ? composer.getBoundingClientRect() : null;
+  if (!byId("send").disabled) byId("send-label").textContent = run?.task ? "Add instructions" : "Start task";
+  composer.classList.toggle("follow-up", Boolean(run?.task));
   byId("send").classList.toggle("primary", !run?.task);
   byId("composer-caption").textContent = run?.task
     ? run.task.state === "running"
@@ -653,18 +684,33 @@ function render() {
   document.body.classList.toggle("empty-workspace", !tasks.size && !runs.size && !run);
   byId("request").placeholder = run?.task ? "Add instructions to this task…" : "Describe what you want to work on…";
   renderComposerImages();
-  byId("ask").hidden = (!run && restoringTask) || Boolean(run?.task?.archivedAt);
+  composer.hidden = (!run && restoringTask) || Boolean(run?.task?.archivedAt);
   byId("request-view").classList.toggle("preparing", run?.task?.state === "running" && !run.agent);
-  byId("welcome").hidden = Boolean(run) || restoringTask;
+  welcome.hidden = !showWelcome;
   byId("request-view").hidden = !run || documentOpen;
   byId("document-view").hidden = !documentOpen;
-  if (!run) return;
-  renderHeader(run);
-  for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab;
-  if (documentOpen) return;
-  if (tab === "activity") renderActivity(run);
-  if (tab === "context") renderContext(run);
-  if (tab === "changes") renderChanges(run);
+  if (run) {
+    renderHeader(run);
+    for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab;
+    if (!documentOpen) {
+      if (tab === "activity") renderActivity(run);
+      if (tab === "context") renderContext(run);
+      if (tab === "changes") renderChanges(run);
+    }
+  }
+  if (from && !composer.hidden) {
+    for (const animation of composer.getAnimations()) {
+      if (animation.id === "composer-move") animation.cancel();
+    }
+    const to = composer.getBoundingClientRect();
+    composer.animate(
+      [
+        { transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`, opacity: 0.65 },
+        { transform: "none", opacity: 1 },
+      ],
+      { id: "composer-move", duration: 290, easing: "cubic-bezier(0.2, 0.75, 0.25, 1)" },
+    );
+  }
 }
 
 function openDoc(doc) {
@@ -673,7 +719,7 @@ function openDoc(doc) {
   byId("request-view").hidden = true;
   byId("document-view").hidden = false;
   renderDoc(doc, byId("document-content"), { open: openDoc, rootLabel: (id) => (id === "repo" ? "Main checkout" : "Agent worktree") });
-  if (window.innerWidth < 1000) setSidebar(false);
+  if (compactLayout.matches) setSidebar(false);
 }
 
 function applyEvent(event) {
@@ -729,7 +775,7 @@ function newRequest() {
   documentOpen = false;
   error("");
   render();
-  if (window.innerWidth < 1000) setSidebar(false);
+  if (compactLayout.matches) setSidebar(false);
   byId("request").focus();
 }
 
@@ -865,7 +911,8 @@ byId("ask").addEventListener("submit", async (event) => {
   error("");
   byId("send").disabled = true;
   renderComposerImages();
-  if (!existingTask) byId("send").textContent = "Starting…";
+  composer.setAttribute("aria-busy", "true");
+  byId("send-label").textContent = existingTask ? "Saving…" : "Starting…";
   try {
     const attachments = await Promise.all(images.map(({ file }) => readImage(file)));
     if (selected !== taskKey) throw new Error("Return to the original task to save these instructions.");
@@ -887,13 +934,14 @@ byId("ask").addEventListener("submit", async (event) => {
   } finally {
     savingInstructions = false;
     byId("send").disabled = false;
+    composer.removeAttribute("aria-busy");
     render();
   }
 });
 byId("request-search").addEventListener("input", listRequests);
 byId("task-filter").addEventListener("change", listRequests);
 byId("sidebar-toggle").addEventListener("click", () => setSidebar(!sidebarOpen));
-byId("sidebar-scrim").addEventListener("click", () => setSidebar(false));
+byId("sidebar-scrim").addEventListener("click", closeSidebar);
 byId("new-request").addEventListener("click", newRequest);
 byId("details-open").addEventListener("click", details);
 byId("settings-open").addEventListener("click", () => openDialog("settings"));
@@ -994,8 +1042,16 @@ byId("storage-backup").addEventListener("click", async () => {
   }
 });
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && compactLayout.matches && sidebarOpen && !document.querySelector("dialog[open]")) {
+    closeSidebar();
+    return;
+  }
   const modifier = event.metaKey || event.ctrlKey;
   if (!modifier || event.altKey || document.querySelector("dialog[open]")) return;
+  if (event.key === "Enter" && event.target === byId("request") && !event.isComposing && !event.shiftKey) {
+    event.preventDefault();
+    byId("ask").requestSubmit();
+  }
   if (event.key.toLowerCase() === "k") {
     event.preventDefault();
     commands();
@@ -1006,14 +1062,17 @@ document.addEventListener("keydown", (event) => {
     setSidebar(!sidebarOpen);
   }
 });
-if (!navigator.platform.startsWith("Mac")) byId("search-open").querySelector("kbd").textContent = "Ctrl K";
-window.addEventListener("resize", () => setSidebar(window.innerWidth >= 1000 ? pref.get("workspace-sidebar") !== "closed" : false));
+if (!navigator.platform.startsWith("Mac")) {
+  byId("search-open").querySelector("kbd").textContent = "Ctrl K";
+  byId("submit-shortcut").textContent = "Ctrl ↵";
+}
+compactLayout.addEventListener("change", () => setSidebar(!compactLayout.matches && pref.get("workspace-sidebar") !== "closed"));
 
 async function refreshHealth() {
   try {
     health = await api("/health");
     byId("repo").textContent = `${health.repo.split(/[/\\]/).at(-1)}${health.branch ? ` / ${health.branch}` : ""}`;
-    byId("analysis-mode").textContent = health.online ? "Model-assisted analysis" : "Local analysis";
+    byId("analysis-mode").textContent = health.online ? "Model-assisted routing" : "Deterministic analysis";
     byId("settings-analysis").textContent = health.online
       ? "Model-assisted analysis is enabled for this server. Routing may call an external model."
       : "Repository analysis runs locally. An explicitly launched coding agent may use its own model provider.";

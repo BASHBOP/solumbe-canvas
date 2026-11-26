@@ -132,12 +132,13 @@ async function withServer(run) {
   }
 }
 
-test("the canvas page and its assets are served", async () => {
+test("the IDE workspace and its assets are served", async () => {
   await withServer(async ({ url }) => {
     const page = await fetch(url);
     assert.equal(page.status, 200);
     const html = await page.text();
-    assert.match(html, /Solumbe Canvas/);
+    assert.ok(html.includes("<title>Solumbe IDE</title>"));
+    assert.ok(html.includes("Deterministic context. Verifiable changes."));
     assert.match(html, /workspace\.css/);
     assert.doesNotMatch(html, /id="flow"/);
 
