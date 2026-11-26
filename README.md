@@ -26,10 +26,16 @@ npm run link:solumbe        # optional: use a local checkout (../solumbe, or SOL
 node src/cli.js serve --repo /path/to/a/repo --log .solumbe/canvas.jsonl --demo
 ```
 
-Then open <http://127.0.0.1:7801>, or drive it from a terminal:
+Open <http://127.0.0.1:7801>. From another terminal, start a saved task in the repository selected by that running Canvas instance:
 
 ```bash
-node src/cli.js emit "fix the session cookie in auth middleware" --repo fixtures/sample-repo
+node src/cli.js task "explain how the session cookie is validated"
+```
+
+The task appears in the sidebar and starts preparing context. Use `--port` or `SOLUMBE_CANVAS_PORT` to select the instance. To run a standalone pipeline and capture its stage events as JSON:
+
+```bash
+node src/cli.js emit "fix the session cookie in auth middleware" --repo fixtures/sample-repo --json
 ```
 
 ## The desktop app
