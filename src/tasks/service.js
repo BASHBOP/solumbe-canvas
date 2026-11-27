@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 
 import { runPipeline } from "../pipeline.js";
+import { publishDraft } from "./draft-pr.js";
 import { fingerprint } from "./fingerprint.js";
 import { runCheck } from "./checks.js";
 import { createTaskStore } from "./store.js";
@@ -243,6 +244,33 @@ export function createTaskService(options) {
     return call("decide", { ...body, action, runId: run?.id, digest });
   }
 
+  const publishing = new Set();
+  /** @param {any} body */
+  async function draftPr(body) {
+    if (publishing.has(body.taskId)) throw Object.assign(new Error("Draft PR handoff already in progress."), { status: 409 });
+    publishing.add(body.taskId);
+    try {
+      const detail = await call("getTask", body);
+      const run = detail.runs.at(-1);
+      if (
+        detail.task.version !== body.version ||
+        detail.task.archivedAt ||
+        !["review", "done"].includes(detail.task.state) ||
+        run?.purpose !== "execution" ||
+        run.status !== "succeeded" ||
+        !run.outcome?.worktree
+      )
+        throw Object.assign(new Error("Refresh and approve a completed task worktree."), { status: 409 });
+      const workspace = taskWorkspace(detail);
+      const draft = await publishDraft(workspace.repo, detail, workspace.workspaceId, async () => {
+        if ((await call("getTask", body)).task.version !== body.version) throw new Error("Task changed. Review it again.");
+      });
+      return await call("recordDraft", { ...body, runId: run.id, draft });
+    } finally {
+      publishing.delete(body.taskId);
+    }
+  }
+
   return {
     bus,
     ready,
@@ -263,6 +291,20 @@ export function createTaskService(options) {
     launch,
     cancel,
     validate,
+    draftPr,
+    async message(/** @type {any} */ body) {
+      const approvalOnly = /^(?:ok(?:ay)?[, ]+)?(?:i approve|approved)[.!]?$/i;
+      const openPR =
+        /^(?:(?:ok(?:ay)?[, ]+)?(?:i approve|approved?|lgtm)[, .!]+(?:(?:and|now) )?)?(?:please )?open (?:a |the )?(?:draft )?(?:pr|pull request)[.!]?$/i;
+      if (!body.attachments?.length && typeof body.body === "string" && (openPR.test(body.body.trim()) || approvalOnly.test(body.body.trim()))) {
+        const detail = await call("getTask", body);
+        if (["review", "done"].includes(detail.task.state) && detail.runs.at(-1)?.outcome?.worktree) {
+          if (approvalOnly.test(body.body.trim())) return call("approveHandoff", body);
+          return draftPr(body);
+        }
+      }
+      return call("addMessage", body);
+    },
     decide,
     online: () => online,
     async settings(/** @type {any} */ values = undefined) {

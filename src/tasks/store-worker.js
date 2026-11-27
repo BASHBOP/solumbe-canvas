@@ -153,7 +153,10 @@ function detail(taskId) {
   `,
     )
     .all(taskId);
-  return { task, messages, attachments, runs, stages, checks, usage, cursor: cursor() };
+  const handoff = db
+    .prepare("SELECT payload FROM events WHERE task_id=? AND run_id=? AND type='draft-pr-opened' ORDER BY sequence DESC LIMIT 1")
+    .get(taskId, runs.at(-1)?.id ?? null);
+  return { draftPr: handoff ? JSON.parse(String(handoff.payload)) : null, task, messages, attachments, runs, stages, checks, usage, cursor: cursor() };
 }
 
 function cursor() {
@@ -311,6 +314,24 @@ const methods = {
       .prepare("SELECT * FROM tasks WHERE repository_id=? AND (archived_at IS NULL OR ?=1) ORDER BY updated_at DESC, id LIMIT ? OFFSET ?")
       .all(repository.id, input.archived ? 1 : 0, limit + 1, offset);
     return { tasks: rows.slice(0, limit).map(taskView), nextOffset: rows.length > limit ? offset + limit : null, cursor: cursor() };
+  },
+  approveHandoff(input) {
+    return mutation({ ...input, operation: "approveHandoff" }, () => {
+      const task = editable(input);
+      if (task.archived_at || !["review", "done"].includes(task.state)) fail("Review the task before approving a PR handoff.", 409);
+      saveUserMessage(task.id, text(input.body, 100, "approval"), []);
+      event(task.id, null, "draft-pr-approved", { revision: task.revision });
+      db.prepare("UPDATE tasks SET version=version+1, updated_at=? WHERE id=?").run(now(), task.id);
+      return detail(task.id);
+    });
+  },
+  recordDraft(input) {
+    return transaction(() => {
+      const saved = detail(input.taskId);
+      if (saved.draftPr?.url === input.draft.url && saved.draftPr?.commit === input.draft.commit) return saved;
+      event(input.taskId, input.runId, "draft-pr-opened", input.draft);
+      return detail(input.taskId);
+    });
   },
   getTask(input) {
     return detail(input.taskId);

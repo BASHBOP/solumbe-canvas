@@ -428,6 +428,15 @@ function renderHeader(run) {
     else if (!task.archivedAt && task.state === "ready" && !run.detail.runs.some((item) => item.purpose === "execution"))
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
+    if (!task.archivedAt && ["review", "done"].includes(task.state) && run.detail?.runs?.at(-1)?.outcome?.worktree) {
+      if (run.detail.draftPr) {
+        const link = el("a", null, "View pull request");
+        link.href = run.detail.draftPr.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        actions.append(link);
+      } else actions.append(button("Approve & open draft PR", () => runTaskAction("draft-pr")));
+    }
     for (const node of actions.querySelectorAll("button")) node.disabled = (busyTask && task.state !== "running") || storage?.healthy === false;
     return;
   }
