@@ -34,11 +34,11 @@ jobs:
         if: github.event_name != 'schedule'
         run: npm ci
 
-      - name: Install (latest solumbe in range)
+      - name: Install (latest published solumbe)
         if: github.event_name == 'schedule'
         run: |
-          rm -f package-lock.json
-          npm install
+          npm ci
+          npm install --no-save --package-lock=false @bashbop/solumbe@latest
           node -e "console.log('solumbe', require('./node_modules/@bashbop/solumbe/package.json').version)"
 
       - name: Quality gate
