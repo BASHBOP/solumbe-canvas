@@ -57,6 +57,7 @@ npm run app:dev        # run the app from source
 - **Choosing a repository.** `File ▸ Open Repository…`, `Open Recent`, or `--repo <path>` on the command line. Starting the app a second time does not open a second one: its `--repo` retargets the one already running. No HTTP endpoint can change the repository; see [the three constraints](#three-constraints-because-this-listens-on-a-socket).
 - **Port.** `7801`, the port the prompt hook and every MCP host already post to. `SOLUMBE_CANVAS_PORT` changes it. The window can attach to a running server with the same app version. If an older Canvas server is on the default port, the IDE opens on a free port.
 - **Your shell's `PATH`.** An app started from the Dock gets a bare one, so the app reads `PATH` and `TYPESAFE_API_KEY` from your login shell and gives them to the server. That is how it finds `git`, `claude` and `codex`. A key alone does not enable online analysis; choose it in Settings.
+- **macOS updates.** The app checks the private GitHub release feed at launch using your existing GitHub CLI login. It downloads and verifies signed updates and asks when to install and restart. Use **Solumbe IDE ▸ Check for Updates…** to check again.
 - **The page cannot reach the shell.** It is loaded from the local server and is granted no commands and no capabilities.
 
 **Setting up solumbe.** On first launch the app offers to set solumbe up, and `File ▸ Set Up Solumbe…` offers it again. The same thing from a terminal:
@@ -277,6 +278,17 @@ git push origin v0.2.0            # starts the Release workflow
 `version:tag` refuses unless the tag would be true: the version files agree, nothing is uncommitted, `HEAD` is exactly `origin/main`, the tag is new, and the version is higher than the newest tag. The Release workflow checks the same thing from its side before it builds anything: a tag that does not match the version in the files fails the run. It then builds the installers into a **draft** release for a person to publish. A tag with a prerelease part (`-rc.1`) is published as a prerelease.
 
 `npm run version:check` is part of `npm run quality`, so a pull request in which one copy of the version has drifted from the others fails CI.
+
+### Signed macOS updates
+
+Build and notarize the **Solumbe** app on the release Mac, then publish it with the matching source commit:
+
+```bash
+npm run tauri -- build --bundles app --config '{"productName":"Solumbe"}'
+bash scripts/publish-macos-update.sh src-tauri/target/release/bundle/macos/Solumbe.app
+```
+
+The build uses the release Mac’s Developer ID signing and Apple notarization environment. The publisher verifies the app, signs the archive with the updater key stored on the release Mac, and publishes a private `desktop-update-v<version>` release after both assets are uploaded. Keep the updater signing key backed up in secure storage. Installed apps use its corresponding public key to verify future releases.
 
 ## Tests
 

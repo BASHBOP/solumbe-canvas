@@ -33,6 +33,9 @@ use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+#[cfg(target_os = "macos")]
+mod updates;
+
 /// The port the prompt hook and every MCP host already post to.
 const DEFAULT_PORT: u16 = 7801;
 const MAX_RECENT: usize = 8;
@@ -563,6 +566,7 @@ fn build_menu(app: &AppHandle, recent: &[String]) -> tauri::Result<()> {
     let menu = {
         let about = SubmenuBuilder::new(app, "Solumbe IDE")
             .about(None)
+            .item(&MenuItemBuilder::with_id("check-updates", "Check for Updates…").build(app)?)
             .separator()
             .hide()
             .hide_others()
@@ -601,7 +605,10 @@ fn repo_arg(args: &[String], cwd: &Path) -> Option<PathBuf> {
 }
 
 fn main() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let app = builder
         // A second launch does not open a second app: its --repo retargets this one.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -643,6 +650,8 @@ fn main() {
                 Some(repo) => open_repo(&handle, repo),
                 None => pick_repo(&handle),
             }
+            #[cfg(target_os = "macos")]
+            updates::check(&handle, false);
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -650,6 +659,8 @@ fn main() {
             match id.as_str() {
                 "open" => pick_repo(app),
                 "setup" => offer_setup(app),
+                #[cfg(target_os = "macos")]
+                "check-updates" => updates::check(app, true),
                 "reload" => {
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.eval("window.location.reload()");

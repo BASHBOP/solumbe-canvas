@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.4
+
+- On macOS, check the private GitHub release feed for signed updates and offer to install and restart.
+- Bundle Solumbe 4.14.0 for repository analysis and the fallback MCP server.
+
 ## 0.2.3
 
 - Apply the Solumbe wordmark, desktop icon, and favicon.
