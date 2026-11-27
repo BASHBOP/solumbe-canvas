@@ -382,6 +382,8 @@ const keepBlock = (/** @type {unknown} */ value, max = MAX_REPORT_CHARS) => {
  * @property {"running"|"ok"|"error"} [status]
  * @property {string} [tool]
  * @property {string|null} [model]
+ * @property {{inputTokens: number, outputTokens: number}} [usage]
+ * @property {boolean} [cumulativeUsage]
  * @property {number|null} [tokens]
  * @property {number|null} [reportedCostUsd] the CLI's own estimate, never a billed figure
  * @property {string[]} [files]
@@ -474,13 +476,15 @@ export function parseClaudeLine(line, cwd = ".") {
   if (line.type === "result") {
     const usage = line.usage ?? {};
     const measured = typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number";
+    const inputTokens = measured ? usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) : null;
     const failed = Boolean(line.is_error) || (line.subtype && line.subtype !== "success");
     return [
       {
         type: "final",
         status: failed ? "error" : "ok",
         label: keepBlock(line.result ?? line.subtype ?? "finished"),
-        tokens: measured ? usage.input_tokens + usage.output_tokens : null,
+        tokens: measured ? inputTokens + usage.output_tokens : null,
+        ...(measured && { usage: { inputTokens, outputTokens: usage.output_tokens } }),
         reportedCostUsd: typeof line.total_cost_usd === "number" ? line.total_cost_usd : null,
       },
     ];
@@ -504,7 +508,14 @@ export function parseCodexLine(line) {
     if (line.type === "turn.completed") {
       const usage = line.usage ?? {};
       const measured = typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number";
-      return [{ type: "usage", label: "turn completed", tokens: measured ? usage.input_tokens + usage.output_tokens : null }];
+      return [
+        {
+          type: "usage",
+          label: "turn completed",
+          tokens: measured ? usage.input_tokens + usage.output_tokens : null,
+          ...(measured && { usage: { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens } }),
+        },
+      ];
     }
     if (line.type === "turn.failed" || line.type === "error") {
       return [{ type: "error", status: "error", label: clip(line.error?.message ?? line.message ?? "Codex reported an error") }];
@@ -572,7 +583,17 @@ export function parseCodexLine(line) {
     case "token_count": {
       const usage = msg.info?.total_token_usage ?? msg;
       const measured = typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number";
-      return measured ? [{ type: "usage", label: "tokens reported", tokens: usage.input_tokens + usage.output_tokens }] : [];
+      return measured
+        ? [
+            {
+              type: "usage",
+              label: "tokens reported",
+              tokens: usage.input_tokens + usage.output_tokens,
+              cumulativeUsage: Boolean(msg.info?.total_token_usage),
+              usage: { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens },
+            },
+          ]
+        : [];
     }
     case "error":
     case "stream_error":
@@ -883,6 +904,8 @@ export function createAgentManager(options) {
     let suppressed = 0;
     /** @type {number|null} */
     let tokens = null;
+    /** @type {{inputTokens:number,outputTokens:number}|null} */
+    let usage = null;
     /** @type {number|null} */
     let reportedCostUsd = null;
     /** @type {string|null} */
@@ -946,7 +969,11 @@ export function createAgentManager(options) {
       for (const step of steps) {
         if (step.model) reportedModel = step.model;
         for (const file of step.files ?? []) touched.add(file);
-        if (typeof step.tokens === "number") tokens = agent === "codex" ? (tokens ?? 0) + step.tokens : step.tokens;
+        if (step.usage) {
+          const previous = agent === "codex" && !step.cumulativeUsage ? usage : null;
+          usage = { inputTokens: (previous?.inputTokens ?? 0) + step.usage.inputTokens, outputTokens: (previous?.outputTokens ?? 0) + step.usage.outputTokens };
+          tokens = usage.inputTokens + usage.outputTokens;
+        }
         if (typeof step.reportedCostUsd === "number") reportedCostUsd = step.reportedCostUsd;
         if (step.type === "message" && step.text) lastMessage = step.text;
         if (step.type === "final") {
@@ -1021,6 +1048,7 @@ export function createAgentManager(options) {
         exitCode: code,
         signal,
         reportedModel,
+        usage,
         filesChanged: changed,
         steps: published,
         suppressedSteps: suppressed,

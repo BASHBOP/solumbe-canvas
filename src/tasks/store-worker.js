@@ -138,7 +138,22 @@ function detail(taskId) {
   const attachments = db
     .prepare("SELECT id, message_id AS messageId, name, media_type AS type, bytes FROM task_images WHERE task_id=? ORDER BY rowid")
     .all(taskId);
-  return { task, messages, attachments, runs, stages, checks, cursor: cursor() };
+  // Read accounting records across all attempts, independent of the activity window.
+  const usage = db
+    .prepare(
+      `
+    SELECT json_extract(payload,'$.tokens') AS tokens, json_extract(payload,'$.costUsd') AS costUsd,
+      COALESCE(json_extract(payload,'$.data.usage.inputTokens'), json_extract(payload,'$.data.output.usage.inputTokens')) AS inputTokens,
+      COALESCE(json_extract(payload,'$.data.usage.outputTokens'), json_extract(payload,'$.data.output.usage.outputTokens')) AS outputTokens,
+      json_extract(payload,'$.data.reportedCostUsd') AS estimate,
+      json_extract(payload,'$.data.reportedCostIncludesSession') AS includesSession
+    FROM events WHERE task_id=? AND type='stage' AND json_extract(payload,'$.kind')='model'
+      AND (json_extract(payload,'$.stage') IN ('route','execute') OR
+        (json_extract(payload,'$.stage')='agent' AND json_extract(payload,'$.data.phase') IN ('done','failed','cancelled')))
+  `,
+    )
+    .all(taskId);
+  return { task, messages, attachments, runs, stages, checks, usage, cursor: cursor() };
 }
 
 function cursor() {

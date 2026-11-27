@@ -178,11 +178,12 @@ test("parseClaudeLine: init, tool use and its result, text, and the final usage"
     type: "result",
     subtype: "success",
     result: "Done.",
-    usage: { input_tokens: 10, output_tokens: 5 },
+    usage: { input_tokens: 10, cache_creation_input_tokens: 4, cache_read_input_tokens: 20, output_tokens: 5 },
     total_cost_usd: 0.02,
   })[0];
   assert.equal(final.type, "final");
-  assert.equal(final.tokens, 15);
+  assert.equal(final.tokens, 39);
+  assert.deepEqual(final.usage, { inputTokens: 34, outputTokens: 5 });
   assert.equal(final.reportedCostUsd, 0.02);
   assert.equal(final.status, "ok");
   assert.equal(parseClaudeLine({ type: "result", subtype: "error_max_turns", usage: {} })[0].status, "error");

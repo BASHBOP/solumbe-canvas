@@ -1632,3 +1632,61 @@ dialog::backdrop {
   font-size: 12px;
   line-height: 1.4;
 }
+
+.task-progress {
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 10px;
+  background: linear-gradient(110deg, var(--selection), var(--surface));
+  padding: 14px 18px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.task-progress small,
+.task-progress strong {
+  display: block;
+}
+.task-progress small {
+  color: var(--accent);
+  font-weight: 650;
+}
+.task-progress strong {
+  font-size: 1.12rem;
+  margin: 3px 0;
+}
+.task-progress span,
+#usage-values dt {
+  color: var(--muted);
+}
+#usage-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+#usage-values dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+#progress-track {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4em;
+  padding: 0;
+  margin: 0.65em 0 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+#progress-track li + li::before {
+  content: "";
+  display: inline-block;
+  width: 1em;
+  vertical-align: middle;
+  border-top: 1px solid var(--control-border);
+  margin-right: 0.4em;
+}
+#progress-track [aria-current="step"] {
+  color: var(--accent);
+  font-weight: 700;
+}

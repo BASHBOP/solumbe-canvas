@@ -2,6 +2,7 @@ import { api, el, pref } from "/dom.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
 import { renderMarkdown } from "/markdown.js";
 
+import { describeStage, taskProgress } from "/task-progress.js";
 const byId = (id) => document.getElementById(id);
 const runs = new Map();
 const tasks = new Map();
@@ -465,6 +466,69 @@ function renderAgentReport(text, attempt) {
   });
 }
 
+const usagePanel = byId("task-usage");
+usagePanel.open = pref.get("workspace-usage") === "open";
+function saveUsagePreference() {
+  pref.set("workspace-usage", usagePanel.open ? "open" : "closed");
+}
+window.addEventListener("pagehide", saveUsagePreference);
+
+function renderProgress(run) {
+  const progress = run.task && taskProgress(run);
+  byId("task-progress").hidden = !progress;
+  if (progress) {
+    const latest = run.detail.runs.at(-1);
+    let position = 0;
+    if (latest?.purpose === "execution") {
+      position = run.events.some((event) => event.id === latest.id && event.data.phase === "step") ? 2 : 1;
+      if (["review", "done"].includes(run.task.state)) position = 3;
+    }
+    for (const [index, step] of [...byId("progress-track").children].entries()) {
+      if (index === position) step.setAttribute("aria-current", "step");
+      else step.removeAttribute("aria-current");
+    }
+    for (const [i, id] of ["progress-phase", "progress-action", "progress-detail"].entries()) {
+      const value = progress[i] || "";
+      if (byId(id).textContent !== value) byId(id).textContent = value;
+    }
+  }
+  usagePanel.hidden = !run.task || !["ready", "review", "done", "blocked", "cancelled"].includes(run.task.state);
+  if (usagePanel.hidden || !usagePanel.open) return;
+  const records = run.detail.usage ?? [];
+  const values = byId("usage-values");
+  values.replaceChildren();
+  for (const [key, label] of [
+    ["tokens", "Total tokens"],
+    ["inputTokens", "Input tokens"],
+    ["outputTokens", "Output tokens"],
+    ["costUsd", "Cost (USD)"],
+    ["estimate", "CLI cost estimate (USD)"],
+  ]) {
+    const measured = records.map((record) => record[key]).filter(Number.isFinite);
+    if (key === "estimate" && !measured.length) continue;
+    const row = el("div");
+    const money = key === "estimate" || key === "costUsd";
+    const includesSession = key === "estimate" && records.some((record) => record.includesSession);
+    const total = measured.reduce((a, b) => a + b, 0);
+    let value = measured.length ? total.toLocaleString(undefined, { maximumFractionDigits: money ? 8 : 0 }) : "Not reported";
+    if (includesSession)
+      value =
+        "Includes prior session · " +
+        records
+          .filter((record) => Number.isFinite(record.estimate))
+          .map((record) => record.estimate)
+          .join(", ");
+    else if (measured.length && measured.length < records.length) value += " (partial)";
+    row.append(el("dt", null, label), el("dd", null, value));
+    values.append(row);
+  }
+}
+usagePanel.addEventListener("toggle", () => {
+  saveUsagePreference();
+  const run = currentRun();
+  if (run && usagePanel.open) renderProgress(run);
+});
+
 function renderActivity(run) {
   const panel = byId("panel-activity");
   const scroll = byId("main").scrollTop;
@@ -533,7 +597,10 @@ function renderActivity(run) {
   const useful = run.events
     .filter(
       (event) =>
-        event.status === "error" || ["received", "context", "result"].includes(event.stage) || (event.stage === "agent" && terminal.includes(event.data.phase)),
+        Boolean(run.task && describeStage(event, run.events)) ||
+        event.status === "error" ||
+        ["received", "context", "result"].includes(event.stage) ||
+        (event.stage === "agent" && terminal.includes(event.data.phase)),
     )
     .slice(-8);
   const activity = el("details", "output-details recent-activity");
@@ -542,11 +609,12 @@ function renderActivity(run) {
   for (const event of useful) {
     const row = el("div", "activity-row");
     const label =
-      event.status === "error"
+      (run.task && describeStage(event, run.events)) ||
+      (event.status === "error"
         ? (event.data.error ?? `${event.stage} failed`)
         : event.stage === "agent"
           ? `Agent ${event.data.phase === "done" ? "finished" : event.data.phase}`
-          : phases[event.stage];
+          : phases[event.stage]);
     row.append(
       el("span", event.status === "error" ? "failed" : null, label),
       el("small", null, new Date(event.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
@@ -748,6 +816,7 @@ function render() {
   byId("document-view").hidden = !documentOpen;
   if (run) {
     renderHeader(run);
+    renderProgress(run);
     for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab;
     if (!documentOpen) {
       if (tab === "activity") renderActivity(run);
@@ -783,7 +852,7 @@ function openDoc(doc) {
 function applyEvent(event) {
   if (event.source === "task") {
     // Task events reach this stream after the store has committed them.
-    if (event.stage === "agent" && taskDetail?.runs.at(-1)?.id === event.id) void refreshTasks();
+    if (taskDetail?.runs.at(-1)?.id === event.id) void refreshTasks();
     return;
   }
   let run = runs.get(event.id);

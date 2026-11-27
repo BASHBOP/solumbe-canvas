@@ -81,6 +81,8 @@ export function anthropicExecutor(lane, { apiKey, fetchImpl = fetch }) {
     const payload = /** @type {any} */ (await response.json());
     const usage = payload.usage ?? {};
     const measured = typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number";
+    const inputTokens =
+      typeof usage.input_tokens === "number" ? usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) : null;
     const text = (payload.content ?? [])
       .filter((/** @type {any} */ block) => block.type === "text")
       .map((/** @type {any} */ block) => block.text)
@@ -92,13 +94,13 @@ export function anthropicExecutor(lane, { apiKey, fetchImpl = fetch }) {
       engine: payload.model ?? model,
       // What we asked for, beside what the API says answered. The canvas flags a difference.
       requestedModel: model,
-      tokens: measured ? usage.input_tokens + usage.output_tokens : null,
+      tokens: measured ? inputTokens + usage.output_tokens : null,
       costUsd: null,
       output: {
         text,
         model: payload.model ?? model,
         stopReason: payload.stop_reason ?? null,
-        usage: { inputTokens: usage.input_tokens ?? null, outputTokens: usage.output_tokens ?? null },
+        usage: { inputTokens, outputTokens: usage.output_tokens ?? null },
       },
     };
   };
