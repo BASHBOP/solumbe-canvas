@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { createCanvasServer } from "../src/server/index.js";
+import { fingerprint } from "../src/tasks/fingerprint.js";
+
+test("review approval publishes a draft snapshot, recovers after push and preserves validation state", { skip: process.platform === "win32" }, async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-pr-test-"));
+  const repo = path.join(tmp, "checkout");
+  const bare = path.join(tmp, "origin.git");
+  const bin = path.join(tmp, "bin");
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  const oldPath = process.env.PATH;
+  let server;
+  try {
+    await Promise.all([fs.mkdir(repo), fs.mkdir(bin)]);
+    git("init", "-qb", "main");
+    git("config", "user.name", "Reviewer");
+    git("config", "user.email", "review@example.invalid");
+    git("commit", "--allow-empty", "-qm", "base");
+    git("clone", "--bare", "-q", repo, bare);
+    git("remote", "add", "origin", "https://github.com/test/task.git");
+    git("checkout", "-qb", "canvas/agent");
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    await fs.writeFile(
+      path.join(bin, "git"),
+      `#!/bin/sh
+if [ "$1" = push ] || [ "$1" = fetch ]; then exec "${realGit}" -c "url.${bare}.insteadOf=https://github.com/test/task.git" "$@"; fi
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    await fs.writeFile(
+      path.join(bin, "gh"),
+      `#!/bin/sh
+case "$1 $2" in
+"repo view") echo main ;;
+"pr list") if [ -e "${tmp}/response" ]; then cat "${tmp}/response"; else echo '[]'; fi ;;
+"pr create")
+test "$3" = --draft || exit 1
+if [ ! -e "${tmp}/attempt" ]; then touch "${tmp}/attempt"; exit 1; fi
+while [ "$1" != --body-file ]; do shift; done
+cp "$2" "${tmp}/body"
+echo 'https://github.com/test/task/pull/1' ;;
+*) exit 1 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = bin + path.delimiter + oldPath;
+    server = createCanvasServer({ repo, agentManager: { worktree: () => repo, stopAll() {}, status: () => ({ enabled: true }) } });
+    const { url } = await server.listen({ port: 0 });
+    const task = (await server.tasks.call("createTask", { request: "Add notes", criteria: ["Include notes"], mutationId: "new" })).task;
+    const taskId = task.id;
+    const call = (name, args) => server.tasks.call(name, { taskId, ...args });
+    const scoped = await call("updateTask", { version: task.version, criteria: ["Include notes"], mutationId: "scope" });
+    await call("beginRun", { version: scoped.task.version, purpose: "context", runId: "context", input: {}, mutationId: "prepare" });
+    const context = { snapshot: await fingerprint(repo), commands: [] };
+    const ready = await call("finishContext", { runId: "context", context });
+    await call("beginRun", { version: ready.task.version, purpose: "execution", runId: "agent", input: { context }, mutationId: "launch" });
+    await fs.writeFile(path.join(repo, "notes.md"), "Task changes");
+    await call("recordStage", { eventId: "done", stage: { id: "agent", stage: "agent", data: { phase: "done", worktree: repo } } });
+    const before = await fingerprint(repo);
+    let detail = await call("getTask", {});
+    const post = (action, values) =>
+      fetch(url + "/tasks/" + taskId + "/" + action, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: detail.task.version, mutationId: action, ...values }),
+      });
+    const approval = await post("messages", { body: "Approved", mutationId: "approve" });
+    detail = await approval.json();
+    assert.equal(detail.task.state, "review");
+    assert.equal(detail.messages.at(-1).body, "Approved");
+    assert.equal(detail.draftPr, null);
+    assert.equal((await post("draft-pr", { version: 0 })).status, 409);
+    assert.equal((await post("draft-pr", {})).ok, false);
+    assert.ok(await fs.stat(path.join(tmp, "attempt")));
+    const retry = await post("messages", { body: "Ok approved now open PR" });
+    const saved = await retry.json();
+    assert.equal(retry.status, 200, JSON.stringify(saved));
+    assert.equal(saved.task.state, "review");
+    assert.equal(saved.runs.length, 2);
+    assert.equal(saved.draftPr.url, "https://github.com/test/task/pull/1");
+    assert.equal(git("--git-dir", bare, "show", saved.draftPr.branch + ":notes.md"), "Task changes");
+    const body = await fs.readFile(path.join(tmp, "body"), "utf8");
+    assert.match(body, /No project checks recorded/);
+    assert.match(body, /unknown · osa\.age-assurance-highly-effective/);
+    assert.match(body, /### aiglare/);
+    await fs.writeFile(
+      path.join(tmp, "response"),
+      JSON.stringify([{ url: saved.draftPr.url, headRefOid: saved.draftPr.commit, state: "OPEN", isDraft: true }]),
+    );
+    assert.deepEqual((await (await post("draft-pr", {})).json()).draftPr, saved.draftPr);
+    assert.equal((await fingerprint(repo)).digest, before.digest);
+    assert.equal((await call("events", {})).events.filter((e) => e.type === "draft-pr-opened").length, 1);
+  } finally {
+    await server?.close();
+    process.env.PATH = oldPath;
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

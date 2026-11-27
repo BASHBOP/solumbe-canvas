@@ -1,0 +1,109 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { fingerprint } from "./fingerprint.js";
+
+const exec = promisify(execFile);
+const scanner = fileURLToPath(new URL("../checks/scan.mjs", import.meta.url));
+
+/** @param {string} remote */
+function githubRepo(remote) {
+  const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)\/?$/i.exec(remote.trim());
+  if (!match) throw new Error("The task needs a GitHub origin and an authenticated GitHub CLI to open a draft PR.");
+  return match[1].replace(/\.git$/, "");
+}
+
+/** @param {string} repo @param {any} detail @param {string} workspaceId @param {() => Promise<void>} checkApproval */
+export async function publishDraft(repo, detail, workspaceId, checkApproval) {
+  const run = detail.runs.at(-1);
+  const environment = { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" };
+  /** @param {string} bin @param {string[]} args @param {NodeJS.ProcessEnv} [env] */
+  async function command(bin, args, env = environment) {
+    const result = await exec(bin, args, { cwd: repo, env, timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
+    return result.stdout.trim();
+  }
+  if ((await command("git", ["symbolic-ref", "--short", "HEAD"])) !== "canvas/" + workspaceId) throw new Error("The task worktree branch changed.");
+  const remote = githubRepo(await command("git", ["remote", "get-url", "origin"]));
+  if (githubRepo(await command("git", ["remote", "get-url", "--push", "--all", "origin"])) !== remote)
+    throw new Error("Origin has a different push destination.");
+  const base = await command("gh", ["repo", "view", remote, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
+  const snapshot = await fingerprint(repo);
+  await command("git", ["fetch", "--no-tags", "origin", "refs/heads/" + base]);
+  const baseHead = await command("git", ["rev-parse", "FETCH_HEAD"]);
+  const firstRun = detail.runs.find((/** @type {any} */ item) => item.purpose === "execution" && item.outcome?.worktree);
+  const startingHead = firstRun?.input?.context?.snapshot?.head ?? snapshot.head;
+  if ((await command("git", ["merge-base", baseHead, startingHead])) !== startingHead)
+    throw new Error("The task started from commits outside the GitHub default branch. Choose the intended base manually.");
+  const branch = "solumbe/" + workspaceId + "-" + snapshot.digest.slice(0, 16);
+  const check = detail.checks.at(-1);
+  const current = check?.fingerprint === snapshot.digest && check?.run_id === run.id && check?.evidence?.revision === detail.task.revision;
+  const reports = ["## Project checks", check ? (current ? check.verdict : "Stale result: " + check.verdict) : "No project checks recorded."];
+  for (const result of check?.evidence?.results ?? []) reports.push("- " + (result.command ?? []).join(" ") + ": " + (result.passed ? "passed" : "failed"));
+  reports.push("", "## Outstanding findings");
+  for (const tool of ["bouncer", "aiglare"]) {
+    try {
+      const scan = JSON.parse(await command(process.execPath, [scanner, tool]));
+      reports.push("", "### " + tool, scan.state + " · " + scan.summary, ...(scan.warnings ?? []));
+      for (const item of scan.findings)
+        if (!["green", "pass"].includes(item.status)) reports.push("- " + [item.status, item.title, item.detail, item.note].filter(Boolean).join(" · "));
+    } catch {
+      reports.push("", "### " + tool, "Scan unavailable. Review required.");
+    }
+  }
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "solumbe-draft-"));
+  try {
+    // Capture the proposed tree without changing the reviewer's index, HEAD or validation fingerprint.
+    const env = { ...environment, GIT_INDEX_FILE: path.join(tmp, "index"), GIT_AUTHOR_DATE: run.endedAt, GIT_COMMITTER_DATE: run.endedAt };
+    await command("git", ["read-tree", "HEAD"], env);
+    await command("git", ["add", "-A", "--", "."], env);
+    const tree = await command("git", ["write-tree"], env);
+    if (tree === (await command("git", ["rev-parse", (await command("git", ["merge-base", baseHead, snapshot.head])) + "^{tree}"])))
+      throw new Error("There are no changes to open as a draft PR.");
+    const commit =
+      tree === (await command("git", ["rev-parse", "HEAD^{tree}"]))
+        ? snapshot.head
+        : await command("git", ["commit-tree", tree, "-p", snapshot.head, "-m", detail.task.title], env);
+    if ((await fingerprint(repo)).digest !== snapshot.digest) throw new Error("Worktree changed during review. Review the changes and approve again.");
+    await checkApproval();
+    const existing = JSON.parse(
+      await command("gh", ["pr", "list", "--repo", remote, "--head", branch, "--base", base, "--state", "all", "--json", "url,headRefOid,state,isDraft"]),
+    );
+    const previous = existing.find((/** @type {any} */ item) => item.headRefOid === commit);
+    if (previous) {
+      if (previous.state !== "OPEN" || !previous.isDraft)
+        throw new Error("This snapshot already has a " + previous.state.toLowerCase() + " pull request: " + previous.url);
+      return { url: previous.url, commit, branch };
+    }
+    const body = path.join(tmp, "body.md");
+    const markdown = ["## Task", detail.task.title, ...detail.task.criteria.map((/** @type {string} */ item) => "- " + item), "", ...reports].join("\n");
+    const limit = 64000;
+    await fs.writeFile(
+      body,
+      markdown.length <= limit ? markdown : markdown.slice(0, limit) + "\n\nAdditional findings omitted to fit the GitHub description limit.",
+    );
+    await command("git", ["push", "origin", commit + ":refs/heads/" + branch]);
+    const url = await command("gh", [
+      "pr",
+      "create",
+      "--draft",
+      "--repo",
+      remote,
+      "--base",
+      base,
+      "--head",
+      branch,
+      "--title",
+      detail.task.title,
+      "--body-file",
+      body,
+    ]);
+    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url))
+      throw new Error("GitHub did not return a pull request URL. Retry to recover the draft.");
+    return { url, commit, branch };
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
