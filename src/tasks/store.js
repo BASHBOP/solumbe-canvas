@@ -35,7 +35,8 @@ export async function createTaskStore(options) {
   const owner = crypto.randomUUID();
   const worker = new Worker(new URL("./store-worker.js", import.meta.url), {
     workerData: { filename, repository, owner, pid: process.pid },
-    execArgv: process.execArgv.filter((argument) => !argument.startsWith("--input-type")),
+    // The SQLite worker loads a plain JS module and needs no launcher or test-runner flags.
+    execArgv: [],
   });
   /** @type {Map<number, { resolve: (value: any) => void, reject: (error: Error) => void }>} */
   const pending = new Map();

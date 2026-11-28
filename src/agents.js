@@ -39,6 +39,11 @@ import { runGit } from "./git.js";
 import { stageEvent } from "./schema.js";
 import { imageExtensions } from "./tasks/images.js";
 
+const prHandoff = fs
+  .readFileSync(new URL("./skills/pr-handoff/SKILL.md", import.meta.url), "utf8")
+  .replace(/^---[\s\S]*?---\s*/, "")
+  .trim();
+
 /** What each agent is, and the model it asks for at each routing tier. */
 export const AGENTS = {
   claude: { label: "Claude Code", bin: "claude", env: "SOLUMBE_CLAUDE_BIN", modelByTier: { cheap: "haiku", mid: "sonnet", premium: "opus" } },
@@ -294,7 +299,8 @@ export function buildAgentPrompt({ request, context, branch, earlier = [], resum
     "",
     `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. Make the change in this directory.`,
     "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
-    "Do not commit, push or open a pull request; the person reviewing will do that. Finish with a short summary of what you changed and anything you could not verify.",
+    prHandoff,
+    "Finish with a short summary of what you changed and anything you could not verify.",
     "Use Markdown headings or lists for the report. Use a table for comparisons when it makes them easier to scan, and link to any GitHub pull requests or issues you reference when you know the URL.",
   ]
     .filter((line, index, all) => line !== "" || all[index - 1] !== "")

@@ -39,7 +39,7 @@ const taskLabels = {
   done: "Accepted",
   cancelled: "Cancelled",
 };
-const taskStateIcons = { running: "activity", blocked: "blocked", done: "checks" };
+const taskStateIcons = { blocked: "blocked", done: "checks" };
 const motion = window.matchMedia("(prefers-reduced-motion: no-preference)");
 const compactLayout = window.matchMedia("(max-width: 999px)");
 let selected = null;
@@ -58,7 +58,8 @@ function button(label, action, className = "") {
   const tip = {
     "Set run criteria": "Describe what the agent must accomplish before you start it.",
     "Prepare context": "Find relevant repository files and prepare the task for review or execution.",
-    "Run project checks": "Run the listed validation commands in the task worktree.",
+    "Open PR": "Run lint, type checks and tests, then open a draft pull request.",
+    "Run checks": "Run the listed validation commands in the task worktree.",
     "Accept changes": "Record your approval of the changes after project checks pass.",
     "Accept analysis": "Mark the context-only task complete.",
   }[label];
@@ -203,11 +204,17 @@ function currentRun() {
   };
 }
 
+let renderedList = "";
 function listRequests() {
   const container = byId("requests");
   const search = byId("request-search").value.trim().toLowerCase();
   const archived = byId("task-filter").value === "archived";
   const visible = [...tasks.values()].filter((task) => Boolean(task.archivedAt) === archived && `${task.title} ${task.request}`.toLowerCase().includes(search));
+  const observations = [...runs.values()].reverse().filter((run) => run.request.toLowerCase().includes(search));
+  // Preserve focus and the running indicator across activity-only updates.
+  const signature = JSON.stringify([selected, search, archived, visible.map((t) => [t.id, t.title, t.state]), observations.map((r) => [r.id, r.request])]);
+  if (signature === renderedList) return;
+  renderedList = signature;
   container.replaceChildren();
   for (const [label, finished] of [
     [archived ? "Archived" : "Active", false],
@@ -239,7 +246,6 @@ function listRequests() {
     }
   }
   if (!visible.length) container.append(el("p", "quiet", search ? "No matching tasks." : archived ? "No archived tasks." : "Your tasks will appear here."));
-  const observations = [...runs.values()].reverse().filter((run) => run.request.toLowerCase().includes(search));
   if (observations.length) {
     const group = el("details", "unassigned");
     group.append(el("summary", null, `Unassigned activity (${observations.length})`));
@@ -282,9 +288,10 @@ async function taskAction(action, values = {}, method = "POST") {
   const task = currentRun()?.task;
   if (!task) return;
   busyTask = true;
-  if (action === "validate") checkingTask = taskId;
+  if (action === "validate" || action === "draft-pr") checkingTask = taskId;
   error("");
   renderHeader(currentRun());
+  renderProgress(currentRun());
   try {
     const result = await post(
       `/tasks/${taskId}${action ? `/${action}` : ""}`,
@@ -303,7 +310,7 @@ async function taskAction(action, values = {}, method = "POST") {
     throw problem;
   } finally {
     busyTask = false;
-    if (action === "validate") checkingTask = null;
+    if (checkingTask === taskId) checkingTask = null;
     render();
   }
 }
@@ -365,8 +372,8 @@ function renderTaskLaunch(actions, recommendation, disabled) {
   actions.append(selector, launch);
 }
 
-function latestAgentStep(run) {
-  return run.events.findLast((event) => event.id === run.id && event.stage === "agent" && event.data.step)?.data.step;
+function latestAgentEvent(run) {
+  return run.events.findLast((event) => event.id === run.id && event.stage === "agent" && event.data.step);
 }
 
 function renderHeader(run) {
@@ -380,10 +387,13 @@ function renderHeader(run) {
   statusNode.classList.toggle("agent-working", agentWorking);
   if (statusNode.textContent !== statusText) statusNode.textContent = statusText;
   const stepNode = byId("request-live-step");
-  const step = agentWorking ? (latestAgentStep(run)?.label ?? "") : "";
+  const latest = agentWorking && latestAgentEvent(run)?.data.step;
+  const step = latest?.type === "message" ? latest.label : "";
   stepNode.hidden = !step;
   if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
+  const actionHost = run.task ? byId("task-progress") : document.querySelector(".request-header");
+  if (actions.parentElement !== actionHost) actionHost.append(actions);
   // Leave a native selector in place while someone is choosing an agent.
   if (
     actions.contains(document.activeElement) &&
@@ -418,7 +428,7 @@ function renderHeader(run) {
       const passed = latest?.verdict === "passed" && latest.run_id === run.id && latest.evidence.revision === task.revision;
       actions.append(
         button(
-          checkingTask === task.id ? "Running checks…" : passed ? "Accept changes" : "Run project checks",
+          checkingTask === task.id ? "Running checks…" : passed ? "Accept changes" : "Run checks",
           () => runTaskAction(passed ? "accept" : "validate"),
           "primary",
         ),
@@ -428,14 +438,15 @@ function renderHeader(run) {
     else if (!task.archivedAt && task.state === "ready" && !run.detail.runs.some((item) => item.purpose === "execution"))
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
-    if (!task.archivedAt && ["review", "done"].includes(task.state) && run.detail?.runs?.at(-1)?.outcome?.worktree) {
+    if (run.detail?.canOpenDraft) {
+      actions.querySelector("button.primary")?.classList.remove("primary");
       if (run.detail.draftPr) {
-        const link = el("a", null, "View pull request");
+        const link = el("a", "published-pr", "View PR");
         link.href = run.detail.draftPr.url;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         actions.append(link);
-      } else actions.append(button("Approve & open draft PR", () => runTaskAction("draft-pr")));
+      } else actions.append(button("Open PR", () => runTaskAction("draft-pr"), "primary"));
     }
     for (const node of actions.querySelectorAll("button")) node.disabled = (busyTask && task.state !== "running") || storage?.healthy === false;
     return;
@@ -482,10 +493,26 @@ function saveUsagePreference() {
 }
 window.addEventListener("pagehide", saveUsagePreference);
 
+api("/workspace/overview")
+  .then(({ description, source }) => {
+    byId("repo-description").textContent = description;
+    if (source) {
+      const button = byId("repo-description-source");
+      button.textContent = source;
+      button.hidden = false;
+      button.addEventListener("click", () => openDoc({ kind: "file", root: "repo", path: source }));
+    }
+  })
+  .catch(() => {
+    byId("repo-description").textContent = "Could not read the repository description.";
+  });
+
 function renderProgress(run) {
   const progress = run.task && taskProgress(run);
-  byId("task-progress").hidden = !progress;
+  const card = byId("task-progress");
+  card.hidden = !progress;
   if (progress) {
+    card.dataset.state = checkingTask === run.task.id ? "running" : run.task.state;
     const latest = run.detail.runs.at(-1);
     let position = 0;
     if (latest?.purpose === "execution") {
@@ -497,7 +524,7 @@ function renderProgress(run) {
       else step.removeAttribute("aria-current");
     }
     for (const [i, id] of ["progress-phase", "progress-action", "progress-detail"].entries()) {
-      const value = progress[i] || "";
+      const value = checkingTask === run.task.id && i < 2 ? ["In progress", "Running project checks…"][i] : progress[i] || "";
       if (byId(id).textContent !== value) byId(id).textContent = value;
     }
   }
@@ -558,8 +585,28 @@ function renderActivity(run) {
         execution.kind === "simulated" ? "Simulation · no execution" : execution.kind === "model" ? "Model output" : "Deterministic analysis",
       ),
     );
+  const screenshots = new Map();
+  for (const event of run.events) {
+    if (event.id === run.id) for (const shot of event.data?.step?.evidence ?? []) screenshots.set(shot.name, shot);
+  }
+  for (const shot of run.agent?.evidence ?? []) screenshots.set(shot.name, shot);
+  if (screenshots.size) {
+    const gallery = el("section", "screenshot-previews");
+    gallery.setAttribute("aria-label", "Screenshots");
+    for (const shot of screenshots.values()) {
+      const src = `/runs/${encodeURIComponent(run.id)}/evidence/${encodeURIComponent(shot.name)}`;
+      const label = shot.path?.split("/").pop() || shot.name;
+      const preview = button("", () => openDoc({ kind: "image", src, path: label }), "screenshot-preview");
+      const image = el("img");
+      image.alt = label;
+      image.src = src;
+      preview.append(image, el("span", null, label));
+      gallery.append(preview);
+    }
+    panel.append(gallery);
+  }
   const result = run.agent?.result ?? (run.task ? null : execution?.data?.output?.text);
-  const latestStep = latestAgentStep(run);
+  const latestEvent = latestAgentEvent(run);
   const summary =
     result ??
     run.agent?.error ??
@@ -570,7 +617,7 @@ function renderActivity(run) {
       : run.task?.state === "blocked"
         ? run.task.blockedReason
         : run.agent && !terminal.includes(run.agent.phase)
-          ? (latestStep?.label ?? "The agent is working in its own worktree.")
+          ? ((latestEvent && describeStage(latestEvent, run.events)) ?? "The agent is working in its own worktree.")
           : run.done
             ? "Repository context is ready to inspect."
             : "Solumbe is preparing the repository context for this request.");
@@ -629,6 +676,8 @@ function renderActivity(run) {
       el("small", null, new Date(event.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
     );
     activity.append(row);
+    const step = event.data.step;
+    if (step?.label && (step.type === "command" || step.tool === "Bash")) activity.append(el("code", "command-detail", step.label));
   }
   if (useful.length) panel.append(activity);
   const displayedReport = run.agent?.result;
@@ -668,14 +717,7 @@ function renderActivity(run) {
     }
     panel.append(conversation);
   }
-  const screenshots = run.agent?.evidence ?? [];
-  if (screenshots.length) {
-    const evidence = el("section", "activity-section");
-    evidence.append(el("h3", null, "Screenshots"));
-    for (const shot of screenshots)
-      evidence.append(button(shot.name, () => openDoc({ kind: "image", src: `/runs/${run.id}/evidence/${shot.name}`, path: shot.name }), "file-row"));
-    panel.append(evidence);
-  }
+
   byId("main").scrollTop = scroll;
 }
 

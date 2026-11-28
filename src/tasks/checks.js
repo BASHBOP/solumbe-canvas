@@ -30,6 +30,30 @@ export async function requiredChecks(repo) {
   return names.map((name) => ["npm", "run", name]);
 }
 
+/** Resolve each required PR check explicitly, even when the project also has an aggregate quality script.
+ * @param {string} repo @param {string[][]} projectChecks */
+export async function pullRequestChecks(repo, projectChecks) {
+  const manifest = await fs.readFile(path.join(repo, "package.json"), "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "{}";
+    throw error;
+  });
+  const scripts = JSON.parse(manifest).scripts ?? {};
+  const types = ["typecheck", "type-check", "check:types", "types:check"].find((name) => scripts[name]);
+  const commands = [];
+  if (!scripts.lint) throw new Error("PR blocked: missing lint script in package.json.");
+  commands.push(["npm", "run", "lint"]);
+  if (types) commands.push(["npm", "run", types]);
+  else if (await fs.stat(path.join(repo, "tsconfig.json")).catch(() => null)) {
+    const compiler = path.join(repo, "node_modules", "typescript", "bin", "tsc");
+    if (!(await fs.stat(compiler).catch(() => null))) throw new Error("PR blocked: install TypeScript in the task worktree to run type checks.");
+    commands.push([process.execPath, compiler, "--noEmit"]);
+  } else throw new Error("PR blocked: missing type-check script or tsconfig.json.");
+  if (!scripts.test) throw new Error("PR blocked: missing test script in package.json.");
+  commands.push(["npm", "run", "test"]);
+  for (const command of projectChecks) if (!commands.some((existing) => JSON.stringify(existing) === JSON.stringify(command))) commands.push(command);
+  return commands;
+}
+
 /** @param {string[]} command */
 async function checkInvocation(command) {
   const [bin, ...args] = command;

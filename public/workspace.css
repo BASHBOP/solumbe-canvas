@@ -213,6 +213,29 @@ kbd {
   gap: 12px;
   min-height: 0;
 }
+.repo-overview {
+  padding: 0 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.repo-overview summary {
+  cursor: pointer;
+  font-weight: 650;
+  font-size: 13px;
+}
+.repo-overview p {
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 8px 0 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.repo-overview button {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  padding: 2px 0;
+}
 .sidebar-head {
   display: flex;
   align-items: center;
@@ -314,8 +337,10 @@ kbd {
   border-radius: 4px;
   padding-inline: 4px;
 }
-.request-item[data-state="ready"] small::before,
-.request-item[data-state="review"] small::before {
+.request-item[data-state="review"] small {
+  color: var(--accent);
+}
+.request-item[data-state="ready"] small::before {
   background: var(--accent);
 }
 .view-tools {
@@ -558,7 +583,7 @@ kbd {
   color: var(--muted);
 }
 #request-status.agent-working {
-  color: var(--accent);
+  color: var(--working);
   font-weight: 700;
 }
 #request-status.agent-working::before {
@@ -1634,20 +1659,97 @@ dialog::backdrop {
 }
 
 .task-progress {
+  --phase-ink: var(--accent);
+  --phase-wash: var(--selection);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
   border: 1px solid var(--border);
-  border-inline-start: 3px solid var(--accent);
+  border-inline-start: 3px solid var(--phase-ink);
   border-radius: 10px;
-  background: linear-gradient(110deg, var(--selection), var(--surface));
+  background: linear-gradient(110deg, var(--phase-wash), var(--surface));
   padding: 14px 18px;
   margin-bottom: 12px;
   overflow-wrap: anywhere;
+}
+.task-progress[data-state="running"] {
+  --phase-ink: var(--working);
+  --phase-wash: var(--sl-warning-bg);
+}
+.task-progress:is([data-state="running"], [data-state="review"]) #progress-phase {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.request-item[data-state="running"] small::before,
+.task-progress[data-state="running"] #progress-phase::before {
+  content: "";
+  background: transparent;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+.request-item[data-state="review"] small::before,
+.task-progress[data-state="review"] #progress-phase::before {
+  content: "";
+  background: transparent;
+  width: 8px;
+  height: 8px;
+  border: 2px solid currentColor;
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .request-item[data-state="running"] small::before,
+  .task-progress[data-state="running"] #progress-phase::before {
+    animation: progress-spin 1.35s linear infinite;
+  }
+}
+@keyframes progress-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+.progress-copy {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.task-progress .request-action {
+  gap: 6px;
+}
+.task-progress .request-action:empty {
+  display: none;
+}
+.task-progress .request-action button,
+.published-pr {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.task-progress .request-action button:not(.primary) {
+  border-color: var(--border);
+}
+.published-pr {
+  background: var(--accent);
+  color: var(--on-accent);
+  text-decoration: none;
 }
 .task-progress small,
 .task-progress strong {
   display: block;
 }
 .task-progress small {
-  color: var(--accent);
+  color: var(--phase-ink);
   font-weight: 650;
 }
 .task-progress strong {
@@ -1687,6 +1789,38 @@ dialog::backdrop {
   margin-right: 0.4em;
 }
 #progress-track [aria-current="step"] {
-  color: var(--accent);
+  color: var(--phase-ink);
   font-weight: 700;
+}
+
+.screenshot-previews {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 10px;
+  margin-block: 12px;
+}
+.screenshot-preview {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  height: auto;
+  padding: 6px;
+}
+.screenshot-preview img {
+  width: 100%;
+  height: 100px;
+  object-fit: contain;
+}
+.screenshot-preview span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.command-detail {
+  display: block;
+  padding: 4px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

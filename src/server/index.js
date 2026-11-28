@@ -646,6 +646,8 @@ async function workspaceRoute(workspace, url, res) {
   const root = url.searchParams.get("root");
   const file = url.searchParams.get("path");
   switch (url.pathname) {
+    case "/workspace/overview":
+      return sendJson(res, 200, { ok: true, ...(await workspace.overview()) });
     case "/workspace/roots":
       return sendJson(res, 200, { ok: true, roots: await workspace.roots() });
     case "/workspace/tree":

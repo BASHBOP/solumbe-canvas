@@ -37,6 +37,11 @@
     </header>
     <div id="frame" class="workspace-frame">
       <aside id="sidebar" class="sidebar" aria-label="Tasks">
+        <details class="repo-overview" open>
+          <summary>About this repository</summary>
+          <p id="repo-description">Loading repository description…</p>
+          <button type="button" id="repo-description-source" hidden></button>
+        </details>
         <div class="sidebar-head">
           <h2>Tasks</h2>
           <button id="new-request" class="subtle" type="button"><span aria-hidden="true">+</span> New task</button>
@@ -71,15 +76,17 @@
             <div id="request-action" class="request-action"></div>
           </header>
           <section id="task-progress" class="task-progress" hidden>
-            <small id="progress-phase"></small>
-            <strong id="progress-action" role="status"></strong>
-            <span id="progress-detail"></span>
-            <ol id="progress-track" aria-label="Task progress">
-              <li>Context</li>
-              <li>Handoff</li>
-              <li>Agent work</li>
-              <li>Review</li>
-            </ol>
+            <div class="progress-copy">
+              <small id="progress-phase"></small>
+              <strong id="progress-action" role="status"></strong>
+              <span id="progress-detail"></span>
+              <ol id="progress-track" aria-label="Task progress">
+                <li>Context</li>
+                <li>Handoff</li>
+                <li>Agent work</li>
+                <li>Review</li>
+              </ol>
+            </div>
           </section>
           <details id="task-usage" class="output-details" hidden>
             <summary>Task usage</summary>

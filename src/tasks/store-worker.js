@@ -156,7 +156,29 @@ function detail(taskId) {
   const handoff = db
     .prepare("SELECT payload FROM events WHERE task_id=? AND run_id=? AND type='draft-pr-opened' ORDER BY sequence DESC LIMIT 1")
     .get(taskId, runs.at(-1)?.id ?? null);
-  return { draftPr: handoff ? JSON.parse(String(handoff.payload)) : null, task, messages, attachments, runs, stages, checks, usage, cursor: cursor() };
+  const latest = runs.at(-1);
+  const recoverable =
+    task.state === "blocked" &&
+    latest?.status === "failed" &&
+    latest.input?.context?.snapshot?.digest &&
+    runs.some((prior) => prior.purpose === "execution" && prior.status === "succeeded" && prior.outcome?.worktree === latest.outcome?.worktree);
+  const canOpenDraft =
+    !task.archivedAt &&
+    latest?.purpose === "execution" &&
+    Boolean(latest.outcome?.worktree) &&
+    (Boolean(recoverable) || (["review", "done"].includes(task.state) && latest.status === "succeeded"));
+  return {
+    canOpenDraft,
+    draftPr: handoff ? JSON.parse(String(handoff.payload)) : null,
+    task,
+    messages,
+    attachments,
+    runs,
+    stages,
+    checks,
+    usage,
+    cursor: cursor(),
+  };
 }
 
 function cursor() {
