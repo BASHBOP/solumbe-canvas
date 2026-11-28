@@ -366,8 +366,8 @@ function renderTaskLaunch(actions, recommendation, disabled) {
   actions.append(selector, launch);
 }
 
-function latestAgentStep(run) {
-  return run.events.findLast((event) => event.id === run.id && event.stage === "agent" && event.data.step)?.data.step;
+function latestAgentEvent(run) {
+  return run.events.findLast((event) => event.id === run.id && event.stage === "agent" && event.data.step);
 }
 
 function renderHeader(run) {
@@ -381,7 +381,8 @@ function renderHeader(run) {
   statusNode.classList.toggle("agent-working", agentWorking);
   if (statusNode.textContent !== statusText) statusNode.textContent = statusText;
   const stepNode = byId("request-live-step");
-  const step = agentWorking ? (latestAgentStep(run)?.label ?? "") : "";
+  const latest = agentWorking && latestAgentEvent(run)?.data.step;
+  const step = latest?.type === "message" ? latest.label : "";
   stepNode.hidden = !step;
   if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
@@ -597,7 +598,7 @@ function renderActivity(run) {
     panel.append(gallery);
   }
   const result = run.agent?.result ?? (run.task ? null : execution?.data?.output?.text);
-  const latestStep = latestAgentStep(run);
+  const latestEvent = latestAgentEvent(run);
   const summary =
     result ??
     run.agent?.error ??
@@ -608,7 +609,7 @@ function renderActivity(run) {
       : run.task?.state === "blocked"
         ? run.task.blockedReason
         : run.agent && !terminal.includes(run.agent.phase)
-          ? (latestStep?.label ?? "The agent is working in its own worktree.")
+          ? ((latestEvent && describeStage(latestEvent, run.events)) ?? "The agent is working in its own worktree.")
           : run.done
             ? "Repository context is ready to inspect."
             : "Solumbe is preparing the repository context for this request.");
@@ -667,6 +668,8 @@ function renderActivity(run) {
       el("small", null, new Date(event.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
     );
     activity.append(row);
+    const step = event.data.step;
+    if (step?.label && (step.type === "command" || step.tool === "Bash")) activity.append(el("code", "command-detail", step.label));
   }
   if (useful.length) panel.append(activity);
   const displayedReport = run.agent?.result;

@@ -1771,3 +1771,12 @@ dialog::backdrop {
   overflow-wrap: anywhere;
   white-space: normal;
 }
+
+.command-detail {
+  display: block;
+  padding: 4px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

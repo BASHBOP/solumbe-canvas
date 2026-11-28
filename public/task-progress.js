@@ -1,7 +1,20 @@
+// Only inspect the first executable. Arguments can contain arbitrary text and paths.
+function commandActivity(actor, label, status) {
+  const command = label.replace(/^\$\s*/, "").replace(/^(?:\S*\/)?(?:zsh|bash|sh)\s+-[a-z]*c\s+['"]?/, "");
+  let action = ["running a command", "ran a command"];
+  if (/^git\s+status\b/.test(command)) action = ["checking repository status", "checked repository status"];
+  else if (/^git\s+diff\b/.test(command)) action = ["inspecting changes", "inspected changes"];
+  else if (/^(?:cat|sed|head|tail)\s/.test(command)) action = ["reading project files", "read project files"];
+  else if (/^(?:rg|grep|find)\s/.test(command)) action = ["searching the repository", "searched the repository"];
+  else if (/^(?:npm|yarn|pnpm)\s+(?:run\s+)?test\b/.test(command)) action = ["running tests", "finished running tests"];
+  if (status === "error") return `${actor} encountered a command error.`;
+  return status === "ok" ? `${actor} ${action[1]}.` : `${actor} is ${action[0]}.`;
+}
+
 // Describe observed operations. A route recommendation alone never starts an agent.
 export function describeStage(event, events) {
   const { stage, data } = event;
-  if (event.status === "error") return data.error || `Solumbe reported a failure during ${stage}.`;
+  if (event.status === "error" && !(stage === "agent" && data.step)) return data.error || `Solumbe reported a failure during ${stage}.`;
   if (stage === "context") {
     const paths = (data.topFiles ?? []).map((file) => file.path ?? file);
     return paths.length
@@ -30,6 +43,9 @@ export function describeStage(event, events) {
   if (!step) return;
   const previous =
     !step.label && step.stepId ? events.find((e) => e.id === event.id && e.data.step?.stepId === step.stepId && e.data.step.label)?.data.step : null;
+  const label = step.label || previous?.label || "";
+  if (step.type === "command" || (step.tool || previous?.tool) === "Bash" || label.startsWith("$ "))
+    return commandActivity(actor, label, event.status === "error" ? "error" : step.status);
   const files = step.files?.length ? step.files : previous?.files;
   if (step.status === "error" || step.type === "error") return `${actor} reported an error: ${step.label || previous?.label || "operation failed"}`;
   if (files?.length) return `${actor} ${step.status === "ok" ? "updated" : "is editing"} ${files.join(", ")}.`;
