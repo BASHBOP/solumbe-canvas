@@ -346,3 +346,24 @@ test("the server reads a launched run's worktree through the agent manager", asy
     repo.cleanup();
   }
 });
+
+test("repository overview uses documented purpose with a local source and handles undocumented repos", async () => {
+  const repo = makeRepo();
+  try {
+    const workspace = createWorkspace({ repo: repo.dir });
+    repo.write("README.md", "# Tool\n\n[![build](badge.svg)](https://example.org)\n\nProcesses **event** records.\n\n## Installation\nRun setup.");
+    assert.deepEqual(await workspace.overview(), { source: "README.md", description: "Processes event records." });
+    repo.write("README.md", "# Tool\n\n## Installation\nRun setup.");
+    repo.write("package.json", JSON.stringify({ description: "Exports events." }));
+    assert.deepEqual(await workspace.overview(), { source: "package.json", description: "Exports events." });
+    repo.write("package.json", "{");
+    repo.write("pyproject.toml", '[project]\nname = "tool"\ndescription = "Checks events."\n');
+    assert.deepEqual(await workspace.overview(), { source: "pyproject.toml", description: "Checks events." });
+    fs.unlinkSync(path.join(repo.dir, "pyproject.toml"));
+    assert.match((await workspace.overview()).description, /JavaScript package/);
+    fs.unlinkSync(path.join(repo.dir, "package.json"));
+    assert.equal((await workspace.overview()).source, null);
+  } finally {
+    repo.cleanup();
+  }
+});

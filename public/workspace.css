@@ -213,6 +213,29 @@ kbd {
   gap: 12px;
   min-height: 0;
 }
+.repo-overview {
+  padding: 0 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.repo-overview summary {
+  cursor: pointer;
+  font-weight: 650;
+  font-size: 13px;
+}
+.repo-overview p {
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 8px 0 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.repo-overview button {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  padding: 2px 0;
+}
 .sidebar-head {
   display: flex;
   align-items: center;

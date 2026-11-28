@@ -7,6 +7,7 @@
 // a run id to that run's worktree itself. A path inside a root is checked after
 // symlinks are resolved, so a link cannot lead out of it, and `.git` is refused.
 
+import { repositoryOverview } from "./repository-overview.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -190,6 +191,16 @@ export function createWorkspace(options) {
   }
 
   return {
+    async overview() {
+      const entries = await fs.promises.readdir(repo, { withFileTypes: true });
+      return repositoryOverview(
+        entries.filter((entry) => entry.isFile()).map((entry) => entry.name),
+        async (name) => {
+          const found = await this.file("repo", name);
+          return found.kind === "text" ? found.content : "";
+        },
+      );
+    },
     repo,
     branch: () => branchOf(repo),
 

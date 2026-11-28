@@ -37,6 +37,11 @@
     </header>
     <div id="frame" class="workspace-frame">
       <aside id="sidebar" class="sidebar" aria-label="Tasks">
+        <details class="repo-overview" open>
+          <summary>About this repository</summary>
+          <p id="repo-description">Loading repository description…</p>
+          <button type="button" id="repo-description-source" hidden></button>
+        </details>
         <div class="sidebar-head">
           <h2>Tasks</h2>
           <button id="new-request" class="subtle" type="button"><span aria-hidden="true">+</span> New task</button>

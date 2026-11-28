@@ -486,6 +486,20 @@ function saveUsagePreference() {
 }
 window.addEventListener("pagehide", saveUsagePreference);
 
+api("/workspace/overview")
+  .then(({ description, source }) => {
+    byId("repo-description").textContent = description;
+    if (source) {
+      const button = byId("repo-description-source");
+      button.textContent = source;
+      button.hidden = false;
+      button.addEventListener("click", () => openDoc({ kind: "file", root: "repo", path: source }));
+    }
+  })
+  .catch(() => {
+    byId("repo-description").textContent = "Could not read the repository description.";
+  });
+
 function renderProgress(run) {
   const progress = run.task && taskProgress(run);
   byId("task-progress").hidden = !progress;
