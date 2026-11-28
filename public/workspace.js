@@ -58,7 +58,8 @@ function button(label, action, className = "") {
   const tip = {
     "Set run criteria": "Describe what the agent must accomplish before you start it.",
     "Prepare context": "Find relevant repository files and prepare the task for review or execution.",
-    "Run project checks": "Run the listed validation commands in the task worktree.",
+    "Open PR": "Run lint, type checks and tests, then open a draft pull request.",
+    "Run checks": "Run the listed validation commands in the task worktree.",
     "Accept changes": "Record your approval of the changes after project checks pass.",
     "Accept analysis": "Mark the context-only task complete.",
   }[label];
@@ -384,6 +385,8 @@ function renderHeader(run) {
   stepNode.hidden = !step;
   if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
+  const actionHost = run.task ? byId("task-progress") : document.querySelector(".request-header");
+  if (actions.parentElement !== actionHost) actionHost.append(actions);
   // Leave a native selector in place while someone is choosing an agent.
   if (
     actions.contains(document.activeElement) &&
@@ -418,7 +421,7 @@ function renderHeader(run) {
       const passed = latest?.verdict === "passed" && latest.run_id === run.id && latest.evidence.revision === task.revision;
       actions.append(
         button(
-          checkingTask === task.id ? "Running checks…" : passed ? "Accept changes" : "Run project checks",
+          checkingTask === task.id ? "Running checks…" : passed ? "Accept changes" : "Run checks",
           () => runTaskAction(passed ? "accept" : "validate"),
           "primary",
         ),
@@ -429,8 +432,9 @@ function renderHeader(run) {
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
     if (run.detail?.canOpenDraft) {
+      actions.querySelector("button.primary")?.classList.remove("primary");
       if (run.detail.draftPr) {
-        const link = el("a", null, "View pull request");
+        const link = el("a", "published-pr", "View PR");
         link.href = run.detail.draftPr.url;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
