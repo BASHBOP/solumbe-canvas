@@ -252,14 +252,7 @@ export function createTaskService(options) {
     try {
       const detail = await call("getTask", body);
       const run = detail.runs.at(-1);
-      if (
-        detail.task.version !== body.version ||
-        detail.task.archivedAt ||
-        !["review", "done"].includes(detail.task.state) ||
-        run?.purpose !== "execution" ||
-        run.status !== "succeeded" ||
-        !run.outcome?.worktree
-      )
+      if (detail.task.version !== body.version || !detail.canOpenDraft)
         throw Object.assign(new Error("Refresh and approve a completed task worktree."), { status: 409 });
       const workspace = taskWorkspace(detail);
       const draft = await publishDraft(workspace.repo, detail, workspace.workspaceId, async () => {
@@ -295,13 +288,9 @@ export function createTaskService(options) {
     async message(/** @type {any} */ body) {
       const approvalOnly = /^(?:ok(?:ay)?[, ]+)?(?:i approve|approved)[.!]?$/i;
       const openPR =
-        /^(?:(?:ok(?:ay)?[, ]+)?(?:i approve|approved?|lgtm)[, .!]+(?:(?:and|now) )?)?(?:please )?open (?:a |the )?(?:draft )?(?:pr|pull request)[.!]?$/i;
+        /^(?:(?:ok(?:ay)?[, ]+)?(?:i approve|approved?|lgtm)[, .!]+(?:(?:and|now) )?)?(?:please )?open (?:a |the )?(?:draft )?(?:pr|pull request)(?: now)?[.!]?$/i;
       if (!body.attachments?.length && typeof body.body === "string" && (openPR.test(body.body.trim()) || approvalOnly.test(body.body.trim()))) {
-        const detail = await call("getTask", body);
-        if (["review", "done"].includes(detail.task.state) && detail.runs.at(-1)?.outcome?.worktree) {
-          if (approvalOnly.test(body.body.trim())) return call("approveHandoff", body);
-          return draftPr(body);
-        }
+        return draftPr(body);
       }
       return call("addMessage", body);
     },

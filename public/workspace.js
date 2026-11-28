@@ -428,14 +428,14 @@ function renderHeader(run) {
     else if (!task.archivedAt && task.state === "ready" && !run.detail.runs.some((item) => item.purpose === "execution"))
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
-    if (!task.archivedAt && ["review", "done"].includes(task.state) && run.detail?.runs?.at(-1)?.outcome?.worktree) {
+    if (run.detail?.canOpenDraft) {
       if (run.detail.draftPr) {
         const link = el("a", null, "View pull request");
         link.href = run.detail.draftPr.url;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         actions.append(link);
-      } else actions.append(button("Approve & open draft PR", () => runTaskAction("draft-pr")));
+      } else actions.append(button("Open PR", () => runTaskAction("draft-pr"), "primary"));
     }
     for (const node of actions.querySelectorAll("button")) node.disabled = (busyTask && task.state !== "running") || storage?.healthy === false;
     return;
@@ -558,6 +558,26 @@ function renderActivity(run) {
         execution.kind === "simulated" ? "Simulation · no execution" : execution.kind === "model" ? "Model output" : "Deterministic analysis",
       ),
     );
+  const screenshots = new Map();
+  for (const event of run.events) {
+    if (event.id === run.id) for (const shot of event.data?.step?.evidence ?? []) screenshots.set(shot.name, shot);
+  }
+  for (const shot of run.agent?.evidence ?? []) screenshots.set(shot.name, shot);
+  if (screenshots.size) {
+    const gallery = el("section", "screenshot-previews");
+    gallery.setAttribute("aria-label", "Screenshots");
+    for (const shot of screenshots.values()) {
+      const src = `/runs/${encodeURIComponent(run.id)}/evidence/${encodeURIComponent(shot.name)}`;
+      const label = shot.path?.split("/").pop() || shot.name;
+      const preview = button("", () => openDoc({ kind: "image", src, path: label }), "screenshot-preview");
+      const image = el("img");
+      image.alt = label;
+      image.src = src;
+      preview.append(image, el("span", null, label));
+      gallery.append(preview);
+    }
+    panel.append(gallery);
+  }
   const result = run.agent?.result ?? (run.task ? null : execution?.data?.output?.text);
   const latestStep = latestAgentStep(run);
   const summary =
@@ -668,14 +688,7 @@ function renderActivity(run) {
     }
     panel.append(conversation);
   }
-  const screenshots = run.agent?.evidence ?? [];
-  if (screenshots.length) {
-    const evidence = el("section", "activity-section");
-    evidence.append(el("h3", null, "Screenshots"));
-    for (const shot of screenshots)
-      evidence.append(button(shot.name, () => openDoc({ kind: "image", src: `/runs/${run.id}/evidence/${shot.name}`, path: shot.name }), "file-row"));
-    panel.append(evidence);
-  }
+
   byId("main").scrollTop = scroll;
 }
 

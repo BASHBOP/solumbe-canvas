@@ -31,6 +31,8 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
     throw new Error("Origin has a different push destination.");
   const base = await command("gh", ["repo", "view", remote, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
   const snapshot = await fingerprint(repo);
+  if (detail.task.state === "blocked" && snapshot.digest !== run.input.context.snapshot.digest)
+    throw new Error("The failed run changed the worktree. Review the new changes before opening a draft PR.");
   await command("git", ["fetch", "--no-tags", "origin", "refs/heads/" + base]);
   const baseHead = await command("git", ["rev-parse", "FETCH_HEAD"]);
   const firstRun = detail.runs.find((/** @type {any} */ item) => item.purpose === "execution" && item.outcome?.worktree);
@@ -42,6 +44,7 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
   const current = check?.fingerprint === snapshot.digest && check?.run_id === run.id && check?.evidence?.revision === detail.task.revision;
   const reports = ["## Project checks", check ? (current ? check.verdict : "Stale result: " + check.verdict) : "No project checks recorded."];
   for (const result of check?.evidence?.results ?? []) reports.push("- " + (result.command ?? []).join(" ") + ": " + (result.passed ? "passed" : "failed"));
+  if (detail.task.state === "blocked") reports.push("", "The latest agent run failed. Its starting worktree snapshot was preserved.");
   reports.push("", "## Outstanding findings");
   for (const tool of ["bouncer", "aiglare"]) {
     try {
@@ -62,10 +65,20 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
     const tree = await command("git", ["write-tree"], env);
     if (tree === (await command("git", ["rev-parse", (await command("git", ["merge-base", baseHead, snapshot.head])) + "^{tree}"])))
       throw new Error("There are no changes to open as a draft PR.");
-    const commit =
+    let commit =
       tree === (await command("git", ["rev-parse", "HEAD^{tree}"]))
         ? snapshot.head
         : await command("git", ["commit-tree", tree, "-p", snapshot.head, "-m", detail.task.title], env);
+    // Another attempt can review the same tree with a different end time. Reuse
+    // the published snapshot only when both its contents and its parent agree.
+    const ref = "refs/heads/" + branch;
+    const published = await command("git", ["ls-remote", "--heads", "origin", ref]);
+    if (published && published.split(/\s/)[0] !== commit) {
+      await command("git", ["fetch", "--no-tags", "origin", ref]);
+      const [oid, parents, remoteTree] = (await command("git", ["show", "-s", "--format=%H|%P|%T", "FETCH_HEAD"])).split("|");
+      if (parents !== snapshot.head || remoteTree !== tree) throw new Error("The published branch changed. Review it before retrying.");
+      commit = oid;
+    }
     if ((await fingerprint(repo)).digest !== snapshot.digest) throw new Error("Worktree changed during review. Review the changes and approve again.");
     await checkApproval();
     const existing = JSON.parse(

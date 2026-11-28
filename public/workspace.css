@@ -1690,3 +1690,26 @@ dialog::backdrop {
   color: var(--accent);
   font-weight: 700;
 }
+
+.screenshot-previews {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 10px;
+  margin-block: 12px;
+}
+.screenshot-preview {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  height: auto;
+  padding: 6px;
+}
+.screenshot-preview img {
+  width: 100%;
+  height: 100px;
+  object-fit: contain;
+}
+.screenshot-preview span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

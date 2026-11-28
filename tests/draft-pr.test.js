@@ -29,7 +29,7 @@ test("review approval publishes a draft snapshot, recovers after push and preser
     await fs.writeFile(
       path.join(bin, "git"),
       `#!/bin/sh
-if [ "$1" = push ] || [ "$1" = fetch ]; then exec "${realGit}" -c "url.${bare}.insteadOf=https://github.com/test/task.git" "$@"; fi
+if [ "$1" = ls-remote ] || [ "$1" = push ] || [ "$1" = fetch ]; then exec "${realGit}" -c "url.${bare}.insteadOf=https://github.com/test/task.git" "$@"; fi
 exec "${realGit}" "$@"
 `,
       { mode: 0o755 },
@@ -72,13 +72,8 @@ esac
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ version: detail.task.version, mutationId: action, ...values }),
       });
-    const approval = await post("messages", { body: "Approved", mutationId: "approve" });
-    detail = await approval.json();
-    assert.equal(detail.task.state, "review");
-    assert.equal(detail.messages.at(-1).body, "Approved");
-    assert.equal(detail.draftPr, null);
     assert.equal((await post("draft-pr", { version: 0 })).status, 409);
-    assert.equal((await post("draft-pr", {})).ok, false);
+    assert.equal((await post("messages", { body: "Approved" })).ok, false);
     assert.ok(await fs.stat(path.join(tmp, "attempt")));
     const retry = await post("messages", { body: "Ok approved now open PR" });
     const saved = await retry.json();
@@ -96,8 +91,20 @@ esac
       JSON.stringify([{ url: saved.draftPr.url, headRefOid: saved.draftPr.commit, state: "OPEN", isDraft: true }]),
     );
     assert.deepEqual((await (await post("draft-pr", {})).json()).draftPr, saved.draftPr);
+    const nextContext = await call("beginRun", { version: detail.task.version, purpose: "context", runId: "next-context", input: {}, mutationId: "next" });
+    const retryContext = { snapshot: before, commands: [] };
+    const nextReady = await call("finishContext", { runId: nextContext.runs.at(-1).id, context: retryContext });
+    await call("beginRun", { version: nextReady.task.version, purpose: "execution", runId: "retry", input: { context: retryContext }, mutationId: "retry" });
+    await call("recordStage", { eventId: "failed", stage: { id: "retry", stage: "agent", data: { phase: "failed", workspaceId: "agent", worktree: repo } } });
+    detail = await call("getTask", {});
+    assert.equal(detail.canOpenDraft, true);
+    await fs.writeFile(path.join(repo, "notes.md"), "Unreviewed change");
+    const changed = await post("messages", { body: "Open Pr now" });
+    assert.match((await changed.json()).error, /failed run changed the worktree/);
+    await fs.writeFile(path.join(repo, "notes.md"), "Task changes");
+    assert.equal((await post("messages", { body: "Open Pr now" })).status, 200);
     assert.equal((await fingerprint(repo)).digest, before.digest);
-    assert.equal((await call("events", {})).events.filter((e) => e.type === "draft-pr-opened").length, 1);
+    assert.equal((await call("events", {})).events.filter((e) => e.type === "draft-pr-opened").length, 2);
   } finally {
     await server?.close();
     process.env.PATH = oldPath;
