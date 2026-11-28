@@ -79,6 +79,8 @@ test("buildAgentPrompt sends paths and the branch, never file contents", () => {
   assert.match(prompt, /Risk flags: auth/);
   assert.match(prompt, /canvas\/run_x/);
   assert.match(prompt, /Do not commit, push/);
+  assert.match(prompt, /Pull request handoff/);
+  assert.match(prompt, /lint, type checks, and tests/);
 });
 
 test("agentArgs: Claude gets solumbe back through --mcp-config, allowed, and the format and quality checks", () => {

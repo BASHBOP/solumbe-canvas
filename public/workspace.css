@@ -337,8 +337,10 @@ kbd {
   border-radius: 4px;
   padding-inline: 4px;
 }
-.request-item[data-state="ready"] small::before,
-.request-item[data-state="review"] small::before {
+.request-item[data-state="review"] small {
+  color: var(--accent);
+}
+.request-item[data-state="ready"] small::before {
   background: var(--accent);
 }
 .view-tools {
@@ -1680,16 +1682,20 @@ dialog::backdrop {
   align-items: center;
   gap: 7px;
 }
+.request-item[data-state="running"] small::before,
 .task-progress[data-state="running"] #progress-phase::before {
   content: "";
+  background: transparent;
   width: 12px;
   height: 12px;
   border: 2px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
 }
+.request-item[data-state="review"] small::before,
 .task-progress[data-state="review"] #progress-phase::before {
   content: "";
+  background: transparent;
   width: 8px;
   height: 8px;
   border: 2px solid currentColor;
@@ -1697,6 +1703,7 @@ dialog::backdrop {
   transform: rotate(45deg);
 }
 @media (prefers-reduced-motion: no-preference) {
+  .request-item[data-state="running"] small::before,
   .task-progress[data-state="running"] #progress-phase::before {
     animation: progress-spin 1.35s linear infinite;
   }

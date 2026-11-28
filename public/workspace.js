@@ -39,7 +39,7 @@ const taskLabels = {
   done: "Accepted",
   cancelled: "Cancelled",
 };
-const taskStateIcons = { running: "activity", blocked: "blocked", done: "checks" };
+const taskStateIcons = { blocked: "blocked", done: "checks" };
 const motion = window.matchMedia("(prefers-reduced-motion: no-preference)");
 const compactLayout = window.matchMedia("(max-width: 999px)");
 let selected = null;
@@ -204,11 +204,17 @@ function currentRun() {
   };
 }
 
+let renderedList = "";
 function listRequests() {
   const container = byId("requests");
   const search = byId("request-search").value.trim().toLowerCase();
   const archived = byId("task-filter").value === "archived";
   const visible = [...tasks.values()].filter((task) => Boolean(task.archivedAt) === archived && `${task.title} ${task.request}`.toLowerCase().includes(search));
+  const observations = [...runs.values()].reverse().filter((run) => run.request.toLowerCase().includes(search));
+  // Preserve focus and the running indicator across activity-only updates.
+  const signature = JSON.stringify([selected, search, archived, visible.map((t) => [t.id, t.title, t.state]), observations.map((r) => [r.id, r.request])]);
+  if (signature === renderedList) return;
+  renderedList = signature;
   container.replaceChildren();
   for (const [label, finished] of [
     [archived ? "Archived" : "Active", false],
@@ -240,7 +246,6 @@ function listRequests() {
     }
   }
   if (!visible.length) container.append(el("p", "quiet", search ? "No matching tasks." : archived ? "No archived tasks." : "Your tasks will appear here."));
-  const observations = [...runs.values()].reverse().filter((run) => run.request.toLowerCase().includes(search));
   if (observations.length) {
     const group = el("details", "unassigned");
     group.append(el("summary", null, `Unassigned activity (${observations.length})`));
