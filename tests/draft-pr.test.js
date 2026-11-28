@@ -64,7 +64,7 @@ esac
     await call("beginRun", { version: ready.task.version, purpose: "execution", runId: "agent", input: { context }, mutationId: "launch" });
     await fs.writeFile(path.join(repo, "notes.md"), "Task changes");
     await call("recordStage", { eventId: "done", stage: { id: "agent", stage: "agent", data: { phase: "done", worktree: repo } } });
-    const before = await fingerprint(repo);
+
     let detail = await call("getTask", {});
     const post = (action, values) =>
       fetch(url + "/tasks/" + taskId + "/" + action, {
@@ -73,6 +73,16 @@ esac
         body: JSON.stringify({ version: detail.task.version, mutationId: action, ...values }),
       });
     assert.equal((await post("draft-pr", { version: 0 })).status, 409);
+    assert.equal((await post("messages", { body: "Approved" })).ok, false);
+    await assert.rejects(fs.stat(path.join(tmp, "attempt")), { code: "ENOENT" });
+    const scripts = { lint: "node --version", typecheck: "node --version", test: 'node -e "process.exit(1)"' };
+    await fs.writeFile(path.join(repo, "package.json"), JSON.stringify({ scripts }));
+    const rejected = await post("draft-pr", {});
+    assert.match((await rejected.json()).error, /npm run test failed/);
+    assert.equal(git("--git-dir", bare, "branch", "--list", "solumbe/*"), "");
+    scripts.test = "node --version";
+    await fs.writeFile(path.join(repo, "package.json"), JSON.stringify({ scripts }));
+    const checked = await fingerprint(repo);
     assert.equal((await post("messages", { body: "Approved" })).ok, false);
     assert.ok(await fs.stat(path.join(tmp, "attempt")));
     const retry = await post("messages", { body: "Ok approved now open PR" });
@@ -83,7 +93,7 @@ esac
     assert.equal(saved.draftPr.url, "https://github.com/test/task/pull/1");
     assert.equal(git("--git-dir", bare, "show", saved.draftPr.branch + ":notes.md"), "Task changes");
     const body = await fs.readFile(path.join(tmp, "body"), "utf8");
-    assert.match(body, /No project checks recorded/);
+    for (const name of Object.keys(scripts)) assert.ok(body.includes("npm run " + name + ": passed"));
     assert.match(body, /unknown · osa\.age-assurance-highly-effective/);
     assert.match(body, /### aiglare/);
     await fs.writeFile(
@@ -92,7 +102,7 @@ esac
     );
     assert.deepEqual((await (await post("draft-pr", {})).json()).draftPr, saved.draftPr);
     const nextContext = await call("beginRun", { version: detail.task.version, purpose: "context", runId: "next-context", input: {}, mutationId: "next" });
-    const retryContext = { snapshot: before, commands: [] };
+    const retryContext = { snapshot: checked, commands: [] };
     const nextReady = await call("finishContext", { runId: nextContext.runs.at(-1).id, context: retryContext });
     await call("beginRun", { version: nextReady.task.version, purpose: "execution", runId: "retry", input: { context: retryContext }, mutationId: "retry" });
     await call("recordStage", { eventId: "failed", stage: { id: "retry", stage: "agent", data: { phase: "failed", workspaceId: "agent", worktree: repo } } });
@@ -103,7 +113,7 @@ esac
     assert.match((await changed.json()).error, /failed run changed the worktree/);
     await fs.writeFile(path.join(repo, "notes.md"), "Task changes");
     assert.equal((await post("messages", { body: "Open Pr now" })).status, 200);
-    assert.equal((await fingerprint(repo)).digest, before.digest);
+    assert.equal((await fingerprint(repo)).digest, checked.digest);
     assert.equal((await call("events", {})).events.filter((e) => e.type === "draft-pr-opened").length, 2);
   } finally {
     await server?.close();

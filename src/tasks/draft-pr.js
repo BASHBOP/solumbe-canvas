@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { pullRequestChecks, runCheck } from "./checks.js";
 import { fingerprint } from "./fingerprint.js";
 
 const exec = promisify(execFile);
@@ -29,10 +30,19 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
   const remote = githubRepo(await command("git", ["remote", "get-url", "origin"]));
   if (githubRepo(await command("git", ["remote", "get-url", "--push", "--all", "origin"])) !== remote)
     throw new Error("Origin has a different push destination.");
-  const base = await command("gh", ["repo", "view", remote, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
   const snapshot = await fingerprint(repo);
   if (detail.task.state === "blocked" && snapshot.digest !== run.input.context.snapshot.digest)
     throw new Error("The failed run changed the worktree. Review the new changes before opening a draft PR.");
+  const reports = ["## Project checks"];
+  for (const check of await pullRequestChecks(repo, snapshot.commands)) {
+    const result = await runCheck(repo, check);
+    const label = check.map((arg) => (arg.startsWith(repo + path.sep) ? path.relative(repo, arg) : arg === process.execPath ? "node" : arg)).join(" ");
+    if (!result.passed) throw new Error("PR blocked: " + label + " failed.\n" + result.output.slice(-3000));
+    reports.push("- " + label + ": passed");
+  }
+  await checkApproval();
+  if ((await fingerprint(repo)).digest !== snapshot.digest) throw new Error("PR blocked: worktree changed during checks. Review the changes and retry.");
+  const base = await command("gh", ["repo", "view", remote, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
   await command("git", ["fetch", "--no-tags", "origin", "refs/heads/" + base]);
   const baseHead = await command("git", ["rev-parse", "FETCH_HEAD"]);
   const firstRun = detail.runs.find((/** @type {any} */ item) => item.purpose === "execution" && item.outcome?.worktree);
@@ -40,10 +50,6 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
   if ((await command("git", ["merge-base", baseHead, startingHead])) !== startingHead)
     throw new Error("The task started from commits outside the GitHub default branch. Choose the intended base manually.");
   const branch = "solumbe/" + workspaceId + "-" + snapshot.digest.slice(0, 16);
-  const check = detail.checks.at(-1);
-  const current = check?.fingerprint === snapshot.digest && check?.run_id === run.id && check?.evidence?.revision === detail.task.revision;
-  const reports = ["## Project checks", check ? (current ? check.verdict : "Stale result: " + check.verdict) : "No project checks recorded."];
-  for (const result of check?.evidence?.results ?? []) reports.push("- " + (result.command ?? []).join(" ") + ": " + (result.passed ? "passed" : "failed"));
   if (detail.task.state === "blocked") reports.push("", "The latest agent run failed. Its starting worktree snapshot was preserved.");
   reports.push("", "## Outstanding findings");
   for (const tool of ["bouncer", "aiglare"]) {
