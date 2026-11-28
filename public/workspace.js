@@ -283,9 +283,10 @@ async function taskAction(action, values = {}, method = "POST") {
   const task = currentRun()?.task;
   if (!task) return;
   busyTask = true;
-  if (action === "validate") checkingTask = taskId;
+  if (action === "validate" || action === "draft-pr") checkingTask = taskId;
   error("");
   renderHeader(currentRun());
+  renderProgress(currentRun());
   try {
     const result = await post(
       `/tasks/${taskId}${action ? `/${action}` : ""}`,
@@ -304,7 +305,7 @@ async function taskAction(action, values = {}, method = "POST") {
     throw problem;
   } finally {
     busyTask = false;
-    if (action === "validate") checkingTask = null;
+    if (checkingTask === taskId) checkingTask = null;
     render();
   }
 }
@@ -503,8 +504,10 @@ api("/workspace/overview")
 
 function renderProgress(run) {
   const progress = run.task && taskProgress(run);
-  byId("task-progress").hidden = !progress;
+  const card = byId("task-progress");
+  card.hidden = !progress;
   if (progress) {
+    card.dataset.state = checkingTask === run.task.id ? "running" : run.task.state;
     const latest = run.detail.runs.at(-1);
     let position = 0;
     if (latest?.purpose === "execution") {
@@ -516,7 +519,7 @@ function renderProgress(run) {
       else step.removeAttribute("aria-current");
     }
     for (const [i, id] of ["progress-phase", "progress-action", "progress-detail"].entries()) {
-      const value = progress[i] || "";
+      const value = checkingTask === run.task.id && i < 2 ? ["In progress", "Running project checks…"][i] : progress[i] || "";
       if (byId(id).textContent !== value) byId(id).textContent = value;
     }
   }

@@ -581,7 +581,7 @@ kbd {
   color: var(--muted);
 }
 #request-status.agent-working {
-  color: var(--accent);
+  color: var(--working);
   font-weight: 700;
 }
 #request-status.agent-working::before {
@@ -1657,17 +1657,54 @@ dialog::backdrop {
 }
 
 .task-progress {
+  --phase-ink: var(--accent);
+  --phase-wash: var(--selection);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px 20px;
   border: 1px solid var(--border);
-  border-inline-start: 3px solid var(--accent);
+  border-inline-start: 3px solid var(--phase-ink);
   border-radius: 10px;
-  background: linear-gradient(110deg, var(--selection), var(--surface));
+  background: linear-gradient(110deg, var(--phase-wash), var(--surface));
   padding: 14px 18px;
   margin-bottom: 12px;
   overflow-wrap: anywhere;
+}
+.task-progress[data-state="running"] {
+  --phase-ink: var(--working);
+  --phase-wash: var(--sl-warning-bg);
+}
+.task-progress:is([data-state="running"], [data-state="review"]) #progress-phase {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.task-progress[data-state="running"] #progress-phase::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+.task-progress[data-state="review"] #progress-phase::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: 2px solid currentColor;
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .task-progress[data-state="running"] #progress-phase::before {
+    animation: progress-spin 1.35s linear infinite;
+  }
+}
+@keyframes progress-spin {
+  to {
+    transform: rotate(1turn);
+  }
 }
 .progress-copy {
   flex: 1 1 320px;
@@ -1705,7 +1742,7 @@ dialog::backdrop {
   display: block;
 }
 .task-progress small {
-  color: var(--accent);
+  color: var(--phase-ink);
   font-weight: 650;
 }
 .task-progress strong {
@@ -1745,7 +1782,7 @@ dialog::backdrop {
   margin-right: 0.4em;
 }
 #progress-track [aria-current="step"] {
-  color: var(--accent);
+  color: var(--phase-ink);
   font-weight: 700;
 }
 
