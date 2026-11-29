@@ -213,6 +213,33 @@ kbd {
   gap: 12px;
   min-height: 0;
 }
+#desktop-projects {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+[data-project-list] {
+  display: grid;
+  gap: 2px;
+  max-height: 24vh;
+  overflow-y: auto;
+  margin-top: 5px;
+}
+[data-project-list] button {
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border: 0;
+  padding: 5px 9px;
+  background: transparent;
+}
+[data-project-list] button:hover {
+  background: var(--raised);
+}
+[data-project-list] button[aria-current] {
+  background: var(--selection);
+  font-weight: 600;
+}
 .repo-overview {
   padding: 0 8px 14px;
   border-bottom: 1px solid var(--border);
@@ -433,11 +460,14 @@ kbd {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.empty-workspace .workspace-frame {
+.empty-workspace:not(:has(#desktop-projects:not([hidden]))) .workspace-frame {
   grid-template-columns: minmax(0, 1fr);
 }
-.empty-workspace .sidebar,
-.empty-workspace #sidebar-toggle {
+.empty-workspace:not(:has(#desktop-projects:not([hidden]))) .sidebar,
+.empty-workspace:not(:has(#desktop-projects:not([hidden]))) #sidebar-toggle {
+  display: none;
+}
+.empty-workspace:has(#desktop-projects:not([hidden])) #sidebar > :not(#desktop-projects) {
   display: none;
 }
 .task-tools {
@@ -1488,7 +1518,7 @@ dialog::backdrop {
   grid-template-columns: 248px minmax(0, 1fr) min(364px, 35vw);
 }
 .reports-open.sidebar-closed .workspace-frame,
-.reports-open.empty-workspace .workspace-frame {
+.reports-open.empty-workspace:not(:has(#desktop-projects:not([hidden]))) .workspace-frame {
   grid-template-columns: minmax(0, 1fr) min(364px, 35vw);
 }
 .reports-open .reports-sidebar {
@@ -1560,7 +1590,7 @@ dialog::backdrop {
 @media (max-width: 999px) {
   .reports-open .workspace-frame,
   .reports-open.sidebar-closed .workspace-frame,
-  .reports-open.empty-workspace .workspace-frame {
+  .reports-open.empty-workspace:not(:has(#desktop-projects:not([hidden]))) .workspace-frame {
     grid-template-columns: minmax(0, 1fr);
   }
   .reports-open #sidebar {

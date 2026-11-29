@@ -45,6 +45,19 @@
         margin: 0;
         color: #babad0;
       }
+      [data-project-list] {
+        display: grid;
+      }
+      #desktop-projects button {
+        font: inherit;
+        color: inherit;
+        background: #303046;
+        border: 0;
+        padding: 6px 12px;
+        margin: 2px;
+        border-radius: 4px;
+        cursor: pointer;
+      }
     </style>
   </head>
   <body>
@@ -53,7 +66,14 @@
       <path d="M14 51H37L50 38V27H31" stroke="currentColor" />
     </svg>
     <h1>Solumbe IDE</h1>
+    <section id="desktop-projects" aria-label="Projects" hidden>
+      <div class="sidebar-head">
+        <h2>Projects</h2>
+        <button data-project-add class="subtle" type="button" aria-label="Add projects"><span aria-hidden="true">+</span> Add projects</button>
+      </div>
+      <nav data-project-list aria-label="Workspace projects"></nav>
+    </section>
     <p>Choose File ▸ Open Repository… to work in one folder.</p>
-    <p>Use the Workspace menu to create a workspace, add repositories, or switch between them.</p>
+    <p>Use Workspace → Open Workspace… to open a saved collection.</p>
   </body>
 </html>

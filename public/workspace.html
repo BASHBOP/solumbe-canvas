@@ -36,7 +36,14 @@
       </div>
     </header>
     <div id="frame" class="workspace-frame">
-      <aside id="sidebar" class="sidebar" aria-label="Tasks">
+      <aside id="sidebar" class="sidebar" aria-label="Workspace sidebar">
+        <section id="desktop-projects" aria-label="Projects" hidden>
+          <div class="sidebar-head">
+            <h2>Projects</h2>
+            <button data-project-add class="subtle" type="button" aria-label="Add projects"><span aria-hidden="true">+</span> Add projects</button>
+          </div>
+          <nav data-project-list aria-label="Workspace projects"></nav>
+        </section>
         <details class="repo-overview" open>
           <summary>About this repository</summary>
           <p id="repo-description">Loading repository description…</p>

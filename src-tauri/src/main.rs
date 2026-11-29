@@ -18,6 +18,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod projects;
 mod workspaces;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -73,6 +74,8 @@ fn compatible_server(server: &serde_json::Value) -> bool {
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
+    projects: Workspace,
+    #[serde(default)]
     last_workspace: Option<PathBuf>,
     last: Option<String>,
     #[serde(default)]
@@ -88,11 +91,35 @@ struct Shell {
     saved: Saved,
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct WindowState {
     file: Option<PathBuf>,
     workspace: Workspace,
     request: u64,
+    active: Option<PathBuf>,
+    port: Option<u16>,
+    action_key: uuid::Uuid,
+}
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            file: None,
+            workspace: Workspace::default(),
+            request: 0,
+            active: None,
+            port: None,
+            action_key: uuid::Uuid::new_v4(),
+        }
+    }
+}
+impl WindowState {
+    fn projects<'a>(&'a self, saved: &'a Saved) -> &'a Workspace {
+        if self.file.is_some() {
+            &self.workspace
+        } else {
+            &saved.projects
+        }
+    }
 }
 
 struct Server {
@@ -404,7 +431,7 @@ fn open_repo(app: &AppHandle, label: String, repo: PathBuf) {
             let mut shell = state.0.lock().unwrap();
             let Some(view) = shell
                 .windows
-                .get(&label)
+                .get_mut(&label)
                 .filter(|view| view.request == request)
             else {
                 return;
@@ -419,6 +446,11 @@ fn open_repo(app: &AppHandle, label: String, repo: PathBuf) {
                     return;
                 }
             };
+            view.port = Some(port);
+            view.active = Some(repo.clone());
+            if file.is_none() {
+                shell.saved.projects.add(repo.clone());
+            }
             let repo = repo.to_string_lossy().into_owned();
             shell.saved.recent.retain(|entry| entry != &repo);
             shell.saved.recent.insert(0, repo.clone());
@@ -432,6 +464,9 @@ fn open_repo(app: &AppHandle, label: String, repo: PathBuf) {
                 let title = workspace_title(file.as_deref());
                 let _ = window.set_title(&format!("{title} — {}", name_of(&repo)));
                 let _ = window.navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap());
+            }
+            if file.is_none() {
+                refresh_projects(&app);
             }
             let _ = build_menu(&app);
             if offer {
@@ -459,6 +494,14 @@ fn pick_repo(app: &AppHandle, label: String) {
         });
 }
 
+fn refresh_projects(app: &AppHandle) {
+    for window in app.webview_windows().values() {
+        if let Ok(url) = window.url() {
+            projects::refresh(window, &url);
+        }
+    }
+}
+
 fn add_repositories(app: &AppHandle, label: String) {
     let handle = app.clone();
     app.dialog()
@@ -468,11 +511,10 @@ fn add_repositories(app: &AppHandle, label: String) {
             let Some(folders) = folders else { return };
             let state = handle.state::<State>();
             let mut shell = state.0.lock().unwrap();
-            let Some(view) = shell.windows.get_mut(&label) else {
+            let Some(view) = shell.windows.get(&label) else {
                 return;
             };
-            let Some(file) = &view.file else { return };
-            let mut updated = view.workspace.clone();
+            let mut updated = view.projects(&shell.saved).clone();
             let first = folders
                 .into_iter()
                 .filter_map(|folder| folder.into_path().ok())
@@ -480,22 +522,34 @@ fn add_repositories(app: &AppHandle, label: String) {
             for path in &first {
                 updated.add(path.clone());
             }
-            if let Err(err) = updated.save(file, false) {
-                drop(shell);
-                tell(
-                    &handle,
-                    MessageDialogKind::Error,
-                    "Save Workspace",
-                    err.to_string(),
-                );
-                return;
+            let empty_view = view.active.is_none();
+            if let Some(file) = &view.file {
+                if let Err(err) = updated.save(file, false) {
+                    drop(shell);
+                    tell(
+                        &handle,
+                        MessageDialogKind::Error,
+                        "Save Workspace",
+                        err.to_string(),
+                    );
+                    return;
+                }
+                shell.windows.get_mut(&label).unwrap().workspace = updated;
+            } else {
+                shell.saved.projects = updated;
+                store_saved(&handle, &shell.saved);
             }
-            view.workspace = updated;
             drop(shell);
-            let _ = build_menu(&handle);
-            if let Some(repo) = first.into_iter().next() {
-                open_repo(&handle, label, repo);
-            }
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                refresh_projects(&app);
+                let _ = build_menu(&app);
+                if empty_view {
+                    if let Some(repo) = first.into_iter().next() {
+                        open_repo(&app, label, repo);
+                    }
+                }
+            });
         });
 }
 
@@ -574,7 +628,7 @@ fn open_workspace(app: &AppHandle, file: PathBuf) {
         WindowState {
             file: Some(file.clone()),
             workspace,
-            request: 0,
+            ..WindowState::default()
         },
     ) {
         let state = app.state::<State>();
@@ -678,6 +732,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
         .get(&shell.focused)
         .cloned()
         .unwrap_or_default();
+    let members = view.projects(&shell.saved).repositories.clone();
     drop(shell);
     let mut workspace = SubmenuBuilder::new(app, "Workspace")
         .item(
@@ -687,12 +742,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
         )
         .item(&MenuItemBuilder::with_id("open-workspace", "Open Workspace…").build(app)?)
         .separator()
-        .item(
-            &MenuItemBuilder::with_id("add-repos", "Add Repositories…")
-                .enabled(view.file.is_some())
-                .build(app)?,
-        );
-    for repo in &view.workspace.repositories {
+        .item(&MenuItemBuilder::with_id("add-repos", "Add Repositories…").build(app)?);
+    for repo in &members {
         let path = repo.to_string_lossy();
         workspace = workspace
             .item(&MenuItemBuilder::with_id(format!("member:{path}"), path.as_ref()).build(app)?);
@@ -797,11 +848,19 @@ fn repo_arg(args: &[String], cwd: &Path) -> Option<PathBuf> {
 
 fn new_window(app: &AppHandle, view: WindowState) -> Option<String> {
     let label = format!("ide-{}", next_id());
+    let nav_handle = app.clone();
+    let nav_label = label.clone();
     if let Err(err) = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
         .title(workspace_title(view.file.as_deref()))
         .inner_size(1440.0, 900.0)
         .min_inner_size(720.0, 480.0)
         .disable_drag_drop_handler()
+        .on_navigation(move |url| projects::navigation(&nav_handle, &nav_label, url))
+        .on_page_load(|window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                projects::refresh(&window, payload.url());
+            }
+        })
         .on_new_window(|url, _features| {
             if matches!(url.scheme(), "https" | "http") {
                 let _ = open::that_detached(url.as_str());
@@ -891,13 +950,12 @@ fn main() {
                 "open" => pick_repo(app, label),
                 other if other.starts_with("member:") => {
                     let path = PathBuf::from(&other[7..]);
-                    let member = state
-                        .0
-                        .lock()
-                        .unwrap()
+                    let shell = state.0.lock().unwrap();
+                    let member = shell
                         .windows
                         .get(&label)
-                        .is_some_and(|w| w.workspace.repositories.contains(&path));
+                        .is_some_and(|w| w.projects(&shell.saved).repositories.contains(&path));
+                    drop(shell);
                     if member {
                         open_repo(app, label, path);
                     }
