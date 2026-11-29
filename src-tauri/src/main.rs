@@ -18,14 +18,18 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod workspaces;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+use workspaces::Workspace;
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
@@ -68,6 +72,8 @@ fn compatible_server(server: &serde_json::Value) -> bool {
 /// What the app remembers between launches.
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
+    #[serde(default)]
+    last_workspace: Option<PathBuf>,
     last: Option<String>,
     #[serde(default)]
     recent: Vec<String>,
@@ -77,14 +83,33 @@ struct Saved {
 
 #[derive(Default)]
 struct Shell {
-    /// The server this app started. None while attached to one it did not start.
-    child: Option<Child>,
-    /// True when port 7801 already had a canvas that something else started.
-    attached: bool,
+    windows: HashMap<String, WindowState>,
+    focused: String,
     saved: Saved,
 }
 
+#[derive(Default, Clone)]
+struct WindowState {
+    file: Option<PathBuf>,
+    workspace: Workspace,
+    request: u64,
+}
+
+struct Server {
+    port: u16,
+    child: Option<Child>,
+    windows: HashSet<String>,
+}
+
+#[derive(Default)]
+struct Servers(Mutex<HashMap<PathBuf, Server>>);
+
 struct State(Mutex<Shell>);
+
+fn next_id() -> u64 {
+    static ID: AtomicU64 = AtomicU64::new(1);
+    ID.fetch_add(1, Ordering::Relaxed)
+}
 
 fn saved_path(app: &AppHandle) -> Option<PathBuf> {
     app.path()
@@ -223,9 +248,8 @@ fn node_command(app: &AppHandle) -> Result<Command, String> {
 }
 
 /// Ask the server to stop by closing its stdin, then make sure it has.
-fn stop_server(shell: &mut Shell) {
-    shell.attached = false;
-    let Some(mut child) = shell.child.take() else {
+fn stop_server(server: &mut Server) {
+    let Some(mut child) = server.child.take() else {
         return;
     };
     drop(child.stdin.take());
@@ -248,15 +272,6 @@ fn tell(app: &AppHandle, kind: MessageDialogKind, title: &str, message: impl Int
         .show(|_| {});
 }
 
-fn show_page(app: &AppHandle, title: &str) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_title(title);
-        if let Ok(url) = Url::parse(&format!("http://127.0.0.1:{}/", port())) {
-            let _ = window.navigate(url);
-        }
-    }
-}
-
 fn name_of(repo: &str) -> String {
     Path::new(repo)
         .file_name()
@@ -264,176 +279,315 @@ fn name_of(repo: &str) -> String {
         .unwrap_or_else(|| repo.to_string())
 }
 
-/// Start the canvas on `repo` and show it. Runs off the main thread: starting
-/// the server takes a moment and the window should stay responsive.
-fn open_repo(app: &AppHandle, repo: PathBuf) {
+fn serves_repo(status: &serde_json::Value, repo: &Path) -> bool {
+    compatible_server(status)
+        && status["repo"]
+            .as_str()
+            .and_then(|root| fs::canonicalize(root).ok())
+            .as_deref()
+            == Some(repo)
+}
+
+fn start_server(app: &AppHandle, repo: &Path) -> Result<Server, String> {
+    let primary = port();
+    if health(primary).is_some_and(|status| serves_repo(&status, repo)) {
+        return Ok(Server {
+            port: primary,
+            child: None,
+            windows: HashSet::new(),
+        });
+    }
+    let port = if port_in_use(primary) {
+        std::net::TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|socket| socket.local_addr())
+            .map_err(|err| err.to_string())?
+            .port()
+    } else {
+        primary
+    };
+
+    let mut command = node_command(app)?;
+    if std::env::var_os("SOLUMBE_CANVAS_DATA_DIR").is_none() {
+        command.env(
+            "SOLUMBE_CANVAS_DATA_DIR",
+            app.path().app_data_dir().map_err(|err| err.to_string())?,
+        );
+    }
+    let mut child = command
+        .args(["serve", "--repo"])
+        .arg(repo)
+        .args(["--port", &port.to_string(), "--agents"])
+        .env("SOLUMBE_CANVAS_APP", "1")
+        .env("SOLUMBE_CANVAS_PORT", port.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let started = Instant::now();
+    while started.elapsed() < START_TIMEOUT {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        if health(port).is_some_and(|status| serves_repo(&status, repo)) {
+            return Ok(Server {
+                port,
+                child: Some(child),
+                windows: HashSet::new(),
+            });
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(format!(
+        "Could not start the repository server for {}.",
+        repo.display()
+    ))
+}
+
+fn open_repo(app: &AppHandle, label: String, repo: PathBuf) {
+    let request = next_id();
+    let state = app.state::<State>();
+    let mut shell = state.0.lock().unwrap();
+    let Some(window) = shell.windows.get_mut(&label) else {
+        return;
+    };
+    window.request = request;
+    drop(shell);
     let app = app.clone();
     thread::spawn(move || {
-        let repo = fs::canonicalize(&repo).unwrap_or(repo);
-        if !repo.is_dir() {
-            tell(
-                &app,
-                MessageDialogKind::Error,
-                "Solumbe IDE",
-                format!("{} is not a folder.", repo.display()),
-            );
-            return;
-        }
-        let repo_text = repo.to_string_lossy().into_owned();
-        let state = app.state::<State>();
-        let mut shell = state.0.lock().unwrap();
-
-        if shell.attached {
-            tell(
-                &app,
-                MessageDialogKind::Warning,
-                "Solumbe IDE",
-                format!("A canvas that this app did not start is using port {}. Stop it, then open the repository again.", port()),
-            );
-            return;
-        }
-        stop_server(&mut shell);
-
-        // Something else may already hold the port: a canvas a hook started, or another program.
-        if let Some(existing) = health(port()) {
-            if !compatible_server(&existing) {
-                tell(
-                    &app,
-                    MessageDialogKind::Error,
-                    "Solumbe IDE",
-                    format!(
-                        "Another Canvas version is using port {}. Choose a free port for this app.",
-                        port()
-                    ),
-                );
-                return;
+        let result = (|| -> Result<_, String> {
+            let repo =
+                fs::canonicalize(&repo).map_err(|err| format!("{}: {err}", repo.display()))?;
+            if !repo.is_dir() {
+                return Err(format!("{} is not a folder.", repo.display()));
             }
-            let theirs = existing
-                .get("repo")
-                .and_then(|value| value.as_str())
-                .unwrap_or("another repository");
-            shell.attached = true;
-            show_page(
-                &app,
-                &format!(
-                    "Solumbe IDE — attached to a running canvas ({})",
-                    name_of(theirs)
-                ),
-            );
-            return;
-        }
-        if port_in_use(port()) {
-            tell(
-                &app,
-                MessageDialogKind::Error,
-                "Solumbe IDE",
-                format!("Port {} is in use by another program, so the canvas cannot start. Quit that program and try again.", port()),
-            );
-            return;
-        }
-
-        let mut command = match node_command(&app) {
-            Ok(command) => command,
-            Err(reason) => {
-                tell(&app, MessageDialogKind::Error, "Solumbe IDE", reason);
-                return;
+            let servers = app.state::<Servers>();
+            let mut servers = servers.0.lock().unwrap();
+            if !app
+                .state::<State>()
+                .0
+                .lock()
+                .unwrap()
+                .windows
+                .get(&label)
+                .is_some_and(|w| w.request == request)
+            {
+                return Ok(None);
             }
-        };
-        command.args([
-            "serve",
-            "--repo",
-            &repo_text,
-            "--port",
-            &port().to_string(),
-            "--agents",
-        ]);
-        if std::env::var_os("SOLUMBE_CANVAS_DATA_DIR").is_none() {
-            match app.path().app_data_dir() {
-                Ok(directory) => {
-                    command.env("SOLUMBE_CANVAS_DATA_DIR", directory);
+            use std::collections::hash_map::Entry;
+            let server = match servers.entry(repo.clone()) {
+                Entry::Occupied(mut entry) => {
+                    let server = entry.get_mut();
+                    let running = match &mut server.child {
+                        Some(child) => child.try_wait().map_err(|err| err.to_string())?.is_none(),
+                        None => {
+                            health(server.port).is_some_and(|status| serves_repo(&status, &repo))
+                        }
+                    };
+                    if !running {
+                        let mut replacement = start_server(&app, &repo)?;
+                        replacement.windows = std::mem::take(&mut server.windows);
+                        *server = replacement;
+                    }
+                    entry.into_mut()
                 }
+                Entry::Vacant(entry) => entry.insert(start_server(&app, &repo)?),
+            };
+            server.windows.insert(label.clone());
+            Ok(Some((repo, server.port)))
+        })();
+        let handle = app.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let state = app.state::<State>();
+            let mut shell = state.0.lock().unwrap();
+            let Some(view) = shell
+                .windows
+                .get(&label)
+                .filter(|view| view.request == request)
+            else {
+                return;
+            };
+            let file = view.file.clone();
+            let (repo, port) = match result {
+                Ok(Some(pair)) => pair,
+                Ok(None) => return,
                 Err(reason) => {
-                    tell(
-                        &app,
-                        MessageDialogKind::Error,
-                        "Solumbe IDE",
-                        reason.to_string(),
-                    );
+                    drop(shell);
+                    tell(&app, MessageDialogKind::Error, "Open Repository", reason);
                     return;
                 }
+            };
+            let repo = repo.to_string_lossy().into_owned();
+            shell.saved.recent.retain(|entry| entry != &repo);
+            shell.saved.recent.insert(0, repo.clone());
+            shell.saved.recent.truncate(MAX_RECENT);
+            shell.saved.last = Some(repo.clone());
+            shell.saved.last_workspace = file.clone();
+            store_saved(&app, &shell.saved);
+            let offer = !shell.saved.setup_offered;
+            drop(shell);
+            if let Some(window) = app.get_webview_window(&label) {
+                let title = workspace_title(file.as_deref());
+                let _ = window.set_title(&format!("{title} — {}", name_of(&repo)));
+                let _ = window.navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap());
             }
-        }
-        // The server stops when this pipe closes, so it can never outlive the app.
-        command
-            .env("SOLUMBE_CANVAS_APP", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                tell(
-                    &app,
-                    MessageDialogKind::Error,
-                    "Solumbe IDE",
-                    format!("The canvas server could not start: {error}"),
-                );
-                return;
+            let _ = build_menu(&app);
+            if offer {
+                offer_setup(&app);
             }
-        };
-        let started = Instant::now();
-        let mut up = false;
-        while started.elapsed() < START_TIMEOUT {
-            if health(port()).is_some() {
-                up = true;
-                break;
-            }
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(150));
-        }
-        if !up {
-            let _ = child.kill();
-            let _ = child.wait();
-            tell(
-                &app,
-                MessageDialogKind::Error,
-                "Solumbe IDE",
-                format!("The canvas server did not come up for {}.", repo.display()),
-            );
-            return;
-        }
-        shell.child = Some(child);
-
-        shell.saved.recent.retain(|entry| entry != &repo_text);
-        shell.saved.recent.insert(0, repo_text.clone());
-        shell.saved.recent.truncate(MAX_RECENT);
-        shell.saved.last = Some(repo_text.clone());
-        store_saved(&app, &shell.saved);
-        let recent = shell.saved.recent.clone();
-        let offer = !shell.saved.setup_offered;
-        drop(shell);
-
-        show_page(&app, &format!("Solumbe IDE — {}", name_of(&repo_text)));
-        let _ = build_menu(&app, &recent);
-        if offer {
-            offer_setup(&app);
-        }
+        });
     });
 }
 
-fn pick_repo(app: &AppHandle) {
+fn workspace_title(file: Option<&Path>) -> String {
+    file.and_then(Path::file_stem)
+        .map(|name| format!("Solumbe IDE — {}", name.to_string_lossy()))
+        .unwrap_or_else(|| "Solumbe IDE".into())
+}
+
+fn pick_repo(app: &AppHandle, label: String) {
     let handle = app.clone();
     app.dialog()
         .file()
         .set_title("Open a repository")
         .pick_folder(move |folder| {
             if let Some(path) = folder.and_then(|folder| folder.into_path().ok()) {
-                open_repo(&handle, path);
+                open_repo(&handle, label, path);
             }
         });
+}
+
+fn add_repositories(app: &AppHandle, label: String) {
+    let handle = app.clone();
+    app.dialog()
+        .file()
+        .set_title("Add repositories to workspace")
+        .pick_folders(move |folders| {
+            let Some(folders) = folders else { return };
+            let state = handle.state::<State>();
+            let mut shell = state.0.lock().unwrap();
+            let Some(view) = shell.windows.get_mut(&label) else {
+                return;
+            };
+            let Some(file) = &view.file else { return };
+            let mut updated = view.workspace.clone();
+            let first = folders
+                .into_iter()
+                .filter_map(|folder| folder.into_path().ok())
+                .collect::<Vec<_>>();
+            for path in &first {
+                updated.add(path.clone());
+            }
+            if let Err(err) = updated.save(file, false) {
+                drop(shell);
+                tell(
+                    &handle,
+                    MessageDialogKind::Error,
+                    "Save Workspace",
+                    err.to_string(),
+                );
+                return;
+            }
+            view.workspace = updated;
+            drop(shell);
+            let _ = build_menu(&handle);
+            if let Some(repo) = first.into_iter().next() {
+                open_repo(&handle, label, repo);
+            }
+        });
+}
+
+fn choose_workspace(app: &AppHandle, create: bool) {
+    let handle = app.clone();
+    let selected = move |file: Option<tauri_plugin_dialog::FilePath>| {
+        let Some(file) = file.and_then(|f| f.into_path().ok()) else {
+            return;
+        };
+        if create {
+            if let Err(err) = Workspace::default().save(&file, true) {
+                tell(
+                    &handle,
+                    MessageDialogKind::Error,
+                    "Create Workspace",
+                    err.to_string(),
+                );
+                return;
+            }
+        }
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || open_workspace(&app, file));
+    };
+    let dialog = app
+        .dialog()
+        .file()
+        .add_filter("Solumbe workspace", &["solumbe-workspace"]);
+    if create {
+        dialog
+            .set_title("Create workspace")
+            .set_file_name("Untitled.solumbe-workspace")
+            .save_file(selected);
+    } else {
+        dialog.set_title("Open workspace").pick_file(selected);
+    }
+}
+
+fn open_workspace(app: &AppHandle, file: PathBuf) {
+    let file = fs::canonicalize(&file).unwrap_or(file);
+    let existing = app
+        .state::<State>()
+        .0
+        .lock()
+        .unwrap()
+        .windows
+        .iter()
+        .find(|(_, view)| view.file.as_ref() == Some(&file))
+        .map(|(label, _)| label.clone());
+    if let Some(window) = existing.and_then(|label| app.get_webview_window(&label)) {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return;
+    }
+    let workspace = match Workspace::load(&file) {
+        Ok(workspace) => workspace,
+        Err(err) => {
+            tell(
+                app,
+                MessageDialogKind::Error,
+                "Open Workspace",
+                format!("{}: {err}", file.display()),
+            );
+            if app.state::<State>().0.lock().unwrap().windows.is_empty() {
+                new_window(app, WindowState::default());
+            }
+            return;
+        }
+    };
+    let first = workspace
+        .repositories
+        .iter()
+        .find(|path| path.is_dir())
+        .cloned();
+    if let Some(label) = new_window(
+        app,
+        WindowState {
+            file: Some(file.clone()),
+            workspace,
+            request: 0,
+        },
+    ) {
+        let state = app.state::<State>();
+        let mut shell = state.0.lock().unwrap();
+        shell.saved.last_workspace = Some(file);
+        store_saved(app, &shell.saved);
+        drop(shell);
+        if let Some(repo) = first {
+            open_repo(app, label, repo);
+        } else {
+            add_repositories(app, label);
+        }
+    }
 }
 
 /// Offer to install the solumbe CLI and register its MCP server. Asked once on
@@ -515,7 +669,34 @@ fn run_setup(app: &AppHandle) {
     });
 }
 
-fn build_menu(app: &AppHandle, recent: &[String]) -> tauri::Result<()> {
+fn build_menu(app: &AppHandle) -> tauri::Result<()> {
+    let state = app.state::<State>();
+    let shell = state.0.lock().unwrap();
+    let recent = shell.saved.recent.clone();
+    let view = shell
+        .windows
+        .get(&shell.focused)
+        .cloned()
+        .unwrap_or_default();
+    drop(shell);
+    let mut workspace = SubmenuBuilder::new(app, "Workspace")
+        .item(
+            &MenuItemBuilder::with_id("new-workspace", "New Workspace…")
+                .accelerator("CmdOrCtrl+Shift+N")
+                .build(app)?,
+        )
+        .item(&MenuItemBuilder::with_id("open-workspace", "Open Workspace…").build(app)?)
+        .separator()
+        .item(
+            &MenuItemBuilder::with_id("add-repos", "Add Repositories…")
+                .enabled(view.file.is_some())
+                .build(app)?,
+        );
+    for repo in &view.workspace.repositories {
+        let path = repo.to_string_lossy();
+        workspace = workspace
+            .item(&MenuItemBuilder::with_id(format!("member:{path}"), path.as_ref()).build(app)?);
+    }
     let mut recents = SubmenuBuilder::new(app, "Open Recent");
     if recent.is_empty() {
         recents = recents.item(
@@ -529,6 +710,11 @@ fn build_menu(app: &AppHandle, recent: &[String]) -> tauri::Result<()> {
             recents.item(&MenuItemBuilder::with_id(format!("recent:{index}"), repo).build(app)?);
     }
     let file = SubmenuBuilder::new(app, "File")
+        .item(
+            &MenuItemBuilder::with_id("new-window", "New Window")
+                .accelerator("CmdOrCtrl+N")
+                .build(app)?,
+        )
         .item(
             &MenuItemBuilder::with_id("open", "Open Repository…")
                 .accelerator("CmdOrCtrl+O")
@@ -576,7 +762,12 @@ fn build_menu(app: &AppHandle, recent: &[String]) -> tauri::Result<()> {
             .build()?;
         menu.item(&about)
     };
-    let menu = menu.item(&file).item(&edit).item(&window).build()?;
+    let menu = menu
+        .item(&file)
+        .item(&edit)
+        .item(&workspace.build()?)
+        .item(&window)
+        .build()?;
     app.set_menu(menu)?;
     Ok(())
 }
@@ -604,51 +795,72 @@ fn repo_arg(args: &[String], cwd: &Path) -> Option<PathBuf> {
     })
 }
 
+fn new_window(app: &AppHandle, view: WindowState) -> Option<String> {
+    let label = format!("ide-{}", next_id());
+    if let Err(err) = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
+        .title(workspace_title(view.file.as_deref()))
+        .inner_size(1440.0, 900.0)
+        .min_inner_size(720.0, 480.0)
+        .disable_drag_drop_handler()
+        .on_new_window(|url, _features| {
+            if matches!(url.scheme(), "https" | "http") {
+                let _ = open::that_detached(url.as_str());
+            }
+            NewWindowResponse::Deny
+        })
+        .build()
+    {
+        tell(app, MessageDialogKind::Error, "New Window", err.to_string());
+        return None;
+    }
+    let state = app.state::<State>();
+    let mut shell = state.0.lock().unwrap();
+    shell.windows.insert(label.clone(), view);
+    shell.focused = label.clone();
+    drop(shell);
+    let _ = build_menu(app);
+    Some(label)
+}
+
+fn stop_servers(app: &AppHandle) {
+    for (_, mut server) in app.state::<Servers>().0.lock().unwrap().drain() {
+        stop_server(&mut server);
+    }
+}
+
 fn main() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     let app = builder
-        // A second launch does not open a second app: its --repo retargets this one.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-            if let Some(repo) = repo_arg(&args, Path::new(&cwd)) {
-                open_repo(app, repo);
+            let repo = repo_arg(&args, Path::new(&cwd));
+            if let Some(label) = new_window(app, WindowState::default()) {
+                if let Some(repo) = repo {
+                    open_repo(app, label, repo);
+                }
             }
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(State(Mutex::new(Shell::default())))
+        .manage(Servers::default())
         .setup(|app| {
             let handle = app.handle().clone();
             let saved = load_saved(&handle);
-            let recent = saved.recent.clone();
             let last = saved.last.clone();
+            let file = saved.last_workspace.clone().filter(|file| file.is_file());
             handle.state::<State>().0.lock().unwrap().saved = saved;
-
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Solumbe IDE")
-                .inner_size(1440.0, 900.0)
-                .min_inner_size(720.0, 480.0)
-                .disable_drag_drop_handler()
-                .on_new_window(|url, _features| {
-                    if matches!(url.scheme(), "https" | "http") {
-                        let _ = open::that_detached(url.as_str());
-                    }
-                    NewWindowResponse::Deny
-                })
-                .build()?;
-            build_menu(&handle, &recent)?;
-
             let args: Vec<String> = std::env::args().skip(1).collect();
-            let cwd = std::env::current_dir().unwrap_or_default();
-            match repo_arg(&args, &cwd)
-                .or_else(|| last.map(PathBuf::from).filter(|path| path.is_dir()))
-            {
-                Some(repo) => open_repo(&handle, repo),
-                None => pick_repo(&handle),
+            let repo = repo_arg(&args, &std::env::current_dir().unwrap_or_default());
+            if let Some(file) = file.filter(|_| repo.is_none()) {
+                open_workspace(&handle, file);
+            } else if let Some(label) = new_window(&handle, WindowState::default()) {
+                if let Some(repo) = repo.or_else(|| last.map(PathBuf::from).filter(|p| p.is_dir()))
+                {
+                    open_repo(&handle, label, repo);
+                } else {
+                    pick_repo(&handle, label);
+                }
             }
             #[cfg(target_os = "macos")]
             updates::check(&handle, false);
@@ -656,13 +868,45 @@ fn main() {
         })
         .on_menu_event(|app, event| {
             let id = event.id().as_ref().to_string();
+            let state = app.state::<State>();
+            let shell = state.0.lock().unwrap();
+            let label = shell.focused.clone();
+            let named = shell
+                .windows
+                .get(&label)
+                .is_some_and(|view| view.file.is_some());
+            drop(shell);
             match id.as_str() {
-                "open" => pick_repo(app),
+                "new-window" => {
+                    new_window(app, WindowState::default());
+                }
+                "new-workspace" => choose_workspace(app, true),
+                "open-workspace" => choose_workspace(app, false),
+                "add-repos" => add_repositories(app, label),
+                "open" if named => {
+                    if let Some(label) = new_window(app, WindowState::default()) {
+                        pick_repo(app, label);
+                    }
+                }
+                "open" => pick_repo(app, label),
+                other if other.starts_with("member:") => {
+                    let path = PathBuf::from(&other[7..]);
+                    let member = state
+                        .0
+                        .lock()
+                        .unwrap()
+                        .windows
+                        .get(&label)
+                        .is_some_and(|w| w.workspace.repositories.contains(&path));
+                    if member {
+                        open_repo(app, label, path);
+                    }
+                }
                 "setup" => offer_setup(app),
                 #[cfg(target_os = "macos")]
                 "check-updates" => updates::check(app, true),
                 "reload" => {
-                    if let Some(window) = app.get_webview_window("main") {
+                    if let Some(window) = app.get_webview_window(&label) {
                         let _ = window.eval("window.location.reload()");
                     }
                 }
@@ -681,10 +925,52 @@ fn main() {
                             .get(index)
                             .cloned();
                         if let Some(repo) = repo {
-                            open_repo(app, PathBuf::from(repo));
+                            if let Some(label) = if named {
+                                new_window(app, WindowState::default())
+                            } else {
+                                Some(label)
+                            } {
+                                open_repo(app, label, PathBuf::from(repo));
+                            }
                         }
                     }
                 }
+            }
+        })
+        .on_window_event(|window, event| {
+            let app = window.app_handle();
+            let state = app.state::<State>();
+            let label = window.label();
+            match event {
+                tauri::WindowEvent::Focused(true) => {
+                    let mut shell = state.0.lock().unwrap();
+                    if shell.focused != label && shell.windows.contains_key(label) {
+                        shell.focused = label.into();
+                        drop(shell);
+                        let _ = build_menu(app);
+                    }
+                }
+                tauri::WindowEvent::Destroyed => {
+                    state.0.lock().unwrap().windows.remove(label);
+                    let handle = app.clone();
+                    let label = label.to_string();
+                    thread::spawn(move || {
+                        handle
+                            .state::<Servers>()
+                            .0
+                            .lock()
+                            .unwrap()
+                            .retain(|_, server| {
+                                server.windows.remove(&label);
+                                if server.windows.is_empty() {
+                                    stop_server(server);
+                                    return false;
+                                }
+                                true
+                            });
+                    });
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
@@ -692,7 +978,7 @@ fn main() {
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
-            stop_server(&mut app.state::<State>().0.lock().unwrap());
+            stop_servers(app);
         }
     });
 }
