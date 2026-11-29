@@ -2,7 +2,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, Url};
+use tauri::{AppHandle, Url};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -87,7 +87,7 @@ async fn install_available(app: &AppHandle, manual: bool) -> Result<(), &'static
     update
         .install(&bytes)
         .map_err(|_| "The signed update could not be installed.")?;
-    super::stop_server(&mut app.state::<super::State>().0.lock().unwrap());
+    super::stop_servers(app);
     app.restart();
 }
 
