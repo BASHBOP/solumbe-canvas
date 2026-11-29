@@ -467,7 +467,7 @@ kbd {
 .empty-workspace:not(:has(#desktop-projects:not([hidden]))) #sidebar-toggle {
   display: none;
 }
-.empty-workspace:has(#desktop-projects:not([hidden])) #sidebar > :not(#desktop-projects) {
+.empty-workspace:has(#desktop-projects:not([hidden])) #sidebar > :not(#desktop-projects, .repo-overview) {
   display: none;
 }
 .task-tools {
