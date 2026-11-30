@@ -3568,6 +3568,7 @@ dependencies = [
 name = "solumbe-canvas"
 version = "0.2.4"
 dependencies = [
+ "dunce",
  "open",
  "serde",
  "serde_json",

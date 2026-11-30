@@ -267,7 +267,8 @@ fn node_command(app: &AppHandle) -> Result<Command, String> {
     let node = node_path().ok_or("The Node runtime that ships with the app is missing.")?;
     let cli = cli_path(app).ok_or("The canvas files that ship with the app are missing.")?;
     let mut command = Command::new(node);
-    command.arg(cli);
+    // Node's entry-point resolver expects a conventional Windows drive path.
+    command.arg(dunce::simplified(&cli));
     for (key, value) in login_env() {
         command.env(key, value);
     }
@@ -342,7 +343,7 @@ fn start_server(app: &AppHandle, repo: &Path) -> Result<Server, String> {
     }
     let mut child = command
         .args(["serve", "--repo"])
-        .arg(repo)
+        .arg(dunce::simplified(repo))
         .args(["--port", &port.to_string(), "--agents"])
         .env("SOLUMBE_CANVAS_APP", "1")
         .env("SOLUMBE_CANVAS_PORT", port.to_string())

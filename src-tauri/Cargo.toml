@@ -10,6 +10,7 @@ publish = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+dunce = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
