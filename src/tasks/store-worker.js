@@ -47,7 +47,9 @@ function mutation(input, action) {
     const previous = db.prepare("SELECT digest, result FROM mutations WHERE repository_id = ? AND id = ?").get(repository.id, key);
     if (previous) {
       if (previous.digest !== hash) fail("This mutationId was already used for a different request", 409);
-      return { ...JSON.parse(String(previous.result)), replayed: true };
+      const saved = JSON.parse(String(previous.result));
+      if (saved.removed) fail("This task has been deleted", 410);
+      return { ...saved, replayed: true };
     }
     const result = action();
     db.prepare("INSERT INTO mutations (repository_id, id, digest, result) VALUES (?, ?, ?, ?)").run(repository.id, key, hash, JSON.stringify(result));
@@ -370,6 +372,38 @@ const methods = {
       .prepare("SELECT id, name, media_type AS type, data FROM task_images WHERE task_id=? ORDER BY rowid")
       .all(task.id)
       .filter((image) => input.imageIds.includes(image.id));
+  },
+  removeFromActive(input) {
+    return mutation({ ...input, operation: "removeFromActive" }, () => {
+      const task = editable(input);
+      if (task.state === "running") fail("Stop the agent or wait for context preparation to finish first.", 409);
+      if (input.action === "end") {
+        if (task.archived_at) fail("This task is already archived.", 409);
+        if (!["Dead end", "Duplicate", "Abandoned"].includes(input.reason)) fail("Choose a reason to end this task.");
+        const at = now();
+        db.prepare("UPDATE tasks SET archived_at=?, updated_at=?, version=version+1 WHERE id=?").run(at, at, task.id);
+        db.prepare("INSERT INTO messages (id, task_id, role, body, created_at) VALUES (?, ?, 'system', ?, ?)").run(
+          uuid(),
+          task.id,
+          `Task ended: ${input.reason}.`,
+          at,
+        );
+        event(task.id, null, "task-ended", { reason: input.reason });
+        return detail(task.id);
+      }
+      if (input.action !== "delete") fail("Unknown task action");
+      for (const table of ["task_images", "artifacts", "checks", "events", "messages", "runs"]) {
+        db.prepare(`DELETE FROM ${table} WHERE task_id=?`).run(task.id);
+      }
+      db.prepare("UPDATE mutations SET result=? WHERE repository_id=? AND json_extract(result,'$.task.id')=?").run(
+        JSON.stringify({ removed: true }),
+        repository.id,
+        task.id,
+      );
+      db.prepare("DELETE FROM tasks WHERE id=? AND repository_id=?").run(task.id, repository.id);
+      event(null, null, "task-deleted", { taskId: task.id });
+      return { deletedId: task.id };
+    });
   },
   updateTask(input) {
     return mutation({ ...input, operation: "updateTask" }, () => {

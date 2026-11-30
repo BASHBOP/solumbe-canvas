@@ -269,6 +269,11 @@ export function createTaskService(options) {
     bus,
     ready,
     call,
+    async removeFromActive(/** @type {any} */ body) {
+      if (checking.has(body.taskId) || publishing.has(body.taskId))
+        throw Object.assign(new Error("Wait for the checks or PR handoff to finish."), { status: 409 });
+      return call("removeFromActive", body);
+    },
     async create(/** @type {any} */ body) {
       const created = await call("createTask", body);
       if (body.prepare !== true) return created;
