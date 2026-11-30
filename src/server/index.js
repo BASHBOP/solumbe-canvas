@@ -32,6 +32,7 @@ import { createRepositoryChecks } from "../checks/service.js";
 import { EventBus } from "../bus.js";
 import { runPipeline } from "../pipeline.js";
 import { newRunId, stageEvent } from "../schema.js";
+import { createTestWatcher } from "../tasks/test-watcher.js";
 import { createTaskService } from "../tasks/service.js";
 import { TASK_IMAGE_BODY_LIMIT } from "../tasks/images.js";
 import { WorkspaceError, createWorkspace } from "../workspace.js";
@@ -103,6 +104,7 @@ export function createCanvasServer(options = {}) {
   const tasks = createTaskService({ repo, dataDir: options.dataDir, bus, agents: () => agents, offline: options.offline, apiKey: options.apiKey });
   // Launching agents is opt-in: no manager, no launch endpoint that does anything.
   agents = options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo }) : null);
+  const watcher = createTestWatcher(repo, tasks, () => agents?.status().available ?? {});
   // Read-only views of the repository and of each launched run's worktree.
   const workspace = createWorkspace({ repo, worktree: (id) => agents?.worktree?.(id) ?? null, worktrees: () => agents?.worktrees?.() ?? [] });
   /** Off unless asked for, and never on without agents. */
@@ -293,7 +295,7 @@ export function createCanvasServer(options = {}) {
       return sendJson(res, 405, { ok: false, error: "Unsupported method" });
     }
 
-    if (["/tasks", "/task-events", "/settings", "/storage"].includes(url.pathname) || url.pathname.startsWith("/tasks/")) {
+    if (["/tasks", "/task-events", "/settings", "/storage", "/test-watcher"].includes(url.pathname) || url.pathname.startsWith("/tasks/")) {
       const refused = req.method === "GET" ? refuseCrossSiteRead(req) : refuseCrossSite(req);
       if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
       const attachment = /^\/tasks\/(task_[\w-]+)\/images\/([a-f0-9-]+)$/.exec(url.pathname);
@@ -323,6 +325,8 @@ export function createCanvasServer(options = {}) {
         else if (url.pathname === "/tasks" && req.method === "POST") result = await tasks.create(body);
         else if (url.pathname === "/task-events" && req.method === "GET")
           result = await tasks.call("events", { after: Number(url.searchParams.get("after") ?? 0), limit: Number(url.searchParams.get("limit") ?? 100) });
+        else if (url.pathname === "/test-watcher" && req.method === "GET") result = watcher.status();
+        else if (url.pathname === "/test-watcher" && req.method === "POST") result = watcher.set(body.enabled);
         else if (url.pathname === "/settings" && req.method === "GET") result = { settings: await tasks.settings() };
         else if (url.pathname === "/settings" && req.method === "POST") result = { settings: await tasks.settings(body.values) };
         else if (url.pathname === "/storage" && req.method === "GET") result = await tasks.info();
@@ -585,6 +589,7 @@ export function createCanvasServer(options = {}) {
       });
     },
     close() {
+      const watcherClosed = watcher.close();
       checks.close();
       agents?.stopAll();
       for (const stream of streams) {
@@ -597,7 +602,7 @@ export function createCanvasServer(options = {}) {
       streams.clear();
       for (const socket of sockets) socket.close();
       sockets.clear();
-      return new Promise((resolve) => server.close(() => resolve(undefined))).then(() => tasks.close());
+      return new Promise((resolve) => server.close(() => resolve(undefined))).then(() => watcherClosed).then(() => tasks.close());
     },
   };
 }

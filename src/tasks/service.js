@@ -245,8 +245,8 @@ export function createTaskService(options) {
   }
 
   const publishing = new Set();
-  /** @param {any} body */
-  async function draftPr(body) {
+  /** @param {any} body @param {() => void} [guard] */
+  async function draftPr(body, guard) {
     if (publishing.has(body.taskId)) throw Object.assign(new Error("Draft PR handoff already in progress."), { status: 409 });
     publishing.add(body.taskId);
     try {
@@ -256,6 +256,7 @@ export function createTaskService(options) {
         throw Object.assign(new Error("Refresh and approve a completed task worktree."), { status: 409 });
       const workspace = taskWorkspace(detail);
       const draft = await publishDraft(workspace.repo, detail, workspace.workspaceId, async () => {
+        guard?.();
         if ((await call("getTask", body)).task.version !== body.version) throw new Error("Task changed. Review it again.");
       });
       return await call("recordDraft", { ...body, runId: run.id, draft });
