@@ -333,7 +333,7 @@ export function createCanvasServer(options = {}) {
         else if (url.pathname === "/storage" && req.method === "POST" && body.action === "backup") result = await tasks.call("backup", body);
         else if (url.pathname === "/storage" && req.method === "POST" && body.action === "export") result = await tasks.call("exportHistory");
         else {
-          const match = /^\/tasks\/(task_[\w-]+)(?:\/(messages|prepare|launch|cancel|events|draft-pr|validate|accept|accept-analysis|reopen))?$/.exec(
+          const match = /^\/tasks\/(task_[\w-]+)(?:\/(end|messages|prepare|launch|cancel|events|draft-pr|validate|accept|accept-analysis|reopen))?$/.exec(
             url.pathname,
           );
           if (!match) return sendJson(res, 404, { ok: false, error: "Unknown task endpoint" });
@@ -341,6 +341,8 @@ export function createCanvasServer(options = {}) {
           const input = { ...body, taskId };
           if (!action && req.method === "GET") result = await tasks.call("getTask", input);
           else if (!action && req.method === "PATCH") result = await tasks.call("updateTask", input);
+          else if (!action && req.method === "DELETE") result = await tasks.removeFromActive({ ...input, action: "delete" });
+          else if (action === "end" && req.method === "POST") result = await tasks.removeFromActive({ ...input, action });
           else if (action === "draft-pr" && req.method === "POST") result = await tasks.draftPr(input);
           else if (action === "messages" && req.method === "POST") result = await tasks.message(input);
           else if (action === "prepare" && req.method === "POST") result = await tasks.prepare(input);

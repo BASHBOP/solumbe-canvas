@@ -238,6 +238,26 @@
       </section>
       <p id="settings-error" class="error-message" role="alert"></p>
     </dialog>
+    <dialog id="task-actions" aria-labelledby="task-actions-title">
+      <header class="dialog-head">
+        <h2 id="task-actions-title">Task actions</h2>
+        <button class="subtle" type="button" data-close="task-actions" aria-label="Close task actions">×</button>
+      </header>
+      <p id="action-task-title"></p>
+      <div id="task-end-options">
+        <label for="task-end-reason">Reason for ending</label>
+        <select id="task-end-reason">
+          <option>Abandoned</option>
+          <option>Duplicate</option>
+          <option>Dead end</option>
+        </select>
+        <p>Ended tasks can be restored from Archived tasks.</p>
+        <button id="end-task" type="button">End task</button>
+      </div>
+      <p id="delete-warning" hidden>Permanently delete this task, its messages, attachments and run history? Repository changes are kept.</p>
+      <button id="delete-task" type="button">Delete task…</button>
+      <p id="task-action-message" role="status"></p>
+    </dialog>
     <dialog id="task-settings" aria-labelledby="task-settings-title">
       <header class="dialog-head">
         <h2 id="task-settings-title">Task settings</h2>

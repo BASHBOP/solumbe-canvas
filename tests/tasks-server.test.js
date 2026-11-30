@@ -284,3 +284,29 @@ test("acceptance requires a real passing check on the current task content and r
     await fs.rm(checkout, { recursive: true, force: true });
   }
 });
+
+test("sidebar tasks can be ended, restored or permanently deleted with safe retries", async () => {
+  const server = createCanvasServer({ repo });
+  try {
+    const { url } = await server.listen({ port: 0 });
+    const create = { mutationId: "duplicate-task", request: "Duplicate investigation" };
+    const created = await request(url, "/tasks", create);
+    const endpoint = `/tasks/${created.body.task.id}`;
+    const ended = await request(url, `${endpoint}/end`, { version: 1, mutationId: "end", reason: "Duplicate" });
+    assert.equal(ended.status, 200);
+    assert.ok(ended.body.task.archivedAt);
+    assert.match(ended.body.messages.at(-1).body, /Duplicate/);
+    const restored = await request(url, endpoint, { version: ended.body.task.version, mutationId: "restore", archived: false }, "PATCH");
+    assert.equal(restored.body.task.archivedAt, null);
+    const deletion = { version: restored.body.task.version, mutationId: "delete" };
+    assert.equal((await request(url, endpoint, { ...deletion, version: 1 }, "DELETE")).status, 409);
+    assert.equal((await request(url, endpoint, deletion, "DELETE")).status, 200);
+    assert.equal((await request(url, endpoint, deletion, "DELETE")).body.replayed, true);
+    assert.equal((await fetch(url + endpoint)).status, 404);
+    assert.equal((await request(url, "/tasks", create)).status, 410);
+    const listing = await fetch(url + "/tasks?archived=true").then((response) => response.json());
+    assert.ok(!listing.tasks.some((task) => task.id === created.body.task.id));
+  } finally {
+    await server.close();
+  }
+});

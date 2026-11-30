@@ -242,7 +242,12 @@ function listRequests() {
         status.prepend(icon);
       }
       item.append(el("span", null, task.title), status);
-      container.append(item);
+      const row = el("div", "task-list-row");
+      const actions = button("⋯", () => openRowActions(task.id), "task-row-actions");
+      actions.setAttribute("aria-label", `Actions for ${task.title}`);
+      actions.setAttribute("aria-haspopup", "dialog");
+      row.append(item, actions);
+      container.append(row);
     }
   }
   if (!visible.length) container.append(el("p", "quiet", search ? "No matching tasks." : archived ? "No archived tasks." : "Your tasks will appear here."));
@@ -253,6 +258,54 @@ function listRequests() {
     container.append(group);
   }
 }
+
+let actionTarget;
+function openRowActions(id) {
+  actionTarget = tasks.get(id);
+  if (!actionTarget) return;
+  byId("action-task-title").textContent = actionTarget.title;
+  byId("task-end-options").hidden = Boolean(actionTarget.archivedAt);
+  byId("task-end-reason").selectedIndex = 0;
+  byId("delete-warning").hidden = true;
+  byId("delete-task").textContent = "Delete task…";
+  const running = actionTarget.state === "running";
+  byId("task-action-message").textContent = running ? "Stop the agent or wait for context preparation to finish first." : "";
+  byId("end-task").disabled = byId("delete-task").disabled = running;
+  openDialog("task-actions");
+}
+
+async function finishRowAction(deleting) {
+  const task = actionTarget;
+  const dialog = byId("task-actions");
+  const remove = byId("delete-task");
+  if (deleting && byId("delete-warning").hidden) {
+    byId("task-end-options").hidden = true;
+    byId("delete-warning").hidden = false;
+    remove.textContent = "Permanently delete";
+    return;
+  }
+  remove.disabled = byId("end-task").disabled = true;
+  try {
+    const body = { version: task.version, mutationId: window.crypto.randomUUID() };
+    const result = deleting
+      ? await post(`/tasks/${task.id}`, body, "DELETE")
+      : await post(`/tasks/${task.id}/end`, { ...body, reason: byId("task-end-reason").value });
+    if (deleting) tasks.delete(task.id);
+    else tasks.set(task.id, result.task);
+    if (actionTarget === task) dialog.close();
+    if (selected === task.id) newRequest();
+    await refreshTasks(true);
+    render();
+  } catch (problem) {
+    if (actionTarget === task) {
+      byId("task-action-message").textContent = problem.message;
+      await refreshTasks(true);
+      if (tasks.get(task.id)?.version === task.version) remove.disabled = byId("end-task").disabled = false;
+    }
+  }
+}
+byId("end-task").addEventListener("click", () => finishRowAction(false));
+byId("delete-task").addEventListener("click", () => finishRowAction(true));
 
 async function refreshTasks(force = false) {
   if (pollingTasks) return;
@@ -267,6 +320,8 @@ async function refreshTasks(force = false) {
       page = await api("/tasks", { archived: "true", limit: "200", offset: String(page.nextOffset) });
       rows.push(...page.tasks);
     }
+    if (tasks.has(selected) && !rows.some((task) => task.id === selected)) newRequest();
+    if (!rows.some((task) => task.archivedAt)) byId("task-filter").value = "active";
     tasks.clear();
     for (const task of rows) tasks.set(task.id, task);
     if (tasks.has(selected)) {
