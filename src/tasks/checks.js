@@ -70,12 +70,12 @@ async function checkInvocation(command) {
   throw new Error("Could not find npm on PATH. Install Node.js with npm to run project checks.");
 }
 
-/** @param {string} cwd @param {string[]} command */
-export async function runCheck(cwd, command) {
+/** @param {string} cwd @param {string[]} command @param {AbortSignal} [signal] */
+export async function runCheck(cwd, command, signal) {
   const { bin, args } = await checkInvocation(command);
   const started = Date.now();
   return new Promise((resolve) => {
-    execFile(bin, args, { cwd, timeout: 300000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(bin, args, { cwd, signal, timeout: 300000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       resolve({
         command,
         cwd,

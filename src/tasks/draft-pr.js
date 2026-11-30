@@ -103,7 +103,9 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
       body,
       markdown.length <= limit ? markdown : markdown.slice(0, limit) + "\n\nAdditional findings omitted to fit the GitHub description limit.",
     );
+    await checkApproval();
     await command("git", ["push", "origin", commit + ":refs/heads/" + branch]);
+    await checkApproval();
     const url = await command("gh", [
       "pr",
       "create",

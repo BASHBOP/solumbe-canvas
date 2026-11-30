@@ -223,6 +223,14 @@
         <p class="quiet">This may send requests and file paths to an external model and spend tokens. A key alone does not enable it.</p>
       </section>
       <section class="settings-note">
+        <h3>Test watcher</h3>
+        <label class="online-choice"><input id="watch-tests" type="checkbox" /> Automatically repair failing tests and open draft PRs</label>
+        <p class="quiet">
+          Runs npm test when repository files change during this session. For committed failures, the selected agent works in an isolated worktree.
+        </p>
+        <p id="watch-status" role="status"></p>
+      </section>
+      <section class="settings-note">
         <h3>Local storage</h3>
         <p id="storage-status">Checking saved history…</p>
         <button id="storage-backup" type="button">Back up task history</button>

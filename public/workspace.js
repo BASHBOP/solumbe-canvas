@@ -1256,6 +1256,20 @@ if (!navigator.platform.startsWith("Mac")) {
 }
 compactLayout.addEventListener("change", () => setSidebar(!compactLayout.matches && pref.get("workspace-sidebar") !== "closed"));
 
+const watcherInput = byId("watch-tests");
+watcherInput.addEventListener("change", async () => {
+  watcherInput.disabled = true;
+  try {
+    const state = await post("/test-watcher", { enabled: watcherInput.checked });
+    byId("watch-status").textContent = state.message;
+  } catch (problem) {
+    watcherInput.checked = !watcherInput.checked;
+    byId("settings-error").textContent = problem.message;
+  } finally {
+    watcherInput.disabled = false;
+  }
+});
+
 async function refreshHealth() {
   try {
     health = await api("/health");
@@ -1264,6 +1278,11 @@ async function refreshHealth() {
     byId("settings-analysis").textContent = health.online
       ? "Model-assisted analysis is enabled for this server. Routing may call an external model."
       : "Repository analysis runs locally. An explicitly launched coding agent may use its own model provider.";
+    if (byId("settings").open && !watcherInput.disabled) {
+      const watcher = await api("/test-watcher");
+      watcherInput.checked = watcher.enabled;
+      byId("watch-status").textContent = watcher.message;
+    }
     storage = await api("/storage");
     byId("online-analysis").checked = health.online;
     if (!storage.healthy) byId("connection").textContent = "Could not save · Open Settings";
