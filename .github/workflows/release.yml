@@ -24,13 +24,32 @@ jobs:
           if ($install.ExitCode -ne 0) { throw "Setup exited $($install.ExitCode)" }
           $app = Join-Path $dir 'solumbe-canvas.exe'
           if (!(Test-Path $app)) { Get-ChildItem $dir; throw "Desktop executable missing" }
-          $process = Start-Process $app -ArgumentList '--repo',"$env:GITHUB_WORKSPACE/fixtures/sample-repo" -PassThru
+          Get-ChildItem $dir | Select-Object Name
+          $cli = Join-Path $dir 'app/src/cli.js'
+          $node = Join-Path $dir 'node.exe'
+          & $node $cli --version
+          if ($LASTEXITCODE) { throw "Packaged CLI failed" }
+          $repo = (Resolve-Path "fixtures/sample-repo").Path
+          $env:RUST_BACKTRACE = "1"
+          $errfile = Join-Path $env:RUNNER_TEMP "desktop.err"
+          $process = Start-Process $app -ArgumentList '--repo',$repo -RedirectStandardError $errfile -PassThru
           try {
             $url = 'http://127.0.0.1:18735'
-            for ($i=0; $i -lt 60; $i++) {
+            for ($i=0; $i -lt 14; $i++) {
               try { $health = Invoke-RestMethod "$url/health" -TimeoutSec 2; break } catch { Start-Sleep 1 }
             }
-            if (!$health.app -or !$health.ok) { throw "Desktop workspace failed to start" }
+            if (!$health.app -or !$health.ok) {
+                Get-Content $errfile
+                Write-Host "Desktop has exited: $($process.HasExited) Exit: $($process.ExitCode)"
+                Get-Process | Where-Object ProcessName -match 'solumbe|webview|node' | Select-Object Id,ProcessName,MainWindowTitle
+                $servererr = Join-Path $env:RUNNER_TEMP 'node.err'
+                $backend = Start-Process $node -ArgumentList $cli,'serve','--repo',$repo,'--port','18736','--agents' -RedirectStandardError $servererr -PassThru
+                Start-Sleep 6
+                Get-Content $servererr
+                Write-Host "Backend exited: $($backend.HasExited)"
+                Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=(Get-Date).AddMinutes(-4);Level=2} -ErrorAction SilentlyContinue | Select-Object -First 3 -ExpandProperty Message
+                throw "Desktop workspace failed to start"
+              }
             if ((Invoke-WebRequest $url).Content -notlike '*id="task-actions"*') { throw "Sidebar action controls missing" }
             $task = (Invoke-RestMethod "$url/tasks" -Method Post -ContentType application/json -Body '{"request":"Verify installer","mutationId":"create"}').task
             $route = "$url/tasks/$($task.id)"
