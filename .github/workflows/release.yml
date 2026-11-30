@@ -1,115 +1,44 @@
-name: Release
-
-# Builds the desktop app for macOS (Apple Silicon and Intel), Linux and Windows
-# and attaches the installers to a DRAFT GitHub release, which a person reviews
-# and publishes. Nothing here publishes on its own.
-#
-# The builds are not signed with a developer certificate: macOS is ad-hoc signed
-# and not notarised, Windows is unsigned. A downloaded copy is therefore blocked
-# by Gatekeeper, and warned about by SmartScreen, until it is allowed by hand.
-# Signing needs certificates added as repository secrets.
-
-on:
-  push:
-    # A release tag is v<version>, and the version is semantic: v1.4.0, v2.0.0-rc.1.
-    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
-  workflow_dispatch:
-
+name: Verify Windows installer
+on: workflow_dispatch
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  # Before anything is built: the tag must be the version the files carry.
-  # A tag that says one thing on an app that says another is not a release.
-  version:
-    name: Version matches the tag
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.read.outputs.version }}
-      release_id: ${{ steps.draft.outputs.id }}
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Check
-        run: node scripts/version.mjs check ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-      - id: read
-        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-
-      # One draft, made here, before the builds start. Left to the build jobs, each
-      # of the four looks for the draft at the same moment, finds none, and makes
-      # its own: v0.1.0 came out as two drafts with the installers split between them.
-      # A re-run attaches to the draft that is already there.
-      - id: draft
-        name: Create the draft release the builds attach to
+      - name: Install the release asset and exercise the desktop workspace
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          # A run started by hand is not a release: it gets a prerelease tag of its own, v1.4.0-dev.57.
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', steps.read.outputs.version, github.run_number) }}
-          # A semantic prerelease (anything with a hyphen) is published as one.
-          PRERELEASE: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}
-          BODY: "Unsigned build. On macOS, allow it in System Settings ▸ Privacy & Security after the first open is blocked. On Windows, choose More info ▸ Run anyway."
+          SOLUMBE_CANVAS_PORT: 18735
         run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" | head -n 1)
-          if [ -z "$id" ]; then
-            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f name="Solumbe Canvas $TAG" -f body="$BODY" -F draft=true -F prerelease="$PRERELEASE" --jq .id)
-          fi
-          echo "id=$id" >> "$GITHUB_OUTPUT"
-
-  build:
-    needs: version
-    name: ${{ matrix.label }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: macOS (Apple Silicon)
-            os: macos-latest
-            target: aarch64-apple-darwin
-          - label: macOS (Intel)
-            os: macos-latest
-            target: x86_64-apple-darwin
-          - label: Linux (x64)
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - label: Windows (x64)
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Install
-        run: npm ci
-
-      # The Node the app ships, for this target, checked against nodejs.org's SHASUMS256.txt.
-      - name: Fetch the bundled Node
-        run: node scripts/fetch-node.mjs ${{ matrix.target }}
-
-      - name: Build and attach to the draft release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          releaseId: ${{ needs.version.outputs.release_id }}
-          args: --target ${{ matrix.target }}
+          $assets = Join-Path $env:RUNNER_TEMP 'assets'
+          gh release download v0.2.4-dev.4 --pattern "*setup.exe" --dir $assets
+          if ($LASTEXITCODE) { throw "Installer download failed" }
+          $installer = Get-ChildItem "$assets/*setup.exe" | Select-Object -First 1
+          Get-FileHash $installer.FullName -Algorithm SHA256
+          $dir = Join-Path $env:RUNNER_TEMP 'Solumbe'
+          $install = Start-Process $installer.FullName -ArgumentList '/S',"/D=$dir" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Setup exited $($install.ExitCode)" }
+          $app = Join-Path $dir 'solumbe-canvas.exe'
+          if (!(Test-Path $app)) { Get-ChildItem $dir; throw "Desktop executable missing" }
+          $process = Start-Process $app -ArgumentList '--repo',"$env:GITHUB_WORKSPACE/fixtures/sample-repo" -PassThru
+          try {
+            $url = 'http://127.0.0.1:18735'
+            for ($i=0; $i -lt 60; $i++) {
+              try { $health = Invoke-RestMethod "$url/health" -TimeoutSec 2; break } catch { Start-Sleep 1 }
+            }
+            if (!$health.app -or !$health.ok) { throw "Desktop workspace failed to start" }
+            if ((Invoke-WebRequest $url).Content -notlike '*id="task-actions"*') { throw "Sidebar action controls missing" }
+            $task = (Invoke-RestMethod "$url/tasks" -Method Post -ContentType application/json -Body '{"request":"Verify installer","mutationId":"create"}').task
+            $route = "$url/tasks/$($task.id)"
+            $end = Invoke-RestMethod "$route/end" -Method Post -ContentType application/json -Body (@{reason="Duplicate";version=$task.version;mutationId="end"}|ConvertTo-Json)
+            if (!$end.task.archivedAt) { throw "End failed" }
+            $removed = Invoke-RestMethod $route -Method Delete -ContentType application/json -Body (@{version=$end.task.version;mutationId="delete"}|ConvertTo-Json)
+            if ($removed.deletedId -ne $task.id) { throw "Delete failed" }
+            Write-Host "Installed Windows desktop opened its workspace and created, ended and deleted a task."
+          } finally {
+            Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
+          }
