@@ -15,7 +15,7 @@ jobs:
           SOLUMBE_CANVAS_PORT: 18735
         run: |
           $assets = Join-Path $env:RUNNER_TEMP 'assets'
-          gh release download v0.2.4-dev.4 --pattern "*setup.exe" --dir $assets
+          gh release download v0.2.4-dev.8 --pattern "*setup.exe" --dir $assets
           if ($LASTEXITCODE) { throw "Installer download failed" }
           $installer = Get-ChildItem "$assets/*setup.exe" | Select-Object -First 1
           Get-FileHash $installer.FullName -Algorithm SHA256
