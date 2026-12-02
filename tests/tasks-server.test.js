@@ -150,10 +150,12 @@ test("instruction images persist across restarts and are scoped to their task an
   const attachment = { name: "pricing.png", type: "image/png", data };
   /** @type {any[]} */
   let delivered = [];
+  let references = [];
   const agentManager = {
     status: () => ({ enabled: true, running: 0 }),
     launch: async (/** @type {any} */ launch) => {
       delivered = launch.images;
+      references = launch.references;
       return { ok: true, status: 202 };
     },
     stopAll() {},
@@ -175,7 +177,12 @@ test("instruction images persist across restarts and are scoped to their task an
       attachments: [{ ...attachment, type: "image/jpeg" }],
     });
     assert.equal(rejected.status, 400);
-    const followup = await request(url, `${endpoint}/messages`, { version: 1, mutationId: "second", body: "Compare both images", attachments: [attachment] });
+    const followup = await request(url, `${endpoint}/messages`, {
+      version: 1,
+      mutationId: "second",
+      body: "Compare both images",
+      attachments: [attachment, { name: "scope.md", type: "text/markdown", data: Buffer.from("Reference only").toString("base64") }],
+    });
     assert.equal(followup.status, 200);
     assert.equal(followup.body.attachments[1].messageId, followup.body.messages[1].id);
     await server.close();
@@ -203,6 +210,7 @@ test("instruction images persist across restarts and are scoped to their task an
       context: { pick: { agent: "codex" }, summary: {}, snapshot: await fingerprint(repo) },
     });
     assert.equal((await request(url, `${endpoint}/launch`, { version: ready.task.version, mutationId: "launch" })).status, 200);
+    assert.deepEqual(references, [{ name: "scope.md", text: "Reference only" }]);
     assert.deepEqual(
       delivered.map((/** @type {any} */ image) => image.data),
       [data, data],

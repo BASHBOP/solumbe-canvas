@@ -1061,7 +1061,7 @@ summary {
   color: var(--muted);
   font-size: 12px;
 }
-#attach-image {
+#attach-file {
   font-size: 12px;
   white-space: nowrap;
 }
@@ -1952,4 +1952,16 @@ dialog::backdrop {
 
 #pipeline-dialog {
   width: min(92vw, 1040px);
+}
+.attachment-manifest {
+  flex-basis: 100%;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.request-action:has(.attachment-manifest) {
+  flex-wrap: wrap;
+}
+.instruction-image {
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }

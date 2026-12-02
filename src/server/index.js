@@ -34,7 +34,7 @@ import { runPipeline } from "../pipeline.js";
 import { newRunId, stageEvent } from "../schema.js";
 import { createTestWatcher } from "../tasks/test-watcher.js";
 import { createTaskService } from "../tasks/service.js";
-import { TASK_IMAGE_BODY_LIMIT } from "../tasks/images.js";
+import { ATTACHMENT_BODY_LIMIT } from "../tasks/attachments.js";
 import { WorkspaceError, createWorkspace } from "../workspace.js";
 import { handleUpgrade } from "./websocket.js";
 
@@ -302,14 +302,16 @@ export function createCanvasServer(options = {}) {
     if (["/tasks", "/task-events", "/settings", "/storage", "/test-watcher"].includes(url.pathname) || url.pathname.startsWith("/tasks/")) {
       const refused = req.method === "GET" ? refuseCrossSiteRead(req) : refuseCrossSite(req);
       if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
-      const attachment = /^\/tasks\/(task_[\w-]+)\/images\/([a-f0-9-]+)$/.exec(url.pathname);
+      const attachment = /^\/tasks\/(task_[\w-]+)\/(?:images|files)\/([a-f0-9-]+)$/.exec(url.pathname);
       if (req.method === "GET" && attachment) {
         return void tasks
-          .call("taskImage", { taskId: attachment[1], imageId: attachment[2] })
+          .call("taskFile", { taskId: attachment[1], fileId: attachment[2] })
           .then((image) => {
             const bytes = Buffer.from(image.data, "base64");
             res.writeHead(200, {
               "content-type": image.type,
+              "content-security-policy": "sandbox; default-src 'none'",
+              ...(!image.type.startsWith("image/") ? { "content-disposition": "attachment" } : {}),
               "content-length": bytes.length,
               "x-content-type-options": "nosniff",
               "cache-control": "private, no-store",
@@ -363,8 +365,8 @@ export function createCanvasServer(options = {}) {
         return sendJson(res, 200, { ok: true, ...result });
       };
       if (req.method === "GET") return void handle().catch((error) => sendJson(res, error.status ?? 503, { ok: false, error: String(error.message ?? error) }));
-      const acceptsImages = req.method === "POST" && (url.pathname === "/tasks" || /^\/tasks\/task_[\w-]+\/messages$/.test(url.pathname));
-      return readJson(req, res, handle, acceptsImages ? TASK_IMAGE_BODY_LIMIT : 64000);
+      const acceptsFiles = req.method === "POST" && (url.pathname === "/tasks" || /^\/tasks\/task_[\w-]+\/messages$/.test(url.pathname));
+      return readJson(req, res, handle, acceptsFiles ? ATTACHMENT_BODY_LIMIT : 64000);
     }
 
     if (req.method === "GET" && url.pathname === "/events") {
