@@ -37,6 +37,17 @@ async function request(url, endpoint, body, method = "POST") {
   return { status: response.status, body: await response.json() };
 }
 
+async function waitForPreparation(read) {
+  const deadline = Date.now() + 60000;
+  let detail = await read();
+  while (detail.task.state === "running" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    detail = await read();
+  }
+  assert.notEqual(detail.task.state, "running", "Task preparation did not finish within 60 seconds");
+  return detail;
+}
+
 test("task APIs persist context and conversation across server restart and reject cross-site or stale mutations", async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-task-server-"));
   let server = createCanvasServer({ repo, dataDir, agentManager: fixtureManager() });
@@ -65,12 +76,7 @@ test("task APIs persist context and conversation across server restart and rejec
     );
     const prepare = { version: scoped.body.task.version, mutationId: "prepare" };
     assert.equal((await request(url, `${endpoint}/prepare`, prepare)).status, 200);
-    let detail;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      detail = await fetch(`${url}${endpoint}`).then((response) => response.json());
-      if (detail.task.state !== "running") break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    const detail = await waitForPreparation(() => fetch(url + endpoint).then((response) => response.json()));
     assert.equal(detail.task.state, "ready");
     assert.equal(detail.runs.length, 1);
     assert.equal(detail.runs[0].status, "succeeded");
@@ -217,12 +223,7 @@ test("starting a workspace task prepares context once and leaves execution and a
     assert.equal(started.body.task.state, "running");
     const repeated = await request(url, "/tasks", input);
     assert.equal(repeated.body.task.id, started.body.task.id);
-    let detail;
-    for (let n = 0; n < 150; n++) {
-      detail = await server.tasks.call("getTask", { taskId: started.body.task.id });
-      if (detail.task.state !== "running") break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    const detail = await waitForPreparation(() => server.tasks.call("getTask", { taskId: started.body.task.id }));
     assert.equal(detail.task.state, "ready");
     assert.deepEqual(
       detail.runs.map((run) => run.purpose),
@@ -345,11 +346,7 @@ test("task preparation isolates a dirty feature from a stale main, reuses the tr
   await fs.writeFile(path.join(repo, "private.txt"), "keep me");
   const server = createCanvasServer({ repo, offline: true, agentManager: fixtureManager() });
   async function settle(result) {
-    while (result.task.state === "running") {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      result = await server.tasks.call("getTask", { taskId: result.task.id });
-    }
-    return result;
+    return waitForPreparation(() => server.tasks.call("getTask", { taskId: result.task.id }));
   }
   try {
     const task = await settle(await server.tasks.create({ request: "Explain auth", prepare: true, mutationId: "fresh" }));
