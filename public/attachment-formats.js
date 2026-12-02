@@ -24,11 +24,26 @@ export const formats = [
 /** @param {string} name */
 export function fileFormat(name) {
   const ext = /\.([^.]+)$/.exec(name)?.[1].toLowerCase() ?? "";
-  return formats.find((format) => format.extensions.includes(ext));
+  if (!name || /^(?:zip|tar|gz|tgz|bz2|xz|7z|rar|exe|dll|bin|wasm|dmg|iso|doc|xls|docm|xlsm|pptx|pptm|jar)$/.test(ext)) return undefined;
+  // Other names, including extensionless source files, may use the UTF-8 reader.
+  // Both clients must validate their bytes before treating them as text.
+  return formats.find((format) => format.extensions.includes(ext)) ?? formats.find((format) => format.type === "text/plain");
 }
 /** @param {{type:string, readable?:number|boolean, note?:string}} file @param {string} agent */
 export function handoffMode(file, agent) {
   const format = formats.find((format) => format.type === file.type);
   if (format?.native?.includes(agent)) return "original";
   return file.readable && format?.reader !== "image" ? "text" : "unavailable";
+}
+
+/** @param {Uint8Array} bytes */
+export function decodeReferenceText(bytes) {
+  let text;
+  try {
+    text = new globalThis.TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw Error("Expected UTF-8 text. Unsupported binary file.");
+  }
+  if (/[\p{Cc}]/u.test(text.replace(/[\r\n\t]/g, ""))) throw Error("Expected UTF-8 text. Unsupported binary file.");
+  return text;
 }

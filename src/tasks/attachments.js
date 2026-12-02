@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { imageSize } from "image-size";
-import { byteLimit, fileLimit, formats, fileFormat } from "../../public/attachment-formats.js";
+import { byteLimit, fileLimit, formats, fileFormat, decodeReferenceText } from "../../public/attachment-formats.js";
 export const ATTACHMENT_BODY_LIMIT = 64000 + fileLimit * Math.ceil(byteLimit / 3) * 4;
 export const imageExtensions = Object.fromEntries(formats.filter((f) => f.reader === "image").map((f) => [f.type, f.extensions[0]]));
 /** @param {unknown} input */
@@ -45,8 +45,7 @@ export function validateAttachments(input) {
         if (result.status !== 0) throw Error(result.stderr?.slice(0, 160) || "Local reader exceeded its limits");
         ({ text, note } = JSON.parse(result.stdout));
       } else {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        if (/[\p{Cc}]/u.test(text.replace(/[\r\n\t]/g, ""))) throw Error("Expected UTF-8 text");
+        text = decodeReferenceText(bytes);
         if (format.reader === "json") JSON.parse(text);
         note = text.length > 24000 ? "First 24,000 characters" : "Local text";
         text = text.slice(0, 24000);

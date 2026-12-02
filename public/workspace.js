@@ -1,6 +1,6 @@
 import { drawPipeline } from "/pipeline-wave.js";
 import { checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
-import { formats, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
+import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
 import { api, el, pref } from "/dom.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
 import { renderMarkdown } from "/markdown.js";
@@ -11,7 +11,6 @@ const runs = new Map();
 const tasks = new Map();
 const pendingWrites = new Map();
 const draftFiles = new Map();
-byId("file-input").accept = formats.flatMap((f) => f.extensions.map((e) => "." + e)).join(",");
 let savingInstructions = false;
 let taskDetail = null;
 let agentChoice = "";
@@ -1264,11 +1263,20 @@ function attachFiles(files) {
   renderComposerFiles();
 }
 
-function readFile(file) {
+async function readFile(file) {
+  const format = fileFormat(file.name);
+  if (format.reader === "text" || format.reader === "json") {
+    try {
+      const text = decodeReferenceText(new Uint8Array(await file.arrayBuffer()));
+      if (format.reader === "json") JSON.parse(text);
+    } catch (problem) {
+      throw Error(file.name + ": " + problem.message);
+    }
+  }
   return new Promise((resolve, reject) => {
     const reader = new window.FileReader();
     reader.addEventListener("error", () => reject(new Error(`Could not read ${file.name}.`)));
-    reader.addEventListener("load", () => resolve({ name: file.name, type: fileFormat(file.name).type, data: String(reader.result).split(",")[1] }));
+    reader.addEventListener("load", () => resolve({ name: file.name, type: format.type, data: String(reader.result).split(",")[1] }));
     reader.readAsDataURL(file);
   });
 }

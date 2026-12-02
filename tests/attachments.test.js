@@ -25,12 +25,13 @@ test("local readers preserve originals, page and sheet labels and omit formula e
   assert.match(scan.note, /possibly scanned/);
 });
 test("text registry validates UTF-8, JSON, actual sizes and document contents", () => {
-  for (const name of ["demo.md", "demo.csv", "demo.c", "demo.ts", "demo.txt", "demo.json"]) {
+  for (const name of ["Dockerfile", "Cargo.lock", "demo.zig", "demo.md", "demo.csv", "demo.c", "demo.ts", "demo.txt", "demo.json"]) {
     const input = name.endsWith("json") ? '{"example":true}' : "local reference";
     assert.equal(validateAttachments([upload(name, Buffer.from(input))])[0].text, input);
   }
   for (const [name, content, message] of [
     ["bad.json", "{", /corrupt/],
+    ["unknown.blob", Buffer.from([255, 0, 1]), /Unsupported binary/],
     ["binary.txt", "\0\x01", /Expected UTF/],
     ["archive.zip", "PK", /Unsupported/],
     ["truncated.pdf", "%PDF-1.7", /Incomplete PDF/],
