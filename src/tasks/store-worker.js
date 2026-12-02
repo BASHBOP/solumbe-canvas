@@ -166,6 +166,20 @@ function detail(taskId) {
       .prepare("SELECT payload FROM events WHERE task_id=? AND type='pr-status' AND json_extract(payload,'$.url')=? ORDER BY sequence DESC LIMIT 1")
       .get(taskId, linkedPr.url);
     Object.assign(linkedPr, status ? JSON.parse(String(status.payload)) : {});
+    if (!linkedPr.state) {
+      // Older histories recorded GitHub's merge timestamp in PR usage receipts.
+      const receipt = db
+        .prepare(
+          `
+        SELECT created_at AS checkedAt, json_extract(payload,'$.pr.mergedAt') AS mergedAt
+        FROM events WHERE task_id=? AND type='merged-pr-usage'
+        AND json_extract(payload,'$.pr.url')=? AND json_extract(payload,'$.pr.mergedAt') IS NOT NULL
+        ORDER BY sequence DESC LIMIT 1
+      `,
+        )
+        .get(taskId, linkedPr.url);
+      if (receipt) Object.assign(linkedPr, receipt, { state: "MERGED" });
+    }
   }
   const latest = runs.at(-1);
   const recoverable =
@@ -394,7 +408,6 @@ const methods = {
   getTask(input) {
     const taskId = input.taskId;
     const saved = detail(taskId);
-    const { draftPr } = saved;
     // The desktop handoff writes the receiving task's identity in its creation receipt.
     const dependencies = db
       .prepare(
@@ -408,22 +421,11 @@ const methods = {
       )
       .all(taskId, repository.id)
       .map((row) => ({ ...row, criteria: JSON.parse(String(row.criteria)) }));
-    const merge =
-      draftPr &&
-      db
-        .prepare(
-          `
-    SELECT json_extract(payload,'$.pr.mergedAt') AS mergedAt FROM events
-    WHERE task_id=? AND type='merged-pr-usage' AND json_extract(payload,'$.pr.url')=?
-    AND json_extract(payload,'$.pr.mergedAt') IS NOT NULL ORDER BY sequence DESC LIMIT 1
-  `,
-        )
-        .get(taskId, draftPr.url);
     return {
       ...saved,
       dependencies,
       prState: saved.linkedPr?.state ?? null,
-      mergedAt: saved.linkedPr?.state ? saved.linkedPr.mergedAt : (merge?.mergedAt ?? null),
+      mergedAt: saved.linkedPr?.mergedAt ?? null,
     };
   },
   taskImage(input) {
