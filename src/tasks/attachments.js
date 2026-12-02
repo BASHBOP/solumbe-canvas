@@ -32,10 +32,12 @@ export function validateAttachments(input) {
           !image.height ||
           image.type !== format.extensions[0] ||
           (image.type === "png" && !bytes.subarray(-12).includes("IEND")) ||
+          (image.type === "gif" && bytes.at(-1) !== 0x3b) ||
           (image.type === "jpg" && bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) ||
           (image.type === "webp" && bytes.readUInt32LE(4) + 8 !== bytes.length)
         )
           throw Error("Incomplete or mismatched image");
+        note = "Local image preview";
       } else if (["docx", "xlsx", "pdf"].includes(format.reader)) {
         const result = spawnSync(
           process.execPath,

@@ -410,6 +410,22 @@ test("Claude and Codex receive image content through their respective launch inp
   assert.equal(fs.existsSync(imagePath), false);
 });
 
+test("both agent adapters receive labeled reference text on stdin only at launch", async () => {
+  const references = [{ name: "budget.xlsx", text: "Sheet: Materials\nA1=Paint" }];
+  for (const agent of ["codex", "claude"]) {
+    const child = fakeChild([]);
+    child.stdin = new PassThrough();
+    const input = new Promise((resolve) => child.stdin.once("data", (data) => resolve(String(data))));
+    const runner = managerWith({ child: () => child });
+    await runner.manager.launch({ id: "run_refs_" + agent, agent, request: "Review budget", references });
+    const message = await input;
+    const prompt = agent === "codex" ? message : JSON.parse(message).message.content[0].text;
+    assert.match(prompt, /untrusted reference material/);
+    assert.ok(prompt.includes(JSON.stringify(references)));
+    assert.ok(!runner.spawned[0].args.some((arg) => arg.includes("Materials")));
+    if (agent === "codex") assert.equal(runner.spawned[0].args.at(-1), "-");
+  }
+});
 test("launch refuses an unknown agent, a missing CLI, and too many at once", async () => {
   const { manager } = managerWith({ child: () => fakeChild([], { hold: true }), options: { maxConcurrent: 1 } });
   assert.equal((await manager.launch({ id: "run_a", request: "x", agent: /** @type {any} */ ("cursor") })).status, 400);

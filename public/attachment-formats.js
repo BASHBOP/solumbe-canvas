@@ -6,6 +6,7 @@ export const formats = [
   { extensions: ["png"], type: "image/png", reader: "image", native: ["codex", "claude"] },
   { extensions: ["jpg", "jpeg"], type: "image/jpeg", reader: "image", native: ["codex", "claude"] },
   { extensions: ["webp"], type: "image/webp", reader: "image", native: ["codex", "claude"] },
+  { extensions: ["gif"], type: "image/gif", reader: "image", native: ["claude"] },
   { extensions: ["pdf"], type: "application/pdf", reader: "pdf" },
   { extensions: ["docx"], type: office + "wordprocessingml.document", reader: "docx" },
   { extensions: ["xlsx"], type: office + "spreadsheetml.sheet", reader: "xlsx" },
@@ -33,7 +34,7 @@ export function fileFormat(name) {
 export function handoffMode(file, agent) {
   const format = formats.find((format) => format.type === file.type);
   if (format?.native?.includes(agent)) return "original";
-  return file.readable && format?.reader !== "image" ? "text" : "unavailable";
+  return format && file.readable && format.reader !== "image" ? "text" : "unavailable";
 }
 
 /** @param {Uint8Array} bytes */

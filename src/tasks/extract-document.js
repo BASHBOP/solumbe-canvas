@@ -124,12 +124,13 @@ async function pdf(bytes) {
     verbosity: 0,
   }).promise;
   if (doc.numPages > 500) throw Error("Too many PDF pages");
+  const pageLabels = await doc.getPageLabels();
   const pages = [];
   for (let i = 1; i <= doc.numPages; i++) {
     const page = await doc.getPage(i);
     const content = await page.getTextContent();
     pages.push({
-      label: "Page " + i,
+      label: "Page " + i + (pageLabels?.[i - 1] && pageLabels[i - 1] !== String(i) ? " (" + pageLabels[i - 1] + ")" : ""),
       text: content.items
         .map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : " ") : ""))
         .join("")

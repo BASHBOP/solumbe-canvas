@@ -429,7 +429,14 @@ function renderTaskLaunch(actions, recommendation, disabled) {
       manifest.append(el("strong", null, "Files for " + (agentLabels[selector.value] ?? "next run")));
       for (const file of files) {
         const mode = handoffMode(file, selector.value);
-        const label = mode === "original" ? "Original image" : mode === "text" ? "Share text · " + file.note : "Cannot read · skipped · " + file.note;
+        const label =
+          mode === "original"
+            ? file.type === "image/gif"
+              ? "Original GIF · first frame"
+              : "Original image"
+            : mode === "text"
+              ? "Share text · " + file.note
+              : "Cannot read · skipped · " + file.note;
         manifest.append(el("div", null, file.name + " — " + label));
       }
     }
