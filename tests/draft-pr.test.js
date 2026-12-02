@@ -58,7 +58,9 @@ esac
       { mode: 0o755 },
     );
     process.env.PATH = bin + path.delimiter + oldPath;
-    server = createCanvasServer({ repo, agentManager: { worktree: () => repo, stopAll() {}, status: () => ({ enabled: true }) } });
+    const start = () =>
+      createCanvasServer({ repo, dataDir: path.join(tmp, "history"), agentManager: { worktree: () => repo, stopAll() {}, status: () => ({ enabled: true }) } });
+    server = start();
     const { url } = await server.listen({ port: 0 });
     const task = (await server.tasks.call("createTask", { request: "Add notes", criteria: ["Include notes"], mutationId: "new" })).task;
     const taskId = task.id;
@@ -169,6 +171,12 @@ esac
     assert.equal((await post("messages", { body: "Open Pr now" })).status, 200);
     assert.equal((await fingerprint(repo)).digest, checked.digest);
     assert.equal((await call("events", {})).events.filter((e) => e.type === "draft-pr-opened").length, 2);
+    await ui?.close();
+    ui = null;
+    const linked = (await call("getTask", {})).linkedPr;
+    await server.close();
+    server = start();
+    assert.deepEqual((await call("getTask", {})).linkedPr, linked);
   } finally {
     await ui?.close();
     await server?.close();

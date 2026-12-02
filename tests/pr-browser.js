@@ -18,9 +18,7 @@ export async function openPrBrowser(url) {
     close: () => browser.close(),
     async blockedDoubleClick() {
       const create = button("Open PR");
-      await create.waitFor({ state: "visible" });
-      const box = await create.boundingBox();
-      await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+      await create.dblclick();
       const pending = button("Opening PR…");
       await pending.waitFor();
       assert.ok(await pending.isDisabled());
@@ -54,7 +52,7 @@ export async function openPrBrowser(url) {
       ]) {
         await updateStatus(state);
         await button("Refresh PR status").click();
-        await page.getByText(label, { exact: false }).waitFor();
+        await page.locator("#pr-status").getByText(label, { exact: false }).waitFor();
         if (state === "MERGED") {
           const mergedTime = await page.evaluate(() => new Date("2026-01-01T10:00:00Z").toLocaleString());
           assert.ok((await page.locator("#pr-status").innerText()).includes(mergedTime));
