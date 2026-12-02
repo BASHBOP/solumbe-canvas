@@ -159,6 +159,28 @@ function detail(taskId) {
     .prepare("SELECT payload FROM events WHERE task_id=? AND run_id=? AND type='draft-pr-opened' ORDER BY sequence DESC LIMIT 1")
     .get(taskId, runs.at(-1)?.id ?? null);
   const draftPr = handoff ? JSON.parse(String(handoff.payload)) : null;
+  const linked = db.prepare("SELECT payload FROM events WHERE task_id=? AND type='draft-pr-opened' ORDER BY sequence DESC LIMIT 1").get(taskId);
+  const linkedPr = linked ? JSON.parse(String(linked.payload)) : null;
+  if (linkedPr) {
+    const status = db
+      .prepare("SELECT payload FROM events WHERE task_id=? AND type='pr-status' AND json_extract(payload,'$.url')=? ORDER BY sequence DESC LIMIT 1")
+      .get(taskId, linkedPr.url);
+    Object.assign(linkedPr, status ? JSON.parse(String(status.payload)) : {});
+    if (!linkedPr.state) {
+      // Older histories recorded GitHub's merge timestamp in PR usage receipts.
+      const receipt = db
+        .prepare(
+          `
+        SELECT created_at AS checkedAt, json_extract(payload,'$.pr.mergedAt') AS mergedAt
+        FROM events WHERE task_id=? AND type='merged-pr-usage'
+        AND json_extract(payload,'$.pr.url')=? AND json_extract(payload,'$.pr.mergedAt') IS NOT NULL
+        ORDER BY sequence DESC LIMIT 1
+      `,
+        )
+        .get(taskId, linkedPr.url);
+      if (receipt) Object.assign(linkedPr, receipt, { state: "MERGED" });
+    }
+  }
   const latest = runs.at(-1);
   const recoverable =
     task.state === "blocked" &&
@@ -171,8 +193,12 @@ function detail(taskId) {
     Boolean(latest.outcome?.worktree) &&
     (Boolean(recoverable) || (["review", "done"].includes(task.state) && latest.status === "succeeded"));
   return {
+    base: JSON.parse(
+      String(db.prepare("SELECT payload FROM events WHERE task_id=? AND type='task-base' ORDER BY sequence LIMIT 1").get(taskId)?.payload ?? "null"),
+    ),
     canOpenDraft,
     draftPr,
+    linkedPr,
     task,
     messages,
     attachments,
@@ -350,6 +376,27 @@ const methods = {
       return detail(task.id);
     });
   },
+  recordPrStatus(input) {
+    const saved = detail(input.taskId);
+    if (saved.linkedPr?.url === input.url && !(saved.linkedPr.attemptedAt > input.status.attemptedAt)) {
+      const prior = saved.linkedPr;
+      event(input.taskId, null, "pr-status", {
+        url: input.url,
+        repository: prior.repository,
+        number: prior.number,
+        state: prior.state,
+        isDraft: prior.isDraft,
+        mergedAt: prior.mergedAt,
+        checkedAt: prior.checkedAt,
+        error: null,
+        ...input.status,
+      });
+    }
+    return detail(input.taskId);
+  },
+  recordBase(input) {
+    event(input.taskId, input.runId, "task-base", input.base);
+  },
   recordDraft(input) {
     return transaction(() => {
       const saved = detail(input.taskId);
@@ -361,7 +408,6 @@ const methods = {
   getTask(input) {
     const taskId = input.taskId;
     const saved = detail(taskId);
-    const { draftPr } = saved;
     // The desktop handoff writes the receiving task's identity in its creation receipt.
     const dependencies = db
       .prepare(
@@ -375,18 +421,12 @@ const methods = {
       )
       .all(taskId, repository.id)
       .map((row) => ({ ...row, criteria: JSON.parse(String(row.criteria)) }));
-    const merge =
-      draftPr &&
-      db
-        .prepare(
-          `
-    SELECT json_extract(payload,'$.pr.mergedAt') AS mergedAt FROM events
-    WHERE task_id=? AND type='merged-pr-usage' AND json_extract(payload,'$.pr.url')=?
-    AND json_extract(payload,'$.pr.mergedAt') IS NOT NULL ORDER BY sequence DESC LIMIT 1
-  `,
-        )
-        .get(taskId, draftPr.url);
-    return { ...saved, dependencies, mergedAt: merge?.mergedAt ?? null };
+    return {
+      ...saved,
+      dependencies,
+      prState: saved.linkedPr?.state ?? null,
+      mergedAt: saved.linkedPr?.mergedAt ?? null,
+    };
   },
   taskImage(input) {
     const task = taskRow(input.taskId);

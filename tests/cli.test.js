@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
@@ -28,7 +30,17 @@ test("CLI rejects misspelled commands, missing values, conflicting modes and unr
 });
 
 test("terminal task appears in the running workspace and starts context preparation", async () => {
-  const server = createCanvasServer({ repo, offline: true });
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-cli-task-"));
+  const checkout = path.join(tmp, "checkout");
+  await fs.cp(repo, checkout, { recursive: true });
+  const git = (...args) => exec("git", args, { cwd: checkout });
+  await git("init", "-qb", "main");
+  await git("add", ".");
+  await git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+  await git("clone", "--bare", "-q", checkout, path.join(tmp, "upstream.git"));
+  await git("remote", "add", "origin", path.join(tmp, "upstream.git"));
+  const agentManager = { worktreeRoot: path.join(tmp, "trees"), status: () => ({ enabled: false }), stopAll() {} };
+  const server = createCanvasServer({ repo: checkout, offline: true, agentManager });
   try {
     const { port, url } = await server.listen({ port: 0 });
     const { stdout } = await cli("task", "--json", "explain session middleware", "--port", String(port));
@@ -40,5 +52,6 @@ test("terminal task appears in the running workspace and starts context preparat
     assert.equal(detail.runs[0].purpose, "context");
   } finally {
     await server.close();
+    await fs.rm(tmp, { recursive: true, force: true });
   }
 });

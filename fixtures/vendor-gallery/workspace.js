@@ -25,6 +25,9 @@ export async function galleryWorkspace() {
     execFileSync("git", ["init", "-q", cwd]);
     execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture", "--allow-empty"], { cwd });
   }
+  const origin = path.join(directory, "origin.git");
+  execFileSync("git", ["clone", "--bare", "-q", repo, origin]);
+  execFileSync("git", ["-C", repo, "remote", "add", "origin", origin]);
   execFileSync("git", ["worktree", "add", "-q", "--detach", tree], { cwd: repo });
   await fs.writeFile(path.join(tree, "gallery.css"), ".vendor-photo { object-fit: contain; }\n");
   const digest = (await fingerprint(tree)).digest;

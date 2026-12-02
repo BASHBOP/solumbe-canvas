@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { createCanvasServer } from "../src/server/index.js";
+import { openPrBrowser } from "./pr-browser.js";
 import { fingerprint } from "../src/tasks/fingerprint.js";
 
 test("review approval publishes a draft snapshot, recovers after push and preserves validation state", { skip: process.platform === "win32" }, async () => {
@@ -15,7 +16,7 @@ test("review approval publishes a draft snapshot, recovers after push and preser
   const bin = path.join(tmp, "bin");
   const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
   const oldPath = process.env.PATH;
-  let server;
+  let server, ui;
   try {
     await Promise.all([fs.mkdir(repo), fs.mkdir(bin)]);
     git("init", "-qb", "main");
@@ -40,19 +41,26 @@ exec "${realGit}" "$@"
 case "$1 $2" in
 "repo view") echo main ;;
 "pr list") if [ -e "${tmp}/response" ]; then cat "${tmp}/response"; else echo '[]'; fi ;;
+"pr view") cat "${tmp}/status" ;;
 "pr create")
+echo create >> "${tmp}/calls"
 test "$3" = --draft || exit 1
 if [ ! -e "${tmp}/attempt" ]; then touch "${tmp}/attempt"; exit 1; fi
 while [ "$1" != --body-file ]; do shift; done
 cp "$2" "${tmp}/body"
-echo 'https://github.com/test/task/pull/1' ;;
+oid=$("${realGit}" --git-dir="${bare}" for-each-ref --format='%(objectname)' refs/heads/solumbe/)
+echo "[{\\"url\\":\\"https://github.com/test/task/pull/1\\",\\"headRefOid\\":\\"$oid\\"}]" > "${tmp}/response"
+echo "timeout after provider accepted request" >&2
+exit 1 ;;
 *) exit 1 ;;
 esac
 `,
       { mode: 0o755 },
     );
     process.env.PATH = bin + path.delimiter + oldPath;
-    server = createCanvasServer({ repo, agentManager: { worktree: () => repo, stopAll() {}, status: () => ({ enabled: true }) } });
+    const start = () =>
+      createCanvasServer({ repo, dataDir: path.join(tmp, "history"), agentManager: { worktree: () => repo, stopAll() {}, status: () => ({ enabled: true }) } });
+    server = start();
     const { url } = await server.listen({ port: 0 });
     const task = (await server.tasks.call("createTask", { request: "Add notes", criteria: ["Include notes"], mutationId: "new" })).task;
     const taskId = task.id;
@@ -77,6 +85,10 @@ esac
     await assert.rejects(fs.stat(path.join(tmp, "attempt")), { code: "ENOENT" });
     const scripts = { lint: "node --version", typecheck: "node --version", test: 'node -e "process.exit(1)"' };
     await fs.writeFile(path.join(repo, "package.json"), JSON.stringify({ scripts }));
+    if (process.env.CANVAS_BROWSER_TESTS === "1") {
+      ui = await openPrBrowser(url);
+      await ui.blockedDoubleClick();
+    }
     const rejected = await post("draft-pr", {});
     assert.match((await rejected.json()).error, /npm run test failed/);
     assert.equal(git("--git-dir", bare, "branch", "--list", "solumbe/*"), "");
@@ -85,9 +97,53 @@ esac
     const checked = await fingerprint(repo);
     assert.equal((await post("messages", { body: "Approved" })).ok, false);
     assert.ok(await fs.stat(path.join(tmp, "attempt")));
-    const retry = await post("messages", { body: "Ok approved now open PR" });
+    // Advance the remote independently. An add/add conflict includes the task's uncommitted file.
+    const writer = path.join(tmp, "writer");
+    git("clone", "-q", bare, writer);
+    git("-C", writer, "config", "user.name", "Upstream fixture");
+    git("-C", writer, "config", "user.email", "upstream@example.invalid");
+    await fs.writeFile(path.join(writer, "notes.md"), "upstream");
+    git("-C", writer, "add", "notes.md");
+    git("-C", writer, "commit", "-qm", "upstream notes");
+    git("-C", writer, "push", "-q", "origin", "main");
+    const conflict = await (await post("draft-pr", {})).json();
+    assert.match(conflict.error, /conflicts with origin\/main[\s\S]+notes.md/);
+    assert.equal((await fs.readFile(path.join(tmp, "calls"), "utf8")).trim(), "create");
+    git("-C", writer, "revert", "--no-edit", "HEAD");
+    git("-C", writer, "push", "-q", "origin", "main");
+    const updateStatus = async (state) => {
+      if (!state) return fs.rm(path.join(tmp, "status"), { force: true });
+      await fs.writeFile(
+        path.join(tmp, "status"),
+        JSON.stringify({ state, isDraft: state === "OPEN", mergedAt: state === "MERGED" ? "2026-01-01T10:00:00Z" : null }),
+      );
+    };
+    const approve = () => post("messages", { body: "Ok approved now open PR" });
+    const [retry, concurrent] = ui ? await ui.retry(approve) : await Promise.all([post("draft-pr", {}), approve()]);
     const saved = await retry.json();
-    assert.equal(retry.status, 200, JSON.stringify(saved));
+    assert.equal(concurrent.status, 200, JSON.stringify(await concurrent.clone().json()));
+    assert.deepEqual((await concurrent.json()).draftPr, saved.draftPr);
+    assert.equal(saved.draftPr.repository, "test/task");
+    assert.equal(saved.draftPr.number, 1);
+    assert.equal((await fs.readFile(path.join(tmp, "calls"), "utf8")).trim(), "create\ncreate");
+    if (ui) await ui.verifyLinked(updateStatus);
+    await updateStatus(null);
+    const unknown = (await (await post("pr-status", {})).json()).linkedPr;
+    if (!ui) {
+      assert.ok(unknown.error);
+      assert.equal(unknown.state, undefined);
+    }
+    for (const state of ["OPEN", "MERGED", "OPEN", "CLOSED"]) {
+      await updateStatus(state);
+      const confirmed = (await (await post("pr-status", {})).json()).linkedPr;
+      assert.equal(confirmed.state, state);
+      assert.equal(Boolean(confirmed.mergedAt), state === "MERGED");
+      await updateStatus(null);
+      const failed = (await (await post("pr-status", {})).json()).linkedPr;
+      assert.equal(failed.state, state);
+      assert.equal(failed.checkedAt, confirmed.checkedAt);
+      assert.ok(failed.error);
+    }
     assert.equal(saved.task.state, "review");
     assert.equal(saved.runs.length, 2);
     assert.equal(saved.draftPr.url, "https://github.com/test/task/pull/1");
@@ -102,6 +158,8 @@ esac
     );
     assert.deepEqual((await (await post("draft-pr", {})).json()).draftPr, saved.draftPr);
     const nextContext = await call("beginRun", { version: detail.task.version, purpose: "context", runId: "next-context", input: {}, mutationId: "next" });
+    assert.equal(nextContext.linkedPr.state, "CLOSED");
+    assert.equal(nextContext.linkedPr.url, saved.draftPr.url);
     const retryContext = { snapshot: checked, commands: [] };
     const nextReady = await call("finishContext", { runId: nextContext.runs.at(-1).id, context: retryContext });
     await call("beginRun", { version: nextReady.task.version, purpose: "execution", runId: "retry", input: { context: retryContext }, mutationId: "retry" });
@@ -115,7 +173,14 @@ esac
     assert.equal((await post("messages", { body: "Open Pr now" })).status, 200);
     assert.equal((await fingerprint(repo)).digest, checked.digest);
     assert.equal((await call("events", {})).events.filter((e) => e.type === "draft-pr-opened").length, 2);
+    await ui?.close();
+    ui = null;
+    const linked = (await call("getTask", {})).linkedPr;
+    await server.close();
+    server = start();
+    assert.deepEqual((await call("getTask", {})).linkedPr, linked);
   } finally {
+    await ui?.close();
     await server?.close();
     process.env.PATH = oldPath;
     await fs.rm(tmp, { recursive: true, force: true });

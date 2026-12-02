@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { pullRequestChecks, runCheck } from "./checks.js";
+import { fetchBase } from "./task-base.js";
 import { fingerprint } from "./fingerprint.js";
 
 const exec = promisify(execFile);
@@ -27,9 +28,10 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
     return result.stdout.trim();
   }
   if ((await command("git", ["symbolic-ref", "--short", "HEAD"])) !== "canvas/" + workspaceId) throw new Error("The task worktree branch changed.");
-  const remote = githubRepo(await command("git", ["remote", "get-url", "origin"]));
-  if (githubRepo(await command("git", ["remote", "get-url", "--push", "--all", "origin"])) !== remote)
-    throw new Error("Origin has a different push destination.");
+  const gitRemote = detail.base?.remote ?? "origin";
+  const remote = githubRepo(await command("git", ["remote", "get-url", gitRemote]));
+  if (githubRepo(await command("git", ["remote", "get-url", "--push", "--all", gitRemote])) !== remote)
+    throw new Error(gitRemote + " has a different push destination.");
   const snapshot = await fingerprint(repo);
   if (detail.task.state === "blocked" && snapshot.digest !== run.input.context.snapshot.digest)
     throw new Error("The failed run changed the worktree. Review the new changes before opening a draft PR.");
@@ -42,13 +44,12 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
   }
   await checkApproval();
   if ((await fingerprint(repo)).digest !== snapshot.digest) throw new Error("PR blocked: worktree changed during checks. Review the changes and retry.");
-  const base = await command("gh", ["repo", "view", remote, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
-  await command("git", ["fetch", "--no-tags", "origin", "refs/heads/" + base]);
-  const baseHead = await command("git", ["rev-parse", "FETCH_HEAD"]);
+  const base = detail.base?.branch ?? (await command("gh", ["repo", "view", remote, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]));
+  const baseHead = await fetchBase(repo, gitRemote, base);
   const firstRun = detail.runs.find((/** @type {any} */ item) => item.purpose === "execution" && item.outcome?.worktree);
-  const startingHead = firstRun?.input?.context?.snapshot?.head ?? snapshot.head;
+  const startingHead = detail.base?.commit ?? firstRun?.input?.context?.snapshot?.head ?? snapshot.head;
   if ((await command("git", ["merge-base", baseHead, startingHead])) !== startingHead)
-    throw new Error("The task started from commits outside the GitHub default branch. Choose the intended base manually.");
+    throw new Error("The task starting commit is outside " + gitRemote + "/" + base + ". Review the base before publishing.");
   const branch = "solumbe/" + workspaceId + "-" + snapshot.digest.slice(0, 16);
   if (detail.task.state === "blocked") reports.push("", "The latest agent run failed. Its starting worktree snapshot was preserved.");
   reports.push("", "## Outstanding findings");
@@ -75,27 +76,40 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
       tree === (await command("git", ["rev-parse", "HEAD^{tree}"]))
         ? snapshot.head
         : await command("git", ["commit-tree", tree, "-p", snapshot.head, "-m", detail.task.title], env);
+    try {
+      await command("git", ["merge-tree", "--write-tree", "--name-only", baseHead, commit]);
+    } catch (error) {
+      const problem = /** @type {any} */ (error);
+      if (problem.code !== 1) throw error;
+      throw new Error("PR blocked: conflicts with " + gitRemote + "/" + base + " at " + baseHead + ".\n" + problem.stdout.trim());
+    }
     // Another attempt can review the same tree with a different end time. Reuse
     // the published snapshot only when both its contents and its parent agree.
     const ref = "refs/heads/" + branch;
-    const published = await command("git", ["ls-remote", "--heads", "origin", ref]);
+    const published = await command("git", ["ls-remote", "--heads", gitRemote, ref]);
     if (published && published.split(/\s/)[0] !== commit) {
-      await command("git", ["fetch", "--no-tags", "origin", ref]);
-      const [oid, parents, remoteTree] = (await command("git", ["show", "-s", "--format=%H|%P|%T", "FETCH_HEAD"])).split("|");
+      await command("git", ["fetch", "--no-tags", gitRemote, ref]);
+      const [oid, parents, remoteTree] = (await command("git", ["show", "-s", "--format=%H|%P|%T", published.split(/\s/)[0]])).split("|");
       if (parents !== snapshot.head || remoteTree !== tree) throw new Error("The published branch changed. Review it before retrying.");
       commit = oid;
     }
     if ((await fingerprint(repo)).digest !== snapshot.digest) throw new Error("Worktree changed during review. Review the changes and approve again.");
     await checkApproval();
-    const existing = JSON.parse(
-      await command("gh", ["pr", "list", "--repo", remote, "--head", branch, "--base", base, "--state", "all", "--json", "url,headRefOid,state,isDraft"]),
-    );
-    const previous = existing.find((/** @type {any} */ item) => item.headRefOid === commit);
-    if (previous) {
-      if (previous.state !== "OPEN" || !previous.isDraft)
-        throw new Error("This snapshot already has a " + previous.state.toLowerCase() + " pull request: " + previous.url);
-      return { url: previous.url, commit, branch };
+    /** @param {string} url */
+    function linked(url) {
+      const identity = prIdentity(url);
+      if (identity.repository.toLowerCase() !== remote.toLowerCase()) throw new Error("GitHub returned a different repository.");
+      return { ...identity, url, commit, branch, base };
     }
+    async function findExisting() {
+      const pulls = JSON.parse(
+        await command("gh", ["pr", "list", "--repo", remote, "--head", branch, "--base", base, "--state", "all", "--json", "url,headRefOid,isCrossRepository"]),
+      );
+      const match = pulls.find((/** @type {any} */ item) => !item.isCrossRepository && item.headRefOid === commit);
+      return match ? linked(match.url) : null;
+    }
+    const existing = await findExisting();
+    if (existing) return existing;
     const body = path.join(tmp, "body.md");
     const markdown = ["## Task", detail.task.title, ...detail.task.criteria.map((/** @type {string} */ item) => "- " + item), "", ...reports].join("\n");
     const limit = 64000;
@@ -104,36 +118,57 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
       markdown.length <= limit ? markdown : markdown.slice(0, limit) + "\n\nAdditional findings omitted to fit the GitHub description limit.",
     );
     await checkApproval();
-    await command("git", ["push", "origin", commit + ":refs/heads/" + branch]);
+    await command("git", ["push", gitRemote, commit + ":refs/heads/" + branch]);
     await checkApproval();
-    const url = await command("gh", [
-      "pr",
-      "create",
-      "--draft",
-      "--repo",
-      remote,
-      "--base",
-      base,
-      "--head",
-      branch,
-      "--title",
-      detail.task.title,
-      "--body-file",
-      body,
-    ]);
-    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url))
-      throw new Error("GitHub did not return a pull request URL. Retry to recover the draft.");
-    return { url, commit, branch };
+    try {
+      const url = await command("gh", [
+        "pr",
+        "create",
+        "--draft",
+        "--repo",
+        remote,
+        "--base",
+        base,
+        "--head",
+        branch,
+        "--title",
+        detail.task.title,
+        "--body-file",
+        body,
+      ]);
+      return linked(url);
+    } catch (error) {
+      const recovered = await findExisting();
+      if (recovered) return recovered;
+      throw error;
+    }
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
 }
 
 /** @param {string} url */
+export function prIdentity(url) {
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/.exec(url);
+  if (!match) throw new Error("GitHub did not return a pull request URL.");
+  return { repository: match[1], number: Number(match[2]) };
+}
+
+/** @param {string} url */
 export async function readPrState(url) {
-  const { stdout } = await exec("gh", ["pr", "view", url, "--json", "url,state,mergedAt"], {
-    timeout: 5000,
+  const { repository, number } = prIdentity(url);
+  const { stdout } = await exec("gh", ["pr", "view", String(number), "--repo", repository, "--json", "state,isDraft,mergedAt"], {
+    timeout: 15000,
     env: { ...process.env, GH_PROMPT_DISABLED: "1" },
   });
-  return JSON.parse(stdout);
+  const { state, isDraft, mergedAt } = JSON.parse(stdout);
+  if (!["OPEN", "CLOSED", "MERGED"].includes(state)) throw new Error("GitHub returned an unknown PR state.");
+  return {
+    repository,
+    number,
+    state,
+    isDraft: state === "OPEN" && isDraft === true,
+    mergedAt: state === "MERGED" ? mergedAt : null,
+    checkedAt: new Date().toISOString(),
+  };
 }

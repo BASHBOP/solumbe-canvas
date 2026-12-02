@@ -106,7 +106,11 @@ export function createCanvasServer(options = {}) {
   agents = options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo }) : null);
   const watcher = createTestWatcher(repo, tasks, () => agents?.status().available ?? {});
   // Read-only views of the repository and of each launched run's worktree.
-  const workspace = createWorkspace({ repo, worktree: (id) => agents?.worktree?.(id) ?? null, worktrees: () => agents?.worktrees?.() ?? [] });
+  const workspace = createWorkspace({
+    repo,
+    worktree: (id) => agents?.worktree?.(id) ?? tasks.contextWorktree(id),
+    worktrees: () => agents?.worktrees?.() ?? [],
+  });
   /** Off unless asked for, and never on without agents. */
   const auto = { on: Boolean(options.autoLaunch && agents), launched: 0, skipped: 0, refused: 0 };
   /** @type {Map<string, { request: string, source: string, pick: any, context: any, earlier: string[], session: { id: string, transcript: string }|null }>} run id -> what a launch needs */
@@ -333,9 +337,10 @@ export function createCanvasServer(options = {}) {
         else if (url.pathname === "/storage" && req.method === "POST" && body.action === "backup") result = await tasks.call("backup", body);
         else if (url.pathname === "/storage" && req.method === "POST" && body.action === "export") result = await tasks.call("exportHistory");
         else {
-          const match = /^\/tasks\/(task_[\w-]+)(?:\/(end|messages|prepare|launch|cancel|events|draft-pr|validate|accept|accept-analysis|reopen))?$/.exec(
-            url.pathname,
-          );
+          const match =
+            /^\/tasks\/(task_[\w-]+)(?:\/(end|messages|prepare|launch|cancel|events|draft-pr|pr-status|validate|accept|accept-analysis|reopen))?$/.exec(
+              url.pathname,
+            );
           if (!match) return sendJson(res, 404, { ok: false, error: "Unknown task endpoint" });
           const [, taskId, action] = match;
           const input = { ...body, taskId };
@@ -344,6 +349,7 @@ export function createCanvasServer(options = {}) {
           else if (!action && req.method === "DELETE") result = await tasks.removeFromActive({ ...input, action: "delete" });
           else if (action === "end" && req.method === "POST") result = await tasks.removeFromActive({ ...input, action });
           else if (action === "draft-pr" && req.method === "POST") result = await tasks.draftPr(input);
+          else if (action === "pr-status" && req.method === "POST") result = await tasks.refreshPr(input);
           else if (action === "messages" && req.method === "POST") result = await tasks.message(input);
           else if (action === "prepare" && req.method === "POST") result = await tasks.prepare(input);
           else if (action === "launch" && req.method === "POST") result = await tasks.launch(input);

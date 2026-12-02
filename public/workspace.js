@@ -19,6 +19,8 @@ let eventCursor = 0;
 let pollingTasks = false;
 let busyTask = false;
 let checkingTask = null;
+const publishingTasks = new Set();
+const refreshingPrs = new Set();
 let restoringTask = Boolean(pref.get("workspace-task"));
 let storage = null;
 const phases = {
@@ -94,7 +96,7 @@ async function post(url, body, method = "POST") {
 function root(run = currentRun()) {
   if (run?.task) {
     const execution = [...run.detail.runs].reverse().find((item) => item.purpose === "execution" && item.outcome?.worktree);
-    return execution?.outcome.workspaceId ?? execution?.id ?? "repo";
+    return execution?.outcome.workspaceId ?? execution?.id ?? run.detail.base?.workspaceId ?? "repo";
   }
   return run?.agent?.worktree ? run.id : "repo";
 }
@@ -170,9 +172,24 @@ async function pick(id) {
       if (selected !== id) return;
       taskDetail = detail;
       render();
+      if (detail.linkedPr) void refreshPr(id);
     } catch (problem) {
       error(problem.message);
     }
+  }
+}
+
+async function refreshPr(id) {
+  if (refreshingPrs.has(id)) return;
+  refreshingPrs.add(id);
+  try {
+    const detail = await post(`/tasks/${id}/pr-status`, {});
+    if (selected === id) taskDetail = detail;
+  } catch (problem) {
+    if (selected === id) error(problem.message);
+  } finally {
+    refreshingPrs.delete(id);
+    if (selected === id) render();
   }
 }
 
@@ -345,6 +362,10 @@ async function taskAction(action, values = {}, method = "POST") {
   const taskId = selected;
   const task = currentRun()?.task;
   if (!task) return;
+  if (action === "draft-pr") {
+    if (publishingTasks.has(taskId) || currentRun()?.detail?.draftPr) return;
+    publishingTasks.add(taskId);
+  }
   busyTask = true;
   if (action === "validate" || action === "draft-pr") checkingTask = taskId;
   error("");
@@ -361,12 +382,14 @@ async function taskAction(action, values = {}, method = "POST") {
       tasks.set(taskId, result.task);
     }
     await refreshTasks(true);
+    if (action === "draft-pr" && result.linkedPr) void refreshPr(taskId);
     return result;
   } catch (problem) {
     await refreshTasks(true);
     error(problem.message);
     throw problem;
   } finally {
+    if (action === "draft-pr") publishingTasks.delete(taskId);
     busyTask = false;
     if (checkingTask === taskId) checkingTask = null;
     render();
@@ -446,13 +469,7 @@ function renderEvidence(run) {
   statuses.hidden = panel.hidden;
   if (panel.hidden) return;
   const { detail } = run;
-  const pr = detail.mergedAt
-    ? "PR merged"
-    : detail.prState
-      ? "PR " + detail.prState.toLowerCase()
-      : detail.draftPr
-        ? "PR recorded · merge unverified"
-        : "PR status unknown";
+  const pr = detail.linkedPr ? "PR " + prStatusLabel(detail.linkedPr) : "PR status unknown";
   const labels = [run.task.state === "done" ? "Accepted" : "Awaiting acceptance", pr, "Release readiness unverified"];
   if (statuses.textContent !== labels.join(" · ")) {
     statuses.replaceChildren(...labels.map((label, i) => el("span", null, (i ? " · " : "") + label)));
@@ -555,9 +572,37 @@ byId("task-pipeline").onclick = () => showPipeline(false);
 byId("task-replay").onclick = () => showPipeline(true);
 byId("pipeline-dialog").onclose = () => window.clearInterval(replayTimer);
 
+function prStatusLabel(pr) {
+  return { OPEN: pr.isDraft ? "Open (Draft)" : "Open", CLOSED: "Closed without merging", MERGED: "Merged" }[pr.state] ?? "Unknown";
+}
+
+function renderPrStatus(pr, taskId) {
+  const host = byId("pr-status");
+  host.hidden = !pr;
+  host.replaceChildren();
+  if (pr) {
+    const label = ["GitHub · " + prStatusLabel(pr)];
+    if (pr.mergedAt) label.push("Merged " + new Date(pr.mergedAt).toLocaleString());
+    if (pr.error) label.push("Refresh failed at " + new Date(pr.attemptedAt).toLocaleString() + ": " + pr.error);
+    if (pr.checkedAt) label.push("Last confirmed " + new Date(pr.checkedAt).toLocaleString());
+    const link = el("a", "published-pr", "View PR");
+    link.href = pr.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    host.append(
+      el("span", "", label.join(" · ")),
+      link,
+      button("Refresh PR status", () => refreshPr(taskId)),
+    );
+  }
+}
+
 function renderHeader(run) {
+  renderPrStatus(run.detail?.linkedPr, run.task?.id);
   byId("request-title").textContent = run.task?.title ?? run.request;
   byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
+  const base = run.detail?.base;
+  if (base) byId("request-source").textContent = "Started from " + base.remote + "/" + base.branch + " · " + base.commit;
   byId("request-source").hidden = !byId("request-source").textContent;
   byId("task-options-open").hidden = !run.task;
   const statusText = status(run);
@@ -617,17 +662,14 @@ function renderHeader(run) {
     else if (!task.archivedAt && task.state === "ready" && !run.detail.runs.some((item) => item.purpose === "execution"))
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
-    if (run.detail?.canOpenDraft) {
+    for (const node of actions.querySelectorAll("button")) node.disabled ||= (busyTask && task.state !== "running") || storage?.healthy === false;
+    if (run.detail?.canOpenDraft && !run.detail.draftPr) {
       actions.querySelector("button.primary")?.classList.remove("primary");
-      if (run.detail.draftPr) {
-        const link = el("a", "published-pr", "View PR");
-        link.href = run.detail.draftPr.url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        actions.append(link);
-      } else actions.append(button("Open PR", () => runTaskAction("draft-pr"), "primary"));
+      const pending = publishingTasks.has(task.id);
+      const create = button(pending ? "Opening PR…" : "Open PR", () => runTaskAction("draft-pr"), "primary");
+      create.disabled = pending || busyTask || storage?.healthy === false;
+      actions.append(create);
     }
-    for (const node of actions.querySelectorAll("button")) node.disabled = (busyTask && task.state !== "running") || storage?.healthy === false;
     return;
   }
   if (run.agent && !terminal.includes(run.agent.phase)) {
