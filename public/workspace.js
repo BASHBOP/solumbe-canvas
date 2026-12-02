@@ -20,6 +20,7 @@ let pollingTasks = false;
 let busyTask = false;
 let checkingTask = null;
 const publishingTasks = new Set();
+const refreshingPrs = new Set();
 let restoringTask = Boolean(pref.get("workspace-task"));
 let storage = null;
 const phases = {
@@ -171,9 +172,24 @@ async function pick(id) {
       if (selected !== id) return;
       taskDetail = detail;
       render();
+      if (detail.linkedPr) void refreshPr(id);
     } catch (problem) {
       error(problem.message);
     }
+  }
+}
+
+async function refreshPr(id) {
+  if (refreshingPrs.has(id)) return;
+  refreshingPrs.add(id);
+  try {
+    const detail = await post(`/tasks/${id}/pr-status`, {});
+    if (selected === id) taskDetail = detail;
+  } catch (problem) {
+    if (selected === id) error(problem.message);
+  } finally {
+    refreshingPrs.delete(id);
+    if (selected === id) render();
   }
 }
 
@@ -366,6 +382,7 @@ async function taskAction(action, values = {}, method = "POST") {
       tasks.set(taskId, result.task);
     }
     await refreshTasks(true);
+    if (action === "draft-pr" && result.linkedPr) void refreshPr(taskId);
     return result;
   } catch (problem) {
     await refreshTasks(true);
@@ -485,13 +502,7 @@ function renderEvidence(run) {
     open.append(row);
   }
   if (open.childElementCount === 1) open.append(el("p", null, checks.passed ? "No blockers recorded" : "Current project verification is incomplete"));
-  const pr = detail.mergedAt
-    ? "PR merged"
-    : detail.prState
-      ? "PR " + detail.prState.toLowerCase()
-      : detail.draftPr
-        ? "PR recorded · merge unverified"
-        : "PR status unknown";
+  const pr = detail.linkedPr ? "PR " + prStatusLabel(detail.linkedPr) : "PR status unknown";
   section("Decision and next step", [
     (run.task.state === "done" ? "Accepted" : "Awaiting acceptance") + " · " + pr,
     "Release readiness unverified",
@@ -557,7 +568,33 @@ byId("task-pipeline").onclick = () => showPipeline(false);
 byId("task-replay").onclick = () => showPipeline(true);
 byId("pipeline-dialog").onclose = () => window.clearInterval(replayTimer);
 
+function prStatusLabel(pr) {
+  return { OPEN: pr.isDraft ? "Open (Draft)" : "Open", CLOSED: "Closed without merging", MERGED: "Merged" }[pr.state] ?? "Unknown";
+}
+
+function renderPrStatus(pr, taskId) {
+  const host = byId("pr-status");
+  host.hidden = !pr;
+  host.replaceChildren();
+  if (pr) {
+    const label = ["GitHub · " + prStatusLabel(pr)];
+    if (pr.mergedAt) label.push("Merged " + new Date(pr.mergedAt).toLocaleString());
+    if (pr.error) label.push("Refresh failed at " + new Date(pr.attemptedAt).toLocaleString() + ": " + pr.error);
+    if (pr.checkedAt) label.push("Last confirmed " + new Date(pr.checkedAt).toLocaleString());
+    const link = el("a", "published-pr", "View PR");
+    link.href = pr.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    host.append(
+      el("span", "", label.join(" · ")),
+      link,
+      button("Refresh PR status", () => refreshPr(taskId)),
+    );
+  }
+}
+
 function renderHeader(run) {
+  renderPrStatus(run.detail?.linkedPr, run.task?.id);
   byId("request-title").textContent = run.task?.title ?? run.request;
   byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
   const base = run.detail?.base;
@@ -627,13 +664,6 @@ function renderHeader(run) {
       const create = button(pending ? "Opening PR…" : "Open PR", () => runTaskAction("draft-pr"), "primary");
       create.disabled = pending || busyTask || storage?.healthy === false;
       actions.append(create);
-    }
-    if (run.detail?.draftPr) {
-      const link = el("a", "published-pr", "View PR");
-      link.href = run.detail.draftPr.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      actions.append(link);
     }
     return;
   }

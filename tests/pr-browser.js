@@ -36,13 +36,34 @@ export async function openPrBrowser(url) {
       await received;
       return Promise.all([response, concurrent()]);
     },
-    async verifyLinked() {
+    async verifyLinked(updateStatus) {
+      await page.getByText(/GitHub · Unknown.*Refresh failed/s).waitFor();
+      await updateStatus("OPEN");
+      await page.reload();
+      await page.getByText(/GitHub · Open \(Draft\)/).waitFor();
       const before = submissions;
       const popup = context.waitForEvent("page");
       await page.getByRole("link", { name: "View PR" }).click();
       await (await popup).waitForLoadState();
       assert.equal(context.pages().length, 2);
       assert.equal(submissions, before);
+      for (const [state, label] of [
+        ["MERGED", "GitHub · Merged"],
+        ["OPEN", "GitHub · Open (Draft)"],
+        ["CLOSED", "Closed without merging"],
+      ]) {
+        await updateStatus(state);
+        await button("Refresh PR status").click();
+        await page.getByText(label, { exact: false }).waitFor();
+        if (state === "MERGED") {
+          const mergedTime = await page.evaluate(() => new Date("2026-01-01T10:00:00Z").toLocaleString());
+          assert.ok((await page.locator("#pr-status").innerText()).includes(mergedTime));
+          assert.match(await page.locator("#request-status").innerText(), /Ready to review/);
+        }
+      }
+      await updateStatus(null);
+      await button("Refresh PR status").click();
+      await page.getByText(/Closed without merging.*Refresh failed.*Last confirmed/s).waitFor();
     },
   };
 }

@@ -148,17 +148,27 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
 }
 
 /** @param {string} url */
-export async function readPrState(url) {
-  const { stdout } = await exec("gh", ["pr", "view", url, "--json", "url,state,mergedAt"], {
-    timeout: 5000,
-    env: { ...process.env, GH_PROMPT_DISABLED: "1" },
-  });
-  return JSON.parse(stdout);
-}
-
-/** @param {string} url */
 export function prIdentity(url) {
   const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/.exec(url);
   if (!match) throw new Error("GitHub did not return a pull request URL.");
   return { repository: match[1], number: Number(match[2]) };
+}
+
+/** @param {string} url */
+export async function readPrState(url) {
+  const { repository, number } = prIdentity(url);
+  const { stdout } = await exec("gh", ["pr", "view", String(number), "--repo", repository, "--json", "state,isDraft,mergedAt"], {
+    timeout: 15000,
+    env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+  });
+  const { state, isDraft, mergedAt } = JSON.parse(stdout);
+  if (!["OPEN", "CLOSED", "MERGED"].includes(state)) throw new Error("GitHub returned an unknown PR state.");
+  return {
+    repository,
+    number,
+    state,
+    isDraft: state === "OPEN" && isDraft === true,
+    mergedAt: state === "MERGED" ? mergedAt : null,
+    checkedAt: new Date().toISOString(),
+  };
 }

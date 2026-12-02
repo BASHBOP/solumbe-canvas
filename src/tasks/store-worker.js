@@ -159,6 +159,14 @@ function detail(taskId) {
     .prepare("SELECT payload FROM events WHERE task_id=? AND run_id=? AND type='draft-pr-opened' ORDER BY sequence DESC LIMIT 1")
     .get(taskId, runs.at(-1)?.id ?? null);
   const draftPr = handoff ? JSON.parse(String(handoff.payload)) : null;
+  const linked = db.prepare("SELECT payload FROM events WHERE task_id=? AND type='draft-pr-opened' ORDER BY sequence DESC LIMIT 1").get(taskId);
+  const linkedPr = linked ? JSON.parse(String(linked.payload)) : null;
+  if (linkedPr) {
+    const status = db
+      .prepare("SELECT payload FROM events WHERE task_id=? AND type='pr-status' AND json_extract(payload,'$.url')=? ORDER BY sequence DESC LIMIT 1")
+      .get(taskId, linkedPr.url);
+    Object.assign(linkedPr, status ? JSON.parse(String(status.payload)) : {});
+  }
   const latest = runs.at(-1);
   const recoverable =
     task.state === "blocked" &&
@@ -176,6 +184,7 @@ function detail(taskId) {
     ),
     canOpenDraft,
     draftPr,
+    linkedPr,
     task,
     messages,
     attachments,
@@ -353,6 +362,24 @@ const methods = {
       return detail(task.id);
     });
   },
+  recordPrStatus(input) {
+    const saved = detail(input.taskId);
+    if (saved.linkedPr?.url === input.url && !(saved.linkedPr.attemptedAt > input.status.attemptedAt)) {
+      const prior = saved.linkedPr;
+      event(input.taskId, null, "pr-status", {
+        url: input.url,
+        repository: prior.repository,
+        number: prior.number,
+        state: prior.state,
+        isDraft: prior.isDraft,
+        mergedAt: prior.mergedAt,
+        checkedAt: prior.checkedAt,
+        error: null,
+        ...input.status,
+      });
+    }
+    return detail(input.taskId);
+  },
   recordBase(input) {
     event(input.taskId, input.runId, "task-base", input.base);
   },
@@ -392,7 +419,12 @@ const methods = {
   `,
         )
         .get(taskId, draftPr.url);
-    return { ...saved, dependencies, mergedAt: merge?.mergedAt ?? null };
+    return {
+      ...saved,
+      dependencies,
+      prState: saved.linkedPr?.state ?? null,
+      mergedAt: saved.linkedPr?.state ? saved.linkedPr.mergedAt : (merge?.mergedAt ?? null),
+    };
   },
   taskImage(input) {
     const task = taskRow(input.taskId);

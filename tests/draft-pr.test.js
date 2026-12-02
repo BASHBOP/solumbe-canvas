@@ -41,6 +41,7 @@ exec "${realGit}" "$@"
 case "$1 $2" in
 "repo view") echo main ;;
 "pr list") if [ -e "${tmp}/response" ]; then cat "${tmp}/response"; else echo '[]'; fi ;;
+"pr view") cat "${tmp}/status" ;;
 "pr create")
 echo create >> "${tmp}/calls"
 test "$3" = --draft || exit 1
@@ -106,6 +107,13 @@ esac
     assert.equal((await fs.readFile(path.join(tmp, "calls"), "utf8")).trim(), "create");
     git("-C", writer, "revert", "--no-edit", "HEAD");
     git("-C", writer, "push", "-q", "origin", "main");
+    const updateStatus = async (state) => {
+      if (!state) return fs.rm(path.join(tmp, "status"), { force: true });
+      await fs.writeFile(
+        path.join(tmp, "status"),
+        JSON.stringify({ state, isDraft: state === "OPEN", mergedAt: state === "MERGED" ? "2026-01-01T10:00:00Z" : null }),
+      );
+    };
     const approve = () => post("messages", { body: "Ok approved now open PR" });
     const [retry, concurrent] = ui ? await ui.retry(approve) : await Promise.all([post("draft-pr", {}), approve()]);
     const saved = await retry.json();
@@ -114,7 +122,24 @@ esac
     assert.equal(saved.draftPr.repository, "test/task");
     assert.equal(saved.draftPr.number, 1);
     assert.equal((await fs.readFile(path.join(tmp, "calls"), "utf8")).trim(), "create\ncreate");
-    if (ui) await ui.verifyLinked();
+    if (ui) await ui.verifyLinked(updateStatus);
+    await updateStatus(null);
+    const unknown = (await (await post("pr-status", {})).json()).linkedPr;
+    if (!ui) {
+      assert.ok(unknown.error);
+      assert.equal(unknown.state, undefined);
+    }
+    for (const state of ["OPEN", "MERGED", "OPEN", "CLOSED"]) {
+      await updateStatus(state);
+      const confirmed = (await (await post("pr-status", {})).json()).linkedPr;
+      assert.equal(confirmed.state, state);
+      assert.equal(Boolean(confirmed.mergedAt), state === "MERGED");
+      await updateStatus(null);
+      const failed = (await (await post("pr-status", {})).json()).linkedPr;
+      assert.equal(failed.state, state);
+      assert.equal(failed.checkedAt, confirmed.checkedAt);
+      assert.ok(failed.error);
+    }
     assert.equal(saved.task.state, "review");
     assert.equal(saved.runs.length, 2);
     assert.equal(saved.draftPr.url, "https://github.com/test/task/pull/1");
@@ -129,6 +154,8 @@ esac
     );
     assert.deepEqual((await (await post("draft-pr", {})).json()).draftPr, saved.draftPr);
     const nextContext = await call("beginRun", { version: detail.task.version, purpose: "context", runId: "next-context", input: {}, mutationId: "next" });
+    assert.equal(nextContext.linkedPr.state, "CLOSED");
+    assert.equal(nextContext.linkedPr.url, saved.draftPr.url);
     const retryContext = { snapshot: checked, commands: [] };
     const nextReady = await call("finishContext", { runId: nextContext.runs.at(-1).id, context: retryContext });
     await call("beginRun", { version: nextReady.task.version, purpose: "execution", runId: "retry", input: { context: retryContext }, mutationId: "retry" });
