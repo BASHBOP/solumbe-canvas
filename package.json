@@ -58,6 +58,7 @@
     "@types/node": "^26.6.2",
     "@types/yauzl": "^3.4.0",
     "eslint": "^9.39.5",
+    "playwright-core": "^1.65.2",
     "prettier": "^3.9.8",
     "typescript": "^6.0.3"
   }
