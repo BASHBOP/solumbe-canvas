@@ -85,6 +85,17 @@ esac
     const checked = await fingerprint(repo);
     assert.equal((await post("messages", { body: "Approved" })).ok, false);
     assert.ok(await fs.stat(path.join(tmp, "attempt")));
+    // Advance the remote independently. An add/add conflict includes the task's uncommitted file.
+    const writer = path.join(tmp, "writer");
+    git("clone", "-q", bare, writer);
+    await fs.writeFile(path.join(writer, "notes.md"), "upstream");
+    git("-C", writer, "add", "notes.md");
+    git("-C", writer, "commit", "-qm", "upstream notes");
+    git("-C", writer, "push", "-q", "origin", "main");
+    const conflict = await (await post("draft-pr", {})).json();
+    assert.match(conflict.error, /conflicts with origin\/main[\s\S]+notes.md/);
+    git("-C", writer, "revert", "--no-edit", "HEAD");
+    git("-C", writer, "push", "-q", "origin", "main");
     const retry = await post("messages", { body: "Ok approved now open PR" });
     const saved = await retry.json();
     assert.equal(retry.status, 200, JSON.stringify(saved));

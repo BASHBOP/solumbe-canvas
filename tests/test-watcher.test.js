@@ -14,7 +14,7 @@ test(
   async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-watcher-"));
     const repo = path.join(tmp, "repo");
-    const tree = path.join(tmp, "repair");
+
     const bare = path.join(tmp, "remote.git");
     const bin = path.join(tmp, "bin");
     const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
@@ -34,7 +34,7 @@ test(
       await fs.writeFile(path.join(repo, "test.cjs"), "require('node:assert').equal(require('./impl.cjs'), 42);");
       git("add", ".");
       git("commit", "-qm", "passing tests");
-      git("init", "--bare", "-q", bare);
+      git("init", "--bare", "-qb", "main", bare);
       git("remote", "add", "origin", "https://github.com/test/task.git");
       // Keep GitHub's advertised URL while sending network operations to a local bare repository.
       const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
@@ -64,13 +64,14 @@ esac`,
         agentManager: {
           status: () => ({ available: { codex: true, claude: false } }),
           stopAll() {},
-          worktree: () => tree,
-          async launch({ id, agent, baseCommit }) {
+          worktreeRoot: tmp,
+          worktree: (id) => path.join(tmp, id),
+          async launch({ id, agent, workspaceId }) {
             launches++;
             assert.equal(agent, "codex");
-            git("worktree", "add", "-qb", "canvas/" + id, tree, baseCommit);
+            const tree = path.join(tmp, workspaceId);
             await fs.writeFile(path.join(tree, "impl.cjs"), "module.exports = 42;");
-            server.tasks.bus.publish({ id, stage: "agent", data: { phase: "done", worktree: tree } });
+            server.tasks.bus.publish({ id, stage: "agent", data: { phase: "done", workspaceId, worktree: tree } });
             return { ok: true };
           },
         },

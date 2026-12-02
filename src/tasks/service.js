@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 
 import { runPipeline } from "../pipeline.js";
 import { publishDraft, readPrState } from "./draft-pr.js";
+import { startWorkspace } from "./task-base.js";
 import { fingerprint } from "./fingerprint.js";
 import { runCheck } from "./checks.js";
 import { createTaskStore } from "./store.js";
@@ -15,6 +16,8 @@ export function createTaskService(options) {
   const owned = new Set();
   /** @type {Map<string, Promise<void>>} */
   const writes = new Map();
+  /** @type {Map<string,string>} Context worktrees accessible with agent launching disabled. */
+  const contextTrees = new Map();
   /** @type {Set<Promise<unknown>>} */
   const jobs = new Set();
   /** @type {string|null} */
@@ -33,7 +36,9 @@ export function createTaskService(options) {
     await ready;
     if (failure) throw Object.assign(new Error(`Could not save task history. Restart the task service to recover: ${failure}`), { status: 503 });
     try {
-      return await (await storePromise).call(method, input);
+      const result = await (await storePromise).call(method, input);
+      if (result?.base?.workspaceId) contextTrees.set(result.base.workspaceId, result.base.worktree);
+      return result;
     } catch (error) {
       const problem = /** @type {any} */ (error);
       if ((problem.status ?? 503) >= 500) failure = String(problem.message ?? problem);
@@ -93,7 +98,7 @@ export function createTaskService(options) {
   /** @param {any} body */
   function taskWorkspace(body) {
     const previous = [...body.runs].reverse().find((/** @type {any} */ run) => run.purpose === "execution" && run.outcome?.worktree);
-    if (!previous) return { repo: options.repo, workspaceId: undefined };
+    if (!previous) return { repo: body.base?.worktree ?? options.repo, workspaceId: body.base?.workspaceId };
     const workspaceId = previous.outcome.workspaceId ?? previous.id;
     const repo = options.agents()?.worktree(workspaceId);
     if (!repo) throw Object.assign(new Error("The saved task worktree is unavailable. Restore it before continuing."), { status: 409 });
@@ -107,12 +112,18 @@ export function createTaskService(options) {
     const id = runId(body, "context");
     const before = await call("getTask", body);
     const request = requestFor(before);
-    const workspace = taskWorkspace(before);
+
     const queued = await call("beginRun", { ...body, runId: id, purpose: "context", input: { request, online } });
     if (queued.replayed) return queued;
     owned.add(id);
     const job = (async () => {
       try {
+        let workspace = taskWorkspace(before);
+        if (!workspace.workspaceId) {
+          const base = await startWorkspace(options.repo, id, options.agents()?.worktreeRoot);
+          await call("recordBase", { taskId: body.taskId, runId: id, base });
+          workspace = { repo: base.worktree, workspaceId: id };
+        }
         const snapshot = await fingerprint(workspace.repo);
         const commands = snapshot.commands;
         const result = await runPipeline(request, { bus, repo: workspace.repo, id, source: "task", offline: !online, apiKey: options.apiKey });
@@ -154,7 +165,7 @@ export function createTaskService(options) {
     let outcome;
     try {
       const workspace = taskWorkspace(detail);
-      if (context?.snapshot?.digest !== (await fingerprint(workspace.repo)).digest)
+      if (!workspace.workspaceId || context?.snapshot?.digest !== (await fingerprint(workspace.repo)).digest)
         throw Object.assign(new Error("Repository inputs changed or the snapshot is missing. Prepare context again."), { status: 409 });
       outcome = await agents.launch({
         id,
@@ -271,6 +282,7 @@ export function createTaskService(options) {
     bus,
     ready,
     call,
+    contextWorktree: (/** @type {string} */ id) => contextTrees.get(id) ?? null,
     async removeFromActive(/** @type {any} */ body) {
       if (checking.has(body.taskId) || publishing.has(body.taskId))
         throw Object.assign(new Error("Wait for the checks or PR handoff to finish."), { status: 409 });

@@ -171,6 +171,9 @@ function detail(taskId) {
     Boolean(latest.outcome?.worktree) &&
     (Boolean(recoverable) || (["review", "done"].includes(task.state) && latest.status === "succeeded"));
   return {
+    base: JSON.parse(
+      String(db.prepare("SELECT payload FROM events WHERE task_id=? AND type='task-base' ORDER BY sequence LIMIT 1").get(taskId)?.payload ?? "null"),
+    ),
     canOpenDraft,
     draftPr,
     task,
@@ -349,6 +352,9 @@ const methods = {
       db.prepare("UPDATE tasks SET version=version+1, updated_at=? WHERE id=?").run(now(), task.id);
       return detail(task.id);
     });
+  },
+  recordBase(input) {
+    event(input.taskId, input.runId, "task-base", input.base);
   },
   recordDraft(input) {
     return transaction(() => {

@@ -106,7 +106,11 @@ export function createCanvasServer(options = {}) {
   agents = options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo }) : null);
   const watcher = createTestWatcher(repo, tasks, () => agents?.status().available ?? {});
   // Read-only views of the repository and of each launched run's worktree.
-  const workspace = createWorkspace({ repo, worktree: (id) => agents?.worktree?.(id) ?? null, worktrees: () => agents?.worktrees?.() ?? [] });
+  const workspace = createWorkspace({
+    repo,
+    worktree: (id) => agents?.worktree?.(id) ?? tasks.contextWorktree(id),
+    worktrees: () => agents?.worktrees?.() ?? [],
+  });
   /** Off unless asked for, and never on without agents. */
   const auto = { on: Boolean(options.autoLaunch && agents), launched: 0, skipped: 0, refused: 0 };
   /** @type {Map<string, { request: string, source: string, pick: any, context: any, earlier: string[], session: { id: string, transcript: string }|null }>} run id -> what a launch needs */

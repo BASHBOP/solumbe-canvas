@@ -94,7 +94,7 @@ async function post(url, body, method = "POST") {
 function root(run = currentRun()) {
   if (run?.task) {
     const execution = [...run.detail.runs].reverse().find((item) => item.purpose === "execution" && item.outcome?.worktree);
-    return execution?.outcome.workspaceId ?? execution?.id ?? "repo";
+    return execution?.outcome.workspaceId ?? execution?.id ?? run.detail.base?.workspaceId ?? "repo";
   }
   return run?.agent?.worktree ? run.id : "repo";
 }
@@ -554,6 +554,8 @@ byId("pipeline-dialog").onclose = () => window.clearInterval(replayTimer);
 function renderHeader(run) {
   byId("request-title").textContent = run.task?.title ?? run.request;
   byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
+  const base = run.detail?.base;
+  if (base) byId("request-source").textContent = "Started from " + base.remote + "/" + base.branch + " · " + base.commit;
   byId("request-source").hidden = !byId("request-source").textContent;
   byId("task-options-open").hidden = !run.task;
   const statusText = status(run);
