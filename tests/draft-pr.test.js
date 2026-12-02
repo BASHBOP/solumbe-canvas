@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { createCanvasServer } from "../src/server/index.js";
+import { openPrBrowser } from "./pr-browser.js";
 import { fingerprint } from "../src/tasks/fingerprint.js";
 
 test("review approval publishes a draft snapshot, recovers after push and preserves validation state", { skip: process.platform === "win32" }, async () => {
@@ -15,7 +16,7 @@ test("review approval publishes a draft snapshot, recovers after push and preser
   const bin = path.join(tmp, "bin");
   const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
   const oldPath = process.env.PATH;
-  let server;
+  let server, ui;
   try {
     await Promise.all([fs.mkdir(repo), fs.mkdir(bin)]);
     git("init", "-qb", "main");
@@ -41,11 +42,15 @@ case "$1 $2" in
 "repo view") echo main ;;
 "pr list") if [ -e "${tmp}/response" ]; then cat "${tmp}/response"; else echo '[]'; fi ;;
 "pr create")
+echo create >> "${tmp}/calls"
 test "$3" = --draft || exit 1
 if [ ! -e "${tmp}/attempt" ]; then touch "${tmp}/attempt"; exit 1; fi
 while [ "$1" != --body-file ]; do shift; done
 cp "$2" "${tmp}/body"
-echo 'https://github.com/test/task/pull/1' ;;
+oid=$("${realGit}" --git-dir="${bare}" for-each-ref --format='%(objectname)' refs/heads/solumbe/)
+echo "[{\\"url\\":\\"https://github.com/test/task/pull/1\\",\\"headRefOid\\":\\"$oid\\"}]" > "${tmp}/response"
+echo "timeout after provider accepted request" >&2
+exit 1 ;;
 *) exit 1 ;;
 esac
 `,
@@ -77,6 +82,10 @@ esac
     await assert.rejects(fs.stat(path.join(tmp, "attempt")), { code: "ENOENT" });
     const scripts = { lint: "node --version", typecheck: "node --version", test: 'node -e "process.exit(1)"' };
     await fs.writeFile(path.join(repo, "package.json"), JSON.stringify({ scripts }));
+    if (process.env.CANVAS_BROWSER_TESTS === "1") {
+      ui = await openPrBrowser(url);
+      await ui.blockedDoubleClick();
+    }
     const rejected = await post("draft-pr", {});
     assert.match((await rejected.json()).error, /npm run test failed/);
     assert.equal(git("--git-dir", bare, "branch", "--list", "solumbe/*"), "");
@@ -94,11 +103,18 @@ esac
     git("-C", writer, "push", "-q", "origin", "main");
     const conflict = await (await post("draft-pr", {})).json();
     assert.match(conflict.error, /conflicts with origin\/main[\s\S]+notes.md/);
+    assert.equal((await fs.readFile(path.join(tmp, "calls"), "utf8")).trim(), "create");
     git("-C", writer, "revert", "--no-edit", "HEAD");
     git("-C", writer, "push", "-q", "origin", "main");
-    const retry = await post("messages", { body: "Ok approved now open PR" });
+    const approve = () => post("messages", { body: "Ok approved now open PR" });
+    const [retry, concurrent] = ui ? await ui.retry(approve) : await Promise.all([post("draft-pr", {}), approve()]);
     const saved = await retry.json();
-    assert.equal(retry.status, 200, JSON.stringify(saved));
+    assert.equal(concurrent.status, 200, JSON.stringify(await concurrent.clone().json()));
+    assert.deepEqual((await concurrent.json()).draftPr, saved.draftPr);
+    assert.equal(saved.draftPr.repository, "test/task");
+    assert.equal(saved.draftPr.number, 1);
+    assert.equal((await fs.readFile(path.join(tmp, "calls"), "utf8")).trim(), "create\ncreate");
+    if (ui) await ui.verifyLinked();
     assert.equal(saved.task.state, "review");
     assert.equal(saved.runs.length, 2);
     assert.equal(saved.draftPr.url, "https://github.com/test/task/pull/1");
@@ -127,6 +143,7 @@ esac
     assert.equal((await fingerprint(repo)).digest, checked.digest);
     assert.equal((await call("events", {})).events.filter((e) => e.type === "draft-pr-opened").length, 2);
   } finally {
+    await ui?.close();
     await server?.close();
     process.env.PATH = oldPath;
     await fs.rm(tmp, { recursive: true, force: true });

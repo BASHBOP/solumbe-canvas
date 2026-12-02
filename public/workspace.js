@@ -19,6 +19,7 @@ let eventCursor = 0;
 let pollingTasks = false;
 let busyTask = false;
 let checkingTask = null;
+const publishingTasks = new Set();
 let restoringTask = Boolean(pref.get("workspace-task"));
 let storage = null;
 const phases = {
@@ -345,6 +346,10 @@ async function taskAction(action, values = {}, method = "POST") {
   const taskId = selected;
   const task = currentRun()?.task;
   if (!task) return;
+  if (action === "draft-pr") {
+    if (publishingTasks.has(taskId) || currentRun()?.detail?.draftPr) return;
+    publishingTasks.add(taskId);
+  }
   busyTask = true;
   if (action === "validate" || action === "draft-pr") checkingTask = taskId;
   error("");
@@ -367,6 +372,7 @@ async function taskAction(action, values = {}, method = "POST") {
     error(problem.message);
     throw problem;
   } finally {
+    if (action === "draft-pr") publishingTasks.delete(taskId);
     busyTask = false;
     if (checkingTask === taskId) checkingTask = null;
     render();
@@ -614,17 +620,21 @@ function renderHeader(run) {
     else if (!task.archivedAt && task.state === "ready" && !run.detail.runs.some((item) => item.purpose === "execution"))
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
-    if (run.detail?.canOpenDraft) {
+    for (const node of actions.querySelectorAll("button")) node.disabled ||= (busyTask && task.state !== "running") || storage?.healthy === false;
+    if (run.detail?.canOpenDraft && !run.detail.draftPr) {
       actions.querySelector("button.primary")?.classList.remove("primary");
-      if (run.detail.draftPr) {
-        const link = el("a", "published-pr", "View PR");
-        link.href = run.detail.draftPr.url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        actions.append(link);
-      } else actions.append(button("Open PR", () => runTaskAction("draft-pr"), "primary"));
+      const pending = publishingTasks.has(task.id);
+      const create = button(pending ? "Opening PR…" : "Open PR", () => runTaskAction("draft-pr"), "primary");
+      create.disabled = pending || busyTask || storage?.healthy === false;
+      actions.append(create);
     }
-    for (const node of actions.querySelectorAll("button")) node.disabled = (busyTask && task.state !== "running") || storage?.healthy === false;
+    if (run.detail?.draftPr) {
+      const link = el("a", "published-pr", "View PR");
+      link.href = run.detail.draftPr.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      actions.append(link);
+    }
     return;
   }
   if (run.agent && !terminal.includes(run.agent.phase)) {

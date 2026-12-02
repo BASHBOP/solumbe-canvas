@@ -255,25 +255,30 @@ export function createTaskService(options) {
     return call("decide", { ...body, action, runId: run?.id, digest });
   }
 
-  const publishing = new Set();
+  /** @type {Map<string, {version: number, result: Promise<any>}>} */
+  const publishing = new Map();
   /** @param {any} body @param {() => void} [guard] */
   async function draftPr(body, guard) {
-    if (publishing.has(body.taskId)) throw Object.assign(new Error("Draft PR handoff already in progress."), { status: 409 });
-    publishing.add(body.taskId);
-    try {
+    const pending = publishing.get(body.taskId);
+    if (pending) {
+      if (pending.version !== body.version) throw Object.assign(new Error("Another task revision is publishing."), { status: 409 });
+      return pending.result;
+    }
+    const result = (async () => {
       const detail = await call("getTask", body);
       const run = detail.runs.at(-1);
       if (detail.task.version !== body.version || !detail.canOpenDraft)
         throw Object.assign(new Error("Refresh and approve a completed task worktree."), { status: 409 });
+      if (detail.draftPr) return detail;
       const workspace = taskWorkspace(detail);
       const draft = await publishDraft(workspace.repo, detail, workspace.workspaceId, async () => {
         guard?.();
         if ((await call("getTask", body)).task.version !== body.version) throw new Error("Task changed. Review it again.");
       });
       return await call("recordDraft", { ...body, runId: run.id, draft });
-    } finally {
-      publishing.delete(body.taskId);
-    }
+    })().finally(() => publishing.delete(body.taskId));
+    publishing.set(body.taskId, { version: body.version, result });
+    return result;
   }
 
   // Polling task details should not start a GitHub CLI process for every tab refresh.
@@ -362,7 +367,7 @@ export function createTaskService(options) {
     },
     async close() {
       stopping = true;
-      await Promise.allSettled([...jobs]);
+      await Promise.allSettled([...jobs, ...Array.from(publishing.values(), (pending) => pending.result)]);
       await Promise.allSettled([...writes.values()]);
       await (await storePromise).close();
     },

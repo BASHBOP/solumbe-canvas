@@ -95,15 +95,21 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
     }
     if ((await fingerprint(repo)).digest !== snapshot.digest) throw new Error("Worktree changed during review. Review the changes and approve again.");
     await checkApproval();
-    const existing = JSON.parse(
-      await command("gh", ["pr", "list", "--repo", remote, "--head", branch, "--base", base, "--state", "all", "--json", "url,headRefOid,state,isDraft"]),
-    );
-    const previous = existing.find((/** @type {any} */ item) => item.headRefOid === commit);
-    if (previous) {
-      if (previous.state !== "OPEN" || !previous.isDraft)
-        throw new Error("This snapshot already has a " + previous.state.toLowerCase() + " pull request: " + previous.url);
-      return { url: previous.url, commit, branch };
+    /** @param {string} url */
+    function linked(url) {
+      const identity = prIdentity(url);
+      if (identity.repository.toLowerCase() !== remote.toLowerCase()) throw new Error("GitHub returned a different repository.");
+      return { ...identity, url, commit, branch, base };
     }
+    async function findExisting() {
+      const pulls = JSON.parse(
+        await command("gh", ["pr", "list", "--repo", remote, "--head", branch, "--base", base, "--state", "all", "--json", "url,headRefOid,isCrossRepository"]),
+      );
+      const match = pulls.find((/** @type {any} */ item) => !item.isCrossRepository && item.headRefOid === commit);
+      return match ? linked(match.url) : null;
+    }
+    const existing = await findExisting();
+    if (existing) return existing;
     const body = path.join(tmp, "body.md");
     const markdown = ["## Task", detail.task.title, ...detail.task.criteria.map((/** @type {string} */ item) => "- " + item), "", ...reports].join("\n");
     const limit = 64000;
@@ -114,24 +120,28 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
     await checkApproval();
     await command("git", ["push", gitRemote, commit + ":refs/heads/" + branch]);
     await checkApproval();
-    const url = await command("gh", [
-      "pr",
-      "create",
-      "--draft",
-      "--repo",
-      remote,
-      "--base",
-      base,
-      "--head",
-      branch,
-      "--title",
-      detail.task.title,
-      "--body-file",
-      body,
-    ]);
-    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url))
-      throw new Error("GitHub did not return a pull request URL. Retry to recover the draft.");
-    return { url, commit, branch };
+    try {
+      const url = await command("gh", [
+        "pr",
+        "create",
+        "--draft",
+        "--repo",
+        remote,
+        "--base",
+        base,
+        "--head",
+        branch,
+        "--title",
+        detail.task.title,
+        "--body-file",
+        body,
+      ]);
+      return linked(url);
+    } catch (error) {
+      const recovered = await findExisting();
+      if (recovered) return recovered;
+      throw error;
+    }
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -144,4 +154,11 @@ export async function readPrState(url) {
     env: { ...process.env, GH_PROMPT_DISABLED: "1" },
   });
   return JSON.parse(stdout);
+}
+
+/** @param {string} url */
+export function prIdentity(url) {
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/.exec(url);
+  if (!match) throw new Error("GitHub did not return a pull request URL.");
+  return { repository: match[1], number: Number(match[2]) };
 }
