@@ -100,6 +100,8 @@ esac
     // Advance the remote independently. An add/add conflict includes the task's uncommitted file.
     const writer = path.join(tmp, "writer");
     git("clone", "-q", bare, writer);
+    git("-C", writer, "config", "user.name", "Upstream fixture");
+    git("-C", writer, "config", "user.email", "upstream@example.invalid");
     await fs.writeFile(path.join(writer, "notes.md"), "upstream");
     git("-C", writer, "add", "notes.md");
     git("-C", writer, "commit", "-qm", "upstream notes");
