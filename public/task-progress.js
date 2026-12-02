@@ -73,9 +73,9 @@ export function taskProgress(run) {
   if (task.state === "cancelled") return ["Cancelled", "The task was cancelled.", evidence];
   if (task.state === "done") return ["Accepted", "You accepted this task.", evidence];
   if (task.state === "review") {
-    const check = detail.checks?.findLast((check) => check.run_id === last?.id && check.evidence.revision === task.revision);
+    const check = detail.checks?.findLast((check) => check.run_id === last?.id && check.evidence?.revision === task.revision);
     const verdicts = {
-      passed: "Project checks passed. Review the changes.",
+      passed: "Review the recorded checks and changes.",
       failed: "Project checks failed. Inspect the results in Changes.",
       stale: "The workspace changed during checks. Run them again.",
       unknown: "Project checks are awaiting a result.",

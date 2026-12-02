@@ -339,7 +339,7 @@ export function createCanvasServer(options = {}) {
           if (!match) return sendJson(res, 404, { ok: false, error: "Unknown task endpoint" });
           const [, taskId, action] = match;
           const input = { ...body, taskId };
-          if (!action && req.method === "GET") result = await tasks.call("getTask", input);
+          if (!action && req.method === "GET") result = await tasks.detail(input);
           else if (!action && req.method === "PATCH") result = await tasks.call("updateTask", input);
           else if (!action && req.method === "DELETE") result = await tasks.removeFromActive({ ...input, action: "delete" });
           else if (action === "end" && req.method === "POST") result = await tasks.removeFromActive({ ...input, action });

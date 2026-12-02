@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import { checkEvidence, stageTab, reportEvidence } from "../public/task-evidence.js";
+import { galleryWorkspace, report } from "../fixtures/vendor-gallery/workspace.js";
+
+test("task stage defaults follow execution, preserve a deliberate choice, and keep analysis review in Context", () => {
+  for (const [state, purpose, tab] of [
+    ["draft", null, "context"],
+    ["ready", "context", "context"],
+    ["running", "execution", "activity"],
+    ["review", "execution", "changes"],
+    ["done", "execution", "changes"],
+    ["done", "context", "context"],
+  ]) {
+    const detail = { task: { state }, runs: purpose ? [{ purpose }] : [] };
+    assert.equal(stageTab(detail), tab);
+    assert.equal(stageTab(detail, "activity"), "activity");
+  }
+});
+
+test("gallery review keeps merge, check freshness, reported gaps and the exact sibling receipt independent", async (t) => {
+  const fixture = await galleryWorkspace();
+  t.after(() => fixture.close());
+  const read = async () => (await fetch(fixture.url + "/tasks/" + fixture.taskId)).json();
+  const detail = await read();
+  assert.equal(detail.task.state, "done");
+  assert.ok(detail.mergedAt);
+  assert.equal(checkEvidence(detail).passed, true);
+  assert.deepEqual(
+    detail.dependencies.map((d) => [d.project, d.title, d.state, d.id]),
+    [["bashbop-api", "Preserve mixed gallery uploads", "review", fixture.childId]],
+  );
+  const agent = reportEvidence(report);
+  assert.match(agent.change, /uncropped/);
+  assert.match(agent.gaps.join(" "), /browser test server/);
+  assert.match(agent.dependencies.join(" "), /API/);
+  for (const changes of [
+    { checks: [] },
+    { checkFreshness: "unavailable" },
+    { task: { ...detail.task, revision: 2 } },
+    { checks: [{ ...detail.checks[0], run_id: "older" }] },
+    { checks: [{ ...detail.checks[0], evidence: { revision: 1, results: [] } }] },
+  ])
+    assert.equal(checkEvidence({ ...detail, ...changes }).passed, false);
+  await fs.appendFile(path.join(fixture.tree, "gallery.css"), "/* changed after validation */");
+  assert.equal(checkEvidence(await read()).rows[0].status, "Stale evidence");
+  fixture.db.prepare("DELETE FROM mutations WHERE id=?").run("handoff-run_fixture_gallery");
+  assert.deepEqual((await read()).dependencies, []);
+});
+
+test("a stopped check sequence identifies the failure and the remaining command", () => {
+  const commands = [
+    ["npm", "run", "lint"],
+    ["npm", "test"],
+  ];
+  const detail = {
+    task: { revision: 1 },
+    runs: [{ id: "run", input: { context: { commands } } }],
+    checkFreshness: "current",
+    checks: [{ run_id: "run", verdict: "failed", evidence: { revision: 1, results: [{ command: commands[0], passed: false, exitCode: 1 }] } }],
+  };
+  assert.deepEqual(
+    checkEvidence(detail).rows.map((r) => r.status),
+    ["Failed", "Not run"],
+  );
+  assert.equal(checkEvidence(detail).passed, false);
+});

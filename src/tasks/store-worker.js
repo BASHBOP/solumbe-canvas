@@ -158,6 +158,7 @@ function detail(taskId) {
   const handoff = db
     .prepare("SELECT payload FROM events WHERE task_id=? AND run_id=? AND type='draft-pr-opened' ORDER BY sequence DESC LIMIT 1")
     .get(taskId, runs.at(-1)?.id ?? null);
+  const draftPr = handoff ? JSON.parse(String(handoff.payload)) : null;
   const latest = runs.at(-1);
   const recoverable =
     task.state === "blocked" &&
@@ -171,7 +172,7 @@ function detail(taskId) {
     (Boolean(recoverable) || (["review", "done"].includes(task.state) && latest.status === "succeeded"));
   return {
     canOpenDraft,
-    draftPr: handoff ? JSON.parse(String(handoff.payload)) : null,
+    draftPr,
     task,
     messages,
     attachments,
@@ -358,7 +359,34 @@ const methods = {
     });
   },
   getTask(input) {
-    return detail(input.taskId);
+    const taskId = input.taskId;
+    const saved = detail(taskId);
+    const { draftPr } = saved;
+    // The desktop handoff writes the receiving task's identity in its creation receipt.
+    const dependencies = db
+      .prepare(
+        `
+    SELECT DISTINCT t.id, t.title, t.state, t.request, t.criteria, repo.name AS project
+    FROM runs r JOIN mutations m ON m.id = 'handoff-' || r.id
+    JOIN tasks t ON t.id = json_extract(m.result, '$.task.id') AND t.repository_id = m.repository_id
+    JOIN repositories repo ON repo.id = t.repository_id
+    WHERE r.task_id = ? AND t.repository_id != ?
+  `,
+      )
+      .all(taskId, repository.id)
+      .map((row) => ({ ...row, criteria: JSON.parse(String(row.criteria)) }));
+    const merge =
+      draftPr &&
+      db
+        .prepare(
+          `
+    SELECT json_extract(payload,'$.pr.mergedAt') AS mergedAt FROM events
+    WHERE task_id=? AND type='merged-pr-usage' AND json_extract(payload,'$.pr.url')=?
+    AND json_extract(payload,'$.pr.mergedAt') IS NOT NULL ORDER BY sequence DESC LIMIT 1
+  `,
+        )
+        .get(taskId, draftPr.url);
+    return { ...saved, dependencies, mergedAt: merge?.mergedAt ?? null };
   },
   taskImage(input) {
     const task = taskRow(input.taskId);

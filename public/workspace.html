@@ -82,6 +82,7 @@
             </div>
             <div id="request-action" class="request-action"></div>
           </header>
+          <section id="review-evidence" aria-label="Review evidence" hidden></section>
           <section id="task-progress" class="task-progress" hidden>
             <div class="progress-copy">
               <small id="progress-phase"></small>
@@ -95,10 +96,6 @@
               </ol>
             </div>
           </section>
-          <details id="task-usage" class="output-details" hidden>
-            <summary>Task usage</summary>
-            <dl id="usage-values"></dl>
-          </details>
           <div class="task-nav">
             <nav id="tabs" role="tablist" aria-label="Request views">
               <button
@@ -122,7 +119,7 @@
                 data-tab="changes"
                 tabindex="-1"
               >
-                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#changes" /></svg>Changes
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#changes" /></svg>Changes and checks
               </button>
               <button
                 type="button"
@@ -137,6 +134,7 @@
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#context" /></svg>Context
               </button>
             </nav>
+            <div class="flow-actions"><button id="task-pipeline" type="button">Pipeline</button><button id="task-replay" type="button">Replay</button></div>
             <details class="task-tools">
               <summary aria-label="Task tools">Tools</summary>
               <div class="view-tools">
@@ -148,6 +146,10 @@
           <div id="panel-activity" class="task-panel" role="tabpanel" aria-labelledby="tab-activity"></div>
           <div id="panel-changes" class="task-panel" role="tabpanel" aria-labelledby="tab-changes" hidden></div>
           <div id="panel-context" class="task-panel" role="tabpanel" aria-labelledby="tab-context" hidden></div>
+          <details id="task-usage" class="output-details" hidden>
+            <summary>Task usage</summary>
+            <dl id="usage-values"></dl>
+          </details>
         </section>
         <section id="document-view" class="document-view" hidden>
           <button id="document-back" class="subtle back" type="button">← Back to request</button>
@@ -203,6 +205,20 @@
         Reports</button
       ><button id="details-open" data-tip="Inspect recorded events, timing, and model usage." class="subtle" type="button">Details</button>
     </footer>
+    <dialog id="pipeline-dialog" aria-labelledby="pipeline-heading">
+      <header class="dialog-head">
+        <h2 id="pipeline-heading">Pipeline</h2>
+        <button type="button" data-close="pipeline-dialog">Close</button>
+      </header>
+      <ol id="pipeline-frames"></ol>
+    </dialog>
+    <dialog id="linked-dialog" aria-labelledby="linked-title">
+      <header class="dialog-head">
+        <h2 id="linked-title"></h2>
+        <button type="button" data-close="linked-dialog">Close</button>
+      </header>
+      <div id="linked-body"></div>
+    </dialog>
     <dialog id="settings" aria-labelledby="settings-title">
       <header class="dialog-head">
         <h2 id="settings-title">Settings</h2>

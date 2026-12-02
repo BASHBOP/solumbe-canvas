@@ -128,3 +128,12 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
     await fs.rm(tmp, { recursive: true, force: true });
   }
 }
+
+/** @param {string} url */
+export async function readPrState(url) {
+  const { stdout } = await exec("gh", ["pr", "view", url, "--json", "url,state,mergedAt"], {
+    timeout: 5000,
+    env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+  });
+  return JSON.parse(stdout);
+}
