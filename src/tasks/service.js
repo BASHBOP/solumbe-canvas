@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 
 import { runPipeline } from "../pipeline.js";
 import { publishDraft, readPrState } from "./draft-pr.js";
+import { startWorkspace } from "./task-base.js";
 import { fingerprint } from "./fingerprint.js";
 import { runCheck } from "./checks.js";
 import { createTaskStore } from "./store.js";
@@ -16,6 +17,8 @@ export function createTaskService(options) {
   const owned = new Set();
   /** @type {Map<string, Promise<void>>} */
   const writes = new Map();
+  /** @type {Map<string,string>} Context worktrees accessible with agent launching disabled. */
+  const contextTrees = new Map();
   /** @type {Set<Promise<unknown>>} */
   const jobs = new Set();
   /** @type {string|null} */
@@ -34,7 +37,9 @@ export function createTaskService(options) {
     await ready;
     if (failure) throw Object.assign(new Error(`Could not save task history. Restart the task service to recover: ${failure}`), { status: 503 });
     try {
-      return await (await storePromise).call(method, input);
+      const result = await (await storePromise).call(method, input);
+      if (result?.base?.workspaceId) contextTrees.set(result.base.workspaceId, result.base.worktree);
+      return result;
     } catch (error) {
       const problem = /** @type {any} */ (error);
       if ((problem.status ?? 503) >= 500) failure = String(problem.message ?? problem);
@@ -94,7 +99,7 @@ export function createTaskService(options) {
   /** @param {any} body */
   function taskWorkspace(body) {
     const previous = [...body.runs].reverse().find((/** @type {any} */ run) => run.purpose === "execution" && run.outcome?.worktree);
-    if (!previous) return { repo: options.repo, workspaceId: undefined };
+    if (!previous) return { repo: body.base?.worktree ?? options.repo, workspaceId: body.base?.workspaceId };
     const workspaceId = previous.outcome.workspaceId ?? previous.id;
     const repo = options.agents()?.worktree(workspaceId);
     if (!repo) throw Object.assign(new Error("The saved task worktree is unavailable. Restore it before continuing."), { status: 409 });
@@ -108,12 +113,18 @@ export function createTaskService(options) {
     const id = runId(body, "context");
     const before = await call("getTask", body);
     const request = requestFor(before);
-    const workspace = taskWorkspace(before);
+
     const queued = await call("beginRun", { ...body, runId: id, purpose: "context", input: { request, online } });
     if (queued.replayed) return queued;
     owned.add(id);
     const job = (async () => {
       try {
+        let workspace = taskWorkspace(before);
+        if (!workspace.workspaceId) {
+          const base = await startWorkspace(options.repo, id, options.agents()?.worktreeRoot);
+          await call("recordBase", { taskId: body.taskId, runId: id, base });
+          workspace = { repo: base.worktree, workspaceId: id };
+        }
         const snapshot = await fingerprint(workspace.repo);
         const commands = snapshot.commands;
         const result = await runPipeline(request, { bus, repo: workspace.repo, id, source: "task", offline: !online, apiKey: options.apiKey });
@@ -155,7 +166,7 @@ export function createTaskService(options) {
     let outcome;
     try {
       const workspace = taskWorkspace(detail);
-      if (context?.snapshot?.digest !== (await fingerprint(workspace.repo)).digest)
+      if (!workspace.workspaceId || context?.snapshot?.digest !== (await fingerprint(workspace.repo)).digest)
         throw Object.assign(new Error("Repository inputs changed or the snapshot is missing. Prepare context again."), { status: 409 });
       const files = await call("taskFiles", { taskId: body.taskId, fileIds: detail.attachments.map((/** @type {any} */ file) => file.id) });
       outcome = await agents.launch({
@@ -247,65 +258,59 @@ export function createTaskService(options) {
     return call("decide", { ...body, action, runId: run?.id, digest });
   }
 
-  const publishing = new Set();
+  /** @type {Map<string, {version: number, result: Promise<any>}>} */
+  const publishing = new Map();
   /** @param {any} body @param {() => void} [guard] */
   async function draftPr(body, guard) {
-    if (publishing.has(body.taskId)) throw Object.assign(new Error("Draft PR handoff already in progress."), { status: 409 });
-    publishing.add(body.taskId);
-    try {
+    const pending = publishing.get(body.taskId);
+    if (pending) {
+      if (pending.version !== body.version) throw Object.assign(new Error("Another task revision is publishing."), { status: 409 });
+      return pending.result;
+    }
+    const result = (async () => {
       const detail = await call("getTask", body);
       const run = detail.runs.at(-1);
       if (detail.task.version !== body.version || !detail.canOpenDraft)
         throw Object.assign(new Error("Refresh and approve a completed task worktree."), { status: 409 });
+      if (detail.draftPr) return detail;
       const workspace = taskWorkspace(detail);
       const draft = await publishDraft(workspace.repo, detail, workspace.workspaceId, async () => {
         guard?.();
         if ((await call("getTask", body)).task.version !== body.version) throw new Error("Task changed. Review it again.");
       });
       return await call("recordDraft", { ...body, runId: run.id, draft });
-    } finally {
-      publishing.delete(body.taskId);
+    })().finally(() => publishing.delete(body.taskId));
+    publishing.set(body.taskId, { version: body.version, result });
+    return result;
+  }
+
+  /** @param {any} input */
+  async function taskDetail(input) {
+    const detail = await call("getTask", input);
+    const check = detail.checks.at(-1);
+    const execution = detail.runs.at(-1);
+    if (!check || !execution?.outcome?.worktree || execution.purpose !== "execution" || check.run_id !== execution.id) return detail;
+    try {
+      const workspace = taskWorkspace(detail);
+      if (!workspace.workspaceId) return detail;
+      const snapshot = await fingerprint(workspace.repo);
+      return { ...detail, checkFreshness: check.fingerprint === snapshot.digest ? "current" : "stale" };
+    } catch {
+      return { ...detail, checkFreshness: "unavailable" };
     }
   }
 
-  // Polling task details should not start a GitHub CLI process for every tab refresh.
-  const prStates = new Map();
   return {
     bus,
     ready,
     call,
+    contextWorktree: (/** @type {string} */ id) => contextTrees.get(id) ?? null,
     async removeFromActive(/** @type {any} */ body) {
       if (checking.has(body.taskId) || publishing.has(body.taskId))
         throw Object.assign(new Error("Wait for the checks or PR handoff to finish."), { status: 409 });
       return call("removeFromActive", body);
     },
-    async detail(/** @type {any} */ input) {
-      const detail = await call("getTask", input);
-      const url = detail.draftPr?.url;
-      if (url && !detail.mergedAt && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url)) {
-        let cached = prStates.get(url);
-        if (!cached || cached.expires < Date.now()) {
-          cached = { expires: Date.now() + 60000, result: readPrState(url).catch(() => null) };
-          prStates.set(url, cached);
-        }
-        const pr = await cached.result;
-        if (pr?.url === url) {
-          detail.prState = pr.state;
-          detail.mergedAt = pr.mergedAt;
-        }
-      }
-      const check = detail.checks.at(-1);
-      const execution = detail.runs.at(-1);
-      if (!check || !execution?.outcome?.worktree || execution.purpose !== "execution" || check.run_id !== execution.id) return detail;
-      try {
-        const workspace = taskWorkspace(detail);
-        if (!workspace.workspaceId) return detail;
-        const snapshot = await fingerprint(workspace.repo);
-        return { ...detail, checkFreshness: check.fingerprint === snapshot.digest ? "current" : "stale" };
-      } catch {
-        return { ...detail, checkFreshness: "unavailable" };
-      }
-    },
+    detail: taskDetail,
     async create(/** @type {any} */ body) {
       const created = await call("createTask", body);
       if (body.prepare !== true) return created;
@@ -323,6 +328,20 @@ export function createTaskService(options) {
     cancel,
     validate,
     draftPr,
+    async refreshPr(/** @type {any} */ body) {
+      const detail = await call("getTask", body);
+      const url = detail.linkedPr?.url;
+      if (!url) throw Object.assign(new Error("No linked pull request."), { status: 409 });
+      const attemptedAt = new Date().toISOString();
+      let status;
+      try {
+        status = await readPrState(url);
+      } catch (error) {
+        status = { error: /** @type {Error} */ (error).message };
+      }
+      await call("recordPrStatus", { taskId: body.taskId, url, status: { ...status, attemptedAt } });
+      return taskDetail(body);
+    },
     async message(/** @type {any} */ body) {
       const approvalOnly = /^(?:ok(?:ay)?[, ]+)?(?:i approve|approved)[.!]?$/i;
       const openPR =
@@ -353,7 +372,7 @@ export function createTaskService(options) {
     },
     async close() {
       stopping = true;
-      await Promise.allSettled([...jobs]);
+      await Promise.allSettled([...jobs, ...Array.from(publishing.values(), (pending) => pending.result)]);
       await Promise.allSettled([...writes.values()]);
       await (await storePromise).close();
     },

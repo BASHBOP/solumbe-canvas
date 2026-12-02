@@ -623,9 +623,14 @@ kbd {
   line-height: 1.2;
   margin: 6px 0 10px;
 }
+#review-statuses,
 #request-status {
   font-size: 12px;
   color: var(--muted);
+}
+#review-statuses span {
+  display: inline-block;
+  white-space: pre;
 }
 #request-status.agent-working {
   color: var(--working);

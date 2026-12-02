@@ -27,6 +27,7 @@ test("gallery review keeps merge, check freshness, reported gaps and the exact s
   const detail = await read();
   assert.equal(detail.task.state, "done");
   assert.ok(detail.mergedAt);
+  assert.equal(detail.linkedPr.state, "MERGED");
   assert.equal(checkEvidence(detail).passed, true);
   assert.deepEqual(
     detail.dependencies.map((d) => [d.project, d.title, d.state, d.id]),

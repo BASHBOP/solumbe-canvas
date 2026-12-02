@@ -4,12 +4,32 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import test, { before, after } from "node:test";
 
 import { createCanvasServer } from "../src/server/index.js";
 import { fingerprint } from "../src/tasks/fingerprint.js";
 
-const repo = path.resolve("fixtures/sample-repo");
+let repo, root, remote;
+const git = (cwd, ...args) =>
+  execFileSync("git", ["-c", "user.name=Canvas", "-c", "user.email=canvas@example.invalid", ...args], { cwd, encoding: "utf8" }).trim();
+before(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-task-base-"));
+  repo = path.join(root, "checkout");
+  remote = path.join(root, "upstream.git");
+  await fs.cp(path.resolve("fixtures/sample-repo"), repo, { recursive: true });
+  git(repo, "init", "-qb", "main");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "base");
+  git(repo, "clone", "--bare", "-q", repo, remote);
+  git(repo, "remote", "add", "origin", remote);
+});
+after(async () => {
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+function fixtureManager() {
+  return { worktreeRoot: path.join(root, "worktrees"), status: () => ({ enabled: false }), stopAll() {}, worktree: (id) => path.join(root, "worktrees", id) };
+}
 
 /** @param {string} url @param {string} endpoint @param {any} body @param {string} [method] */
 async function request(url, endpoint, body, method = "POST") {
@@ -17,9 +37,20 @@ async function request(url, endpoint, body, method = "POST") {
   return { status: response.status, body: await response.json() };
 }
 
+async function waitForPreparation(read) {
+  const deadline = Date.now() + 60000;
+  let detail = await read();
+  while (detail.task.state === "running" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    detail = await read();
+  }
+  assert.notEqual(detail.task.state, "running", "Task preparation did not finish within 60 seconds");
+  return detail;
+}
+
 test("task APIs persist context and conversation across server restart and reject cross-site or stale mutations", async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-task-server-"));
-  let server = createCanvasServer({ repo, dataDir });
+  let server = createCanvasServer({ repo, dataDir, agentManager: fixtureManager() });
   try {
     let { url } = await server.listen({ port: 0 });
     const created = await request(url, "/tasks", { request: "explain the session middleware", mutationId: "new-task" });
@@ -45,12 +76,7 @@ test("task APIs persist context and conversation across server restart and rejec
     );
     const prepare = { version: scoped.body.task.version, mutationId: "prepare" };
     assert.equal((await request(url, `${endpoint}/prepare`, prepare)).status, 200);
-    let detail;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      detail = await fetch(`${url}${endpoint}`).then((response) => response.json());
-      if (detail.task.state !== "running") break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    const detail = await waitForPreparation(() => fetch(url + endpoint).then((response) => response.json()));
     assert.equal(detail.task.state, "ready");
     assert.equal(detail.runs.length, 1);
     assert.equal(detail.runs[0].status, "succeeded");
@@ -64,7 +90,7 @@ test("task APIs persist context and conversation across server restart and rejec
     assert.ok(resumed.events.length > 0);
     assert.ok(resumed.events.every((event) => event.sequence > events.cursor));
     await server.close();
-    server = createCanvasServer({ repo, dataDir });
+    server = createCanvasServer({ repo, dataDir, agentManager: fixtureManager() });
     ({ url } = await server.listen({ port: 0 }));
     const restored = await fetch(`${url}${endpoint}`).then((response) => response.json());
     assert.equal(restored.task.id, taskId);
@@ -85,7 +111,7 @@ test("task APIs persist context and conversation across server restart and rejec
 
 test("a storage lock refuses mutations without losing task state and requires visible recovery", async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-task-lock-"));
-  let server = createCanvasServer({ repo, dataDir });
+  let server = createCanvasServer({ repo, dataDir, agentManager: fixtureManager() });
   let locker;
   try {
     let { url } = await server.listen({ port: 0 });
@@ -102,7 +128,7 @@ test("a storage lock refuses mutations without losing task state and requires vi
     assert.match(storage.error, /locked/);
     assert.equal((await request(url, "/tasks", { request: "Do not claim saved", mutationId: "new" })).status, 503);
     await server.close();
-    server = createCanvasServer({ repo, dataDir });
+    server = createCanvasServer({ repo, dataDir, agentManager: fixtureManager() });
     ({ url } = await server.listen({ port: 0 }));
     const restored = await fetch(`${url}/tasks/${created.body.task.id}`).then((response) => response.json());
     assert.equal(restored.task.version, 1);
@@ -177,6 +203,7 @@ test("instruction images persist across restarts and are scoped to their task an
       input: {},
       mutationId: "prepare",
     });
+    await server.tasks.call("recordBase", { taskId: task.id, runId: "run_images", base: { worktree: repo, workspaceId: "run_images" } });
     const ready = await server.tasks.call("finishContext", {
       taskId: task.id,
       runId: "run_images",
@@ -195,7 +222,7 @@ test("instruction images persist across restarts and are scoped to their task an
 });
 
 test("starting a workspace task prepares context once and leaves execution and acceptance to the user", async () => {
-  const server = createCanvasServer({ repo, offline: true });
+  const server = createCanvasServer({ repo, offline: true, agentManager: fixtureManager() });
   try {
     const { url } = await server.listen({ port: 0 });
     const input = { request: "Review session expiry", prepare: true, mutationId: "start" };
@@ -204,12 +231,7 @@ test("starting a workspace task prepares context once and leaves execution and a
     assert.equal(started.body.task.state, "running");
     const repeated = await request(url, "/tasks", input);
     assert.equal(repeated.body.task.id, started.body.task.id);
-    let detail;
-    for (let n = 0; n < 150; n++) {
-      detail = await server.tasks.call("getTask", { taskId: started.body.task.id });
-      if (detail.task.state !== "running") break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    const detail = await waitForPreparation(() => server.tasks.call("getTask", { taskId: started.body.task.id }));
     assert.equal(detail.task.state, "ready");
     assert.deepEqual(
       detail.runs.map((run) => run.purpose),
@@ -237,6 +259,7 @@ test("an unexpected launcher error records a failed attempt instead of leaving a
     const taskId = created.task.id;
     const scoped = await server.tasks.call("updateTask", { taskId, version: 1, criteria: ["Verify expiry"], mutationId: "scope" });
     await server.tasks.call("beginRun", { taskId, version: scoped.task.version, runId: "run_prepared", purpose: "context", input: {}, mutationId: "context" });
+    await server.tasks.call("recordBase", { taskId, runId: "run_prepared", base: { worktree: repo, workspaceId: "run_prepared" } });
     const ready = await server.tasks.call("finishContext", {
       taskId,
       runId: "run_prepared",
@@ -314,6 +337,79 @@ test("sidebar tasks can be ended, restored or permanently deleted with safe retr
     assert.equal((await request(url, "/tasks", create)).status, 410);
     const listing = await fetch(url + "/tasks?archived=true").then((response) => response.json());
     assert.ok(!listing.tasks.some((task) => task.id === created.body.task.id));
+  } finally {
+    await server.close();
+  }
+});
+
+test("task preparation isolates a dirty feature from a stale main, reuses the tree, and fails closed on fetch", async () => {
+  const stale = git(repo, "rev-parse", "main");
+  const writer = path.join(root, "writer");
+  git(repo, "clone", "-q", remote, writer);
+  git(writer, "commit", "--allow-empty", "-qm", "upstream advanced");
+  git(writer, "push", "-q", "origin", "main");
+  const expected = git(writer, "rev-parse", "HEAD");
+  git(repo, "switch", "-qc", "feature");
+  git(repo, "commit", "--allow-empty", "-qm", "feature only");
+  await fs.writeFile(path.join(repo, "private.txt"), "keep me");
+  const server = createCanvasServer({ repo, offline: true, agentManager: fixtureManager() });
+  async function settle(result) {
+    return waitForPreparation(() => server.tasks.call("getTask", { taskId: result.task.id }));
+  }
+  try {
+    const task = await settle(await server.tasks.create({ request: "Explain auth", prepare: true, mutationId: "fresh" }));
+    assert.equal(task.task.state, "ready", task.task.blockedReason);
+    assert.equal(task.base.branch, "main");
+    assert.equal(task.base.commit, expected);
+    assert.equal(git(task.base.worktree, "rev-parse", "HEAD"), expected);
+    assert.equal(git(task.base.worktree, "status", "--porcelain"), "");
+    assert.equal(git(repo, "branch", "--show-current"), "feature");
+    assert.equal(git(repo, "rev-parse", "main"), stale);
+    assert.equal(git(repo, "status", "--porcelain"), "?? private.txt");
+    git(repo, "remote", "set-url", "origin", path.join(root, "missing.git"));
+    const body = { taskId: task.task.id, version: task.task.version, body: "Explain expiry", mutationId: "followup" };
+    const edited = await server.tasks.message(body);
+    await fs.writeFile(path.join(task.base.worktree, "followup.txt"), "previous edits");
+    const followup = await settle(await server.tasks.prepare({ ...body, version: edited.task.version, mutationId: "again" }));
+    assert.deepEqual(followup.base, task.base);
+    assert.equal(followup.runs.at(-1).context.snapshot.digest, (await fingerprint(task.base.worktree)).digest);
+    const failed = await settle(await server.tasks.create({ request: "Another task", prepare: true, mutationId: "broken" }));
+    assert.equal(failed.task.state, "blocked");
+    assert.match(failed.task.blockedReason, /resolve task base/);
+    assert.equal(failed.base, null);
+    git(repo, "config", "solumbe.baseRemote", "origin");
+    git(repo, "config", "solumbe.baseBranch", "main");
+    const fetchFailed = await settle(await server.tasks.create({ request: "Configured base", prepare: true, mutationId: "fetch-failed" }));
+    assert.match(fetchFailed.task.blockedReason, /Could not fetch task base origin\/main/);
+    assert.equal(fetchFailed.runs.length, 1);
+    assert.equal(fetchFailed.base, null);
+    if (process.env.CANVAS_BROWSER_TESTS === "1") {
+      const { chromium } = await import("playwright-core");
+      const { url } = await server.listen({ port: 0 });
+      const browser = await chromium.launch({ channel: "chrome" });
+      try {
+        const page = await browser.newPage();
+        page.setDefaultTimeout(10000);
+        await page.goto(url);
+        async function start(title) {
+          await page.locator("#new-request").click();
+          await page.locator("#request").fill(title);
+          await page.locator("#send").click();
+          await page.locator("#request-title").filter({ hasText: title }).waitFor();
+        }
+        await start("Check failed fetch");
+        await page.locator("#request-status").filter({ hasText: "Could not fetch task base" }).waitFor();
+        git(repo, "remote", "set-url", "origin", remote);
+        await start("Check fresh base");
+        await page
+          .locator("#request-source")
+          .filter({ hasText: "origin/main · " + expected })
+          .waitFor();
+        await page.locator("#request-status").filter({ hasText: "Context ready" }).waitFor();
+      } finally {
+        await browser.close();
+      }
+    }
   } finally {
     await server.close();
   }
