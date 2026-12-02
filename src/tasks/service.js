@@ -292,7 +292,8 @@ export function createTaskService(options) {
         }
       }
       const check = detail.checks.at(-1);
-      if (!check || check.run_id !== detail.runs.at(-1)?.id) return detail;
+      const execution = detail.runs.at(-1);
+      if (!check || !execution?.outcome?.worktree || execution.purpose !== "execution" || check.run_id !== execution.id) return detail;
       try {
         const workspace = taskWorkspace(detail);
         if (!workspace.workspaceId) return detail;

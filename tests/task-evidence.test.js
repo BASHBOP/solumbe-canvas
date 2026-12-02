@@ -32,6 +32,7 @@ test("gallery review keeps merge, check freshness, reported gaps and the exact s
     detail.dependencies.map((d) => [d.project, d.title, d.state, d.id]),
     [["bashbop-api", "Preserve mixed gallery uploads", "review", fixture.childId]],
   );
+  assert.deepEqual(reportEvidence(detail.runs.at(-1).outcome.result).reportedTask, { project: "bashbop-api", id: fixture.childId });
   const agent = reportEvidence(report);
   assert.match(agent.change, /uncropped/);
   assert.match(agent.gaps.join(" "), /browser test server/);

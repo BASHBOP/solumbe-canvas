@@ -1,6 +1,7 @@
 // Agent prose can describe a limitation or a change, but cannot certify a check.
 export function reportEvidence(report = "") {
-  const paragraphs = report.replace(/^Started [^\n]+ task task_[\w-]+\.\s*/, "").split(/\n\s*\n/);
+  const handoff = /^Started ([^\n]+) task (task_[\w-]+)\.\s*/.exec(report);
+  const paragraphs = report.slice(handoff?.[0].length ?? 0).split(/\n\s*\n/);
   const sentences = paragraphs
     .flatMap((p) => p.split(/(?<=[.!?])\s+|\n/))
     .map((s) => s.replace(/[*`]/g, "").trim())
@@ -20,7 +21,13 @@ export function reportEvidence(report = "") {
     .filter((p) => p && !/^(?:#|PR title|Validation|Tests?\b|Release dependenc|Checks?\b|\|)/i.test(p) && !gaps.includes(p) && !dependencies.includes(p))
     .slice(0, 2)
     .join(" ");
-  return { change: change.length > 360 ? change.slice(0, 357) + "…" : change, gaps, dependencies, claims };
+  return {
+    change: change.length > 360 ? change.slice(0, 357) + "…" : change,
+    gaps,
+    dependencies,
+    claims,
+    reportedTask: handoff && { project: handoff[1], id: handoff[2] },
+  };
 }
 
 export function checkEvidence(detail) {

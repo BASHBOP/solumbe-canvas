@@ -1929,3 +1929,22 @@ dialog::backdrop {
     gap: 4px;
   }
 }
+
+#pipeline-dialog {
+  --panel-solid: var(--raised);
+  --line-strong: var(--control-border);
+  --ink: var(--text);
+  --void: var(--surface);
+  --deterministic: var(--success);
+  --model: var(--accent);
+  --simulated: var(--working);
+  --error: var(--danger);
+}
+#pipeline-dialog .flow-scroll {
+  background-image: linear-gradient(var(--border) 1px, transparent 1px), linear-gradient(90deg, var(--border) 1px, transparent 1px);
+  background-size: 56px 56px;
+}
+
+#pipeline-dialog {
+  width: min(92vw, 1040px);
+}

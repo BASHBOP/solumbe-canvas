@@ -1,3 +1,4 @@
+import { drawPipeline } from "/pipeline-wave.js";
 import { checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
 import { api, el, pref } from "/dom.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
@@ -454,8 +455,8 @@ function renderEvidence(run) {
   }
   section("What changed", [report.change ? `Agent report · ${report.change}` : "No change summary recorded. Inspect the diff below."]);
   const checkSection = section(
-    "Project checks · Solumbe",
-    checks.rows.length ? checks.rows.map((r) => r.command + " · " + r.status) : ["No project-check evidence recorded"],
+    "Verification",
+    checks.rows.length ? checks.rows.map((r) => "Solumbe · " + r.command + " · " + r.status) : ["No project-check evidence recorded"],
   );
   for (const claim of report.claims) checkSection.append(el("p", "quiet", "Agent reported · " + claim));
   const open = section("Still open", [
@@ -464,14 +465,10 @@ function renderEvidence(run) {
         ? "Browser verification not run · Agent reported"
         : "Agent reported · " + gap,
     ),
-    ...report.dependencies.map(
-      (line) =>
-        (detail.dependencies?.some(
-          (task) => line.toLowerCase().includes(task.project.toLowerCase().replaceAll("-", " ")) || line.toLowerCase().includes(task.project.toLowerCase()),
-        )
-          ? "Agent reported · "
-          : "Reported, unlinked · ") + line,
-    ),
+    ...report.dependencies.map((line) => (detail.dependencies?.length ? "Agent reported · " : "Reported, unlinked · ") + line),
+    ...(report.reportedTask && !detail.dependencies?.some((task) => task.id === report.reportedTask.id)
+      ? ["Reported, unlinked · " + report.reportedTask.project + " task " + report.reportedTask.id]
+      : []),
     ...(run.task.blockedReason ? [run.task.blockedReason] : []),
   ]);
   for (const task of detail.dependencies ?? []) {
@@ -521,7 +518,22 @@ function showPipeline(replay) {
   const frames = byId("pipeline-frames");
   frames.replaceChildren();
   const events = run?.events ?? [];
-  const add = (event) => frames.append(el("li", null, describeStage(event, events) || event.stage));
+  const wave = byId("task-wave");
+  const view = { stages: new Map(), agent: null, done: false, failed: false };
+  const add = (event) => {
+    frames.append(el("li", null, describeStage(event, events) || event.stage));
+    if (!replay) return;
+    if (event.stage === "agent") {
+      view.agent = { name: event.data.agent, phase: event.data.phase === "step" ? "running" : event.data.phase, steps: event.data.steps };
+    } else {
+      view.stages.set(event.stage === "execute" ? "execute:" + (event.attempt ?? 1) : event.stage, event);
+      if (event.stage === "route") view.pick = event.data.agent;
+      if (event.stage === "result") view.done = true;
+      if (event.status === "error") view.failed = true;
+    }
+    drawPipeline(wave, view, event.stage);
+  };
+  if (!replay) drawPipeline(wave, { ...run, agent: run.agent && { ...run.agent, name: run.agent.agent } });
   if (!events.length) frames.append(el("li", "quiet", "No recorded stages"));
   else if (!replay) events.forEach(add);
   else {
