@@ -1,3 +1,5 @@
+import { drawPipeline } from "/pipeline-wave.js";
+import { checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
 import { api, el, pref } from "/dom.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
 import { renderMarkdown } from "/markdown.js";
@@ -152,14 +154,15 @@ function closeSidebar() {
 
 async function pick(id) {
   if (selected !== id) agentChoice = "";
+  tab = "activity";
   selected = id;
   taskDetail = null;
   pref.set("workspace-task", tasks.has(id) ? id : "");
   documentOpen = false;
   changesCache = "";
+  byId("panel-changes").replaceChildren();
   error("");
-  const savedTab = pref.get(`task-view-${id}`);
-  setTab(["activity", "changes", "context"].includes(savedTab) ? savedTab : "activity");
+  render();
   if (compactLayout.matches && sidebarOpen) closeSidebar();
   if (tasks.has(id)) {
     try {
@@ -375,16 +378,20 @@ function runTaskAction(action) {
 }
 
 function setTab(next, focus = false) {
+  if (tasks.has(selected)) pref.set(`task-choice-${selected}`, next);
   tab = next;
-  if (tasks.has(selected)) pref.set(`task-view-${selected}`, next);
   documentOpen = false;
+  render();
+  if (focus) byId(`tab-${next}`).focus();
+}
+
+function selectStageTab(run) {
+  if (run.task) tab = stageTab(run.detail, pref.get(`task-choice-${selected}`));
   for (const node of document.querySelectorAll("[data-tab]")) {
     const current = node.dataset.tab === tab;
     node.setAttribute("aria-selected", String(current));
     node.tabIndex = current ? 0 : -1;
-    if (current && focus) node.focus();
   }
-  render();
 }
 
 async function agentAction(run, action) {
@@ -431,6 +438,119 @@ function latestAgentEvent(run) {
   return run.events.findLast((event) => event.id === run.id && event.stage === "agent" && event.data.step);
 }
 
+function renderEvidence(run) {
+  const panel = byId("review-evidence");
+  panel.hidden = !run.task || !run.agent || !["done", "review", "blocked", "cancelled"].includes(run.task.state);
+  panel.replaceChildren();
+  if (panel.hidden) return;
+  const { detail } = run;
+  const report = reportEvidence(run.agent.result ?? "");
+  const checks = checkEvidence(detail);
+  function section(title, lines) {
+    const group = el("section");
+    group.append(el("h3", null, title));
+    for (const line of lines) group.append(el("p", null, line));
+    panel.append(group);
+    return group;
+  }
+  section("What changed", [report.change ? `Agent report · ${report.change}` : "No change summary recorded. Inspect the diff below."]);
+  const checkSection = section(
+    "Verification",
+    checks.rows.length ? checks.rows.map((r) => "Solumbe · " + r.command + " · " + r.status) : ["No project-check evidence recorded"],
+  );
+  for (const claim of report.claims) checkSection.append(el("p", "quiet", "Agent reported · " + claim));
+  const open = section("Still open", [
+    ...report.gaps.map((gap) =>
+      /blocked the browser test server|browser (?:verification|tests?) (?:did not run|not run)/i.test(gap)
+        ? "Browser verification not run · Agent reported"
+        : "Agent reported · " + gap,
+    ),
+    ...report.dependencies.map((line) => (detail.dependencies?.length ? "Agent reported · " : "Reported, unlinked · ") + line),
+    ...(report.reportedTask && !detail.dependencies?.some((task) => task.id === report.reportedTask.id)
+      ? ["Reported, unlinked · " + report.reportedTask.project + " task " + report.reportedTask.id]
+      : []),
+    ...(run.task.blockedReason ? [run.task.blockedReason] : []),
+  ]);
+  for (const task of detail.dependencies ?? []) {
+    const link = el("a", null, task.project + " · " + task.title);
+    link.href = "?task=" + encodeURIComponent(run.task.id) + "&linked=" + encodeURIComponent(task.id);
+    const row = el("p");
+    row.append(link, document.createTextNode(" · " + (taskLabels[task.state] ?? task.state)));
+    open.append(row);
+  }
+  if (open.childElementCount === 1) open.append(el("p", null, checks.passed ? "No blockers recorded" : "Current project verification is incomplete"));
+  const pr = detail.mergedAt
+    ? "PR merged"
+    : detail.prState
+      ? "PR " + detail.prState.toLowerCase()
+      : detail.draftPr
+        ? "PR recorded · merge unverified"
+        : "PR status unknown";
+  section("Decision and next step", [
+    (run.task.state === "done" ? "Accepted" : "Awaiting acceptance") + " · " + pr,
+    "Release readiness unverified",
+    report.gaps.some((gap) => /browser/i.test(gap)) && (report.dependencies.length || detail.dependencies?.length)
+      ? "Run browser verification and confirm the dependency before release."
+      : report.gaps.length || report.dependencies.length || detail.dependencies?.length
+        ? "Complete outstanding checks and confirm dependency status before release."
+        : checks.passed
+          ? "Review the diff against the acceptance criteria."
+          : "Verify the current worktree and review the results.",
+  ]);
+}
+
+function openLinked(task) {
+  byId("linked-title").textContent = task.title;
+  const body = byId("linked-body");
+  body.replaceChildren(
+    el("p", "quiet", task.project + " · " + (taskLabels[task.state] ?? task.state)),
+    el("p", null, task.request),
+    el("h3", null, "Acceptance criteria"),
+  );
+  for (const criterion of task.criteria) body.append(el("p", null, criterion));
+  openDialog("linked-dialog");
+}
+
+let replayTimer;
+function showPipeline(replay) {
+  window.clearInterval(replayTimer);
+  const run = currentRun();
+  const frames = byId("pipeline-frames");
+  frames.replaceChildren();
+  const events = run?.events ?? [];
+  const wave = byId("task-wave");
+  const view = { stages: new Map(), agent: null, done: false, failed: false };
+  const add = (event) => {
+    frames.append(el("li", null, describeStage(event, events) || event.stage));
+    if (!replay) return;
+    if (event.stage === "agent") {
+      view.agent = { name: event.data.agent, phase: event.data.phase === "step" ? "running" : event.data.phase, steps: event.data.steps };
+    } else {
+      view.stages.set(event.stage === "execute" ? "execute:" + (event.attempt ?? 1) : event.stage, event);
+      if (event.stage === "route") view.pick = event.data.agent;
+      if (event.stage === "result") view.done = true;
+      if (event.status === "error") view.failed = true;
+    }
+    drawPipeline(wave, view, event.stage);
+  };
+  if (!replay) drawPipeline(wave, { ...run, agent: run.agent && { ...run.agent, name: run.agent.agent } });
+  if (!events.length) frames.append(el("li", "quiet", "No recorded stages"));
+  else if (!replay) events.forEach(add);
+  else {
+    let index = 0;
+    add(events[index++]);
+    replayTimer = window.setInterval(() => {
+      if (index === events.length) return window.clearInterval(replayTimer);
+      add(events[index++]);
+      frames.lastElementChild.scrollIntoView({ block: "nearest" });
+    }, 400);
+  }
+  openDialog("pipeline-dialog");
+}
+byId("task-pipeline").onclick = () => showPipeline(false);
+byId("task-replay").onclick = () => showPipeline(true);
+byId("pipeline-dialog").onclose = () => window.clearInterval(replayTimer);
+
 function renderHeader(run) {
   byId("request-title").textContent = run.task?.title ?? run.request;
   byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
@@ -447,7 +567,7 @@ function renderHeader(run) {
   stepNode.hidden = !step;
   if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
-  const actionHost = run.task ? byId("task-progress") : document.querySelector(".request-header");
+  const actionHost = run.task && taskProgress(run) && byId("review-evidence").hidden ? byId("task-progress") : document.querySelector(".request-header");
   if (actions.parentElement !== actionHost) actionHost.append(actions);
   // Leave a native selector in place while someone is choosing an agent.
   if (
@@ -479,8 +599,7 @@ function renderHeader(run) {
       return;
     } else if (task.state === "running" && run.agent) actions.append(button("Cancel", () => runTaskAction("cancel")));
     else if (!task.archivedAt && task.state === "review" && tab === "changes") {
-      const latest = run.detail.checks?.at(-1);
-      const passed = latest?.verdict === "passed" && latest.run_id === run.id && latest.evidence.revision === task.revision;
+      const passed = checkEvidence(run.detail).passed;
       actions.append(
         button(
           checkingTask === task.id ? "Running checks…" : passed ? "Accept changes" : "Run checks",
@@ -565,8 +684,8 @@ api("/workspace/overview")
 function renderProgress(run) {
   const progress = run.task && taskProgress(run);
   const card = byId("task-progress");
-  card.hidden = !progress;
-  if (progress) {
+  card.hidden = !progress || !byId("review-evidence").hidden;
+  if (progress && !card.hidden) {
     card.dataset.state = checkingTask === run.task.id ? "running" : run.task.state;
     const latest = run.detail.runs.at(-1);
     let position = 0;
@@ -584,6 +703,7 @@ function renderProgress(run) {
     }
   }
   usagePanel.hidden = !run.task || !["ready", "review", "done", "blocked", "cancelled"].includes(run.task.state);
+  byId("task-replay").disabled = !run.events.length;
   if (usagePanel.hidden || !usagePanel.open) return;
   const records = run.detail.usage ?? [];
   const values = byId("usage-values");
@@ -783,7 +903,7 @@ function renderContext(run) {
   request.append(el("h3", null, "Request"), el("p", null, run.request));
   if (run.contextStale)
     request.append(el("p", "quiet", "The task instructions changed after this context was prepared. Prepare context again before starting an agent."));
-  if (run.request !== run.task?.title || run.contextStale) panel.append(request);
+  panel.append(request);
   if (run.task) {
     const criteria = el("section", "context-block");
     criteria.append(el("h3", null, "Acceptance criteria"));
@@ -838,7 +958,7 @@ async function renderChanges(run) {
     const answer = await api("/workspace/changes", { root: selectedRoot });
     if (token !== changesVersion || selected !== (run.task?.id ?? run.id) || tab !== "changes" || documentOpen) return;
     const check = run.detail?.checks?.at(-1);
-    const serialized = JSON.stringify([selectedRoot, run.id, answer, check, run.task?.state]);
+    const serialized = JSON.stringify([selectedRoot, run.id, answer, check, run.detail?.checkFreshness, run.task?.state]);
     if (serialized === changesCache) return;
     changesCache = serialized;
     panel.replaceChildren(el("p", "quiet", selectedRoot === "repo" ? "Main checkout · Changes against HEAD" : "Agent worktree · Changes against HEAD"));
@@ -856,9 +976,9 @@ async function renderChanges(run) {
     }
     if (check) {
       const details = el("details", "event-details");
-      details.append(el("summary", null, `Project checks · ${check.verdict}`), el("pre", null, JSON.stringify(check.evidence, null, 2)));
+      details.append(el("summary", null, "Recorded check details"), el("pre", null, JSON.stringify(check.evidence, null, 2)));
       panel.append(details);
-      if (!run.task.archivedAt && run.task.state === "review" && check.verdict === "passed")
+      if (!run.task.archivedAt && run.task.state === "review" && checkEvidence(run.detail).passed)
         panel.append(button("Run checks again", () => runTaskAction("validate")));
     }
     if (!answer.files.length) panel.append(el("p", "doc-note", "No changes against HEAD."));
@@ -869,6 +989,7 @@ async function renderChanges(run) {
       panel.append(row);
     }
   } catch (problem) {
+    changesCache = "";
     if (token === changesVersion && selected === (run.task?.id ?? run.id)) panel.replaceChildren(el("p", "failed", problem.message));
   }
 }
@@ -921,6 +1042,8 @@ function render() {
   byId("request-view").hidden = !run || documentOpen;
   byId("document-view").hidden = !documentOpen;
   if (run) {
+    selectStageTab(run);
+    renderEvidence(run);
     renderHeader(run);
     renderProgress(run);
     for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab;
@@ -1370,19 +1493,26 @@ window.setInterval(() => {
   refreshHealth();
   if (selected && tab === "changes" && !documentOpen) renderChanges(currentRun());
 }, 5000);
+let lastEvidenceRefresh = 0;
 window.setInterval(() => {
-  if (document.visibilityState === "visible") refreshTasks();
+  if (document.visibilityState !== "visible") return;
+  const refreshEvidence = taskDetail && ["review", "done"].includes(taskDetail.task.state) && Date.now() - lastEvidenceRefresh > 30000;
+  if (refreshEvidence) lastEvidenceRefresh = Date.now();
+  refreshTasks(refreshEvidence);
 }, 1000);
 setSidebar(sidebarOpen);
 render();
 refreshHealth();
 refreshTasks(true).then(async () => {
-  const saved = pref.get("workspace-task");
+  const params = new URLSearchParams(window.location.search);
+  const saved = params.get("task") ?? pref.get("workspace-task");
   if (!selected && tasks.has(saved)) await pick(saved);
   else if (!selected && saved !== "") {
     const latest = [...tasks.values()].find((task) => !task.archivedAt);
     if (latest) await pick(latest.id);
   }
+  const linked = taskDetail?.dependencies?.find((task) => task.id === params.get("linked"));
+  if (linked) openLinked(linked);
   restoringTask = false;
   render();
 });

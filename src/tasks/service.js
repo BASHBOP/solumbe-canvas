@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 import { runPipeline } from "../pipeline.js";
-import { publishDraft } from "./draft-pr.js";
+import { publishDraft, readPrState } from "./draft-pr.js";
 import { fingerprint } from "./fingerprint.js";
 import { runCheck } from "./checks.js";
 import { createTaskStore } from "./store.js";
@@ -265,6 +265,8 @@ export function createTaskService(options) {
     }
   }
 
+  // Polling task details should not start a GitHub CLI process for every tab refresh.
+  const prStates = new Map();
   return {
     bus,
     ready,
@@ -273,6 +275,33 @@ export function createTaskService(options) {
       if (checking.has(body.taskId) || publishing.has(body.taskId))
         throw Object.assign(new Error("Wait for the checks or PR handoff to finish."), { status: 409 });
       return call("removeFromActive", body);
+    },
+    async detail(/** @type {any} */ input) {
+      const detail = await call("getTask", input);
+      const url = detail.draftPr?.url;
+      if (url && !detail.mergedAt && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url)) {
+        let cached = prStates.get(url);
+        if (!cached || cached.expires < Date.now()) {
+          cached = { expires: Date.now() + 60000, result: readPrState(url).catch(() => null) };
+          prStates.set(url, cached);
+        }
+        const pr = await cached.result;
+        if (pr?.url === url) {
+          detail.prState = pr.state;
+          detail.mergedAt = pr.mergedAt;
+        }
+      }
+      const check = detail.checks.at(-1);
+      const execution = detail.runs.at(-1);
+      if (!check || !execution?.outcome?.worktree || execution.purpose !== "execution" || check.run_id !== execution.id) return detail;
+      try {
+        const workspace = taskWorkspace(detail);
+        if (!workspace.workspaceId) return detail;
+        const snapshot = await fingerprint(workspace.repo);
+        return { ...detail, checkFreshness: check.fingerprint === snapshot.digest ? "current" : "stale" };
+      } catch {
+        return { ...detail, checkFreshness: "unavailable" };
+      }
     },
     async create(/** @type {any} */ body) {
       const created = await call("createTask", body);
