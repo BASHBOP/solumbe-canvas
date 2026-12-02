@@ -17,6 +17,22 @@ export async function openPrBrowser(url) {
   return {
     close: () => browser.close(),
     async blockedDoubleClick() {
+      const checks = Promise.withResolvers();
+      let validations = 0;
+      await page.route("**/validate", async (route) => {
+        validations++;
+        await checks.promise;
+        await route.fulfill({ status: 503, json: { error: "Checks unavailable" } });
+      });
+      await button("Run checks").evaluate((node) => {
+        node.click();
+        node.click();
+      });
+      assert.ok(await button("Running checks…").isDisabled());
+      checks.resolve();
+      await page.locator("#action-error").filter({ hasText: "Checks unavailable" }).waitFor();
+      assert.equal(validations, 1);
+      assert.ok(await button("Run checks").isEnabled());
       const create = button("Open PR");
       await create.dblclick();
       const pending = button("Opening PR…");
@@ -39,6 +55,28 @@ export async function openPrBrowser(url) {
       await updateStatus("OPEN");
       await page.reload();
       await page.getByText(/GitHub · Open \(Draft\)/).waitFor();
+      const refresh = Promise.withResolvers();
+      let attempts = 0;
+      await page.route("**/pr-status", async (route) => {
+        attempts++;
+        await refresh.promise;
+        await route.abort();
+      });
+      await button("Refresh PR status").evaluate((node) => {
+        node.click();
+        node.click();
+      });
+      assert.ok(await button("Refreshing PR status…").isDisabled());
+      assert.ok((await page.locator("#pr-status").innerText()).includes("Open (Draft)"));
+      refresh.resolve();
+      await page
+        .locator("#pr-status")
+        .getByText(/Open .*Last confirmed.*Stale/)
+        .waitFor();
+      assert.equal(attempts, 1);
+      await page.unroute("**/pr-status");
+      await button("Retry PR status").click();
+      await button("Refresh PR status").waitFor();
       const before = submissions;
       const popup = context.waitForEvent("page");
       await page.getByRole("link", { name: "View PR" }).click();

@@ -617,7 +617,8 @@ kbd {
 .heading-copy {
   min-width: 0;
 }
-.heading-copy h1 {
+.heading-copy h1,
+#loading-task-title {
   font-size: clamp(25px, 3.5vw, 38px);
   letter-spacing: -0.04em;
   line-height: 1.2;
@@ -1964,4 +1965,44 @@ dialog::backdrop {
 .instruction-image {
   overflow-wrap: anywhere;
   max-width: 100%;
+}
+
+.task-feedback {
+  width: min(100%, 940px);
+  margin: 1rem auto;
+  overflow-wrap: anywhere;
+}
+
+.task-feedback.awaiting-detail {
+  flex: 1 0 auto;
+  min-height: 220px;
+  margin-block: 0;
+  padding-block: 44px 22px;
+}
+#task-feedback-text {
+  color: var(--muted);
+}
+#task-placeholder {
+  margin-top: 32px;
+  padding: 24px 0;
+  border-top: 1px solid var(--border);
+}
+#task-placeholder i {
+  display: block;
+  height: 12px;
+  width: min(80%, 32rem);
+  margin-bottom: 16px;
+  background: var(--border);
+  border-radius: 6px;
+}
+#task-placeholder i:first-child {
+  width: min(35%, 10rem);
+}
+#task-placeholder i:last-child {
+  width: min(65%, 24rem);
+}
+.task-feedback.refresh-failed:not(.awaiting-detail) {
+  padding: 10px 14px;
+  background: var(--surface);
+  border-inline-start: 3px solid var(--working);
 }

@@ -73,6 +73,12 @@
           <h1>What are you working on?</h1>
           <p class="welcome-tagline">Deterministic context. Verifiable changes.</p>
         </section>
+        <div id="task-feedback" class="task-feedback" hidden>
+          <h1 id="loading-task-title" hidden></h1>
+          <span id="task-feedback-text" role="status"></span>
+          <button type="button" id="retry-task" hidden>Retry</button>
+          <div id="task-placeholder" aria-hidden="true" hidden><i></i><i></i><i></i></div>
+        </div>
         <section id="request-view" class="request-view" hidden>
           <header class="request-header">
             <div class="heading-copy">
@@ -147,6 +153,11 @@
             </details>
           </div>
           <div id="panel-activity" class="task-panel" role="tabpanel" aria-labelledby="tab-activity"></div>
+          <div id="changes-status" hidden>
+            <div id="changes-feedback" hidden>
+              <span id="changes-feedback-text" role="status"></span> <button id="retry-changes" type="button" hidden>Retry</button>
+            </div>
+          </div>
           <div id="panel-changes" class="task-panel" role="tabpanel" aria-labelledby="tab-changes" hidden></div>
           <div id="panel-context" class="task-panel" role="tabpanel" aria-labelledby="tab-context" hidden></div>
           <details id="task-usage" class="output-details" hidden>
