@@ -465,8 +465,15 @@ function renderEvidence(run) {
   const panel = byId("review-evidence");
   panel.hidden = !run.task || !run.agent || !["done", "review", "blocked", "cancelled"].includes(run.task.state);
   panel.replaceChildren();
+  const statuses = byId("review-statuses");
+  statuses.hidden = panel.hidden;
   if (panel.hidden) return;
   const { detail } = run;
+  const pr = detail.linkedPr ? "PR " + prStatusLabel(detail.linkedPr) : "PR status unknown";
+  const labels = [run.task.state === "done" ? "Accepted" : "Awaiting acceptance", pr, "Release readiness unverified"];
+  if (statuses.textContent !== labels.join(" · ")) {
+    statuses.replaceChildren(...labels.map((label, i) => el("span", null, (i ? " · " : "") + label)));
+  }
   const report = reportEvidence(run.agent.result ?? "");
   const checks = checkEvidence(detail);
   function section(title, lines) {
@@ -502,10 +509,7 @@ function renderEvidence(run) {
     open.append(row);
   }
   if (open.childElementCount === 1) open.append(el("p", null, checks.passed ? "No blockers recorded" : "Current project verification is incomplete"));
-  const pr = detail.linkedPr ? "PR " + prStatusLabel(detail.linkedPr) : "PR status unknown";
-  section("Decision and next step", [
-    (run.task.state === "done" ? "Accepted" : "Awaiting acceptance") + " · " + pr,
-    "Release readiness unverified",
+  section("Next step", [
     report.gaps.some((gap) => /browser/i.test(gap)) && (report.dependencies.length || detail.dependencies?.length)
       ? "Run browser verification and confirm the dependency before release."
       : report.gaps.length || report.dependencies.length || detail.dependencies?.length
@@ -603,6 +607,7 @@ function renderHeader(run) {
   byId("task-options-open").hidden = !run.task;
   const statusText = status(run);
   const statusNode = byId("request-status");
+  statusNode.hidden = !byId("review-statuses").hidden && statusText === "Accepted";
   const agentWorking = run.task?.state === "running" && Boolean(run.agent);
   statusNode.classList.toggle("agent-working", agentWorking);
   if (statusNode.textContent !== statusText) statusNode.textContent = statusText;

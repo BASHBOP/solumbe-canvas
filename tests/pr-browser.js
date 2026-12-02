@@ -53,6 +53,8 @@ export async function openPrBrowser(url) {
         await updateStatus(state);
         await button("Refresh PR status").click();
         await page.locator("#pr-status").getByText(label, { exact: false }).waitFor();
+        const titleStatus = "PR " + label.replace("GitHub · ", "");
+        await page.locator("#review-statuses").getByText(titleStatus, { exact: false }).waitFor();
         if (state === "MERGED") {
           const mergedTime = await page.evaluate(() => new Date("2026-01-01T10:00:00Z").toLocaleString());
           assert.ok((await page.locator("#pr-status").innerText()).includes(mergedTime));
