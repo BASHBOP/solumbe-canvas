@@ -37,7 +37,11 @@
   "dependencies": {
     "@bashbop/solumbe": "4.14.0",
     "@nugehs/aiglare": "0.2.3",
-    "@nugehs/bouncer": "0.3.0"
+    "@nugehs/bouncer": "0.3.0",
+    "image-size": "^2.3.0",
+    "pdfjs-dist": "^6.5.438",
+    "saxes": "^6.0.0",
+    "yauzl": "^3.4.0"
   },
   "keywords": [
     "solumbe",
@@ -52,6 +56,7 @@
     "@eslint/js": "^9.39.5",
     "@tauri-apps/cli": "^2.12.4",
     "@types/node": "^26.6.2",
+    "@types/yauzl": "^3.4.0",
     "eslint": "^9.39.5",
     "prettier": "^3.9.8",
     "typescript": "^6.0.3"

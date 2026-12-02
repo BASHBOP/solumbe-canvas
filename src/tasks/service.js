@@ -1,3 +1,4 @@
+import { handoffMode } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 
 import { runPipeline } from "../pipeline.js";
@@ -156,6 +157,7 @@ export function createTaskService(options) {
       const workspace = taskWorkspace(detail);
       if (context?.snapshot?.digest !== (await fingerprint(workspace.repo)).digest)
         throw Object.assign(new Error("Repository inputs changed or the snapshot is missing. Prepare context again."), { status: 409 });
+      const files = await call("taskFiles", { taskId: body.taskId, fileIds: detail.attachments.map((/** @type {any} */ file) => file.id) });
       outcome = await agents.launch({
         id,
         workspaceId: workspace.workspaceId,
@@ -165,9 +167,10 @@ export function createTaskService(options) {
         agent,
         picked: context?.pick?.agent,
         context: context?.summary,
-        images: detail.attachments.length
-          ? await call("taskImages", { ...body, imageIds: detail.attachments.map((/** @type {any} */ image) => image.id) })
-          : [],
+        images: files.filter((/** @type {any} */ file) => handoffMode(file, agent) === "original"),
+        references: files
+          .filter((/** @type {any} */ file) => handoffMode(file, agent) === "text")
+          .map((/** @type {any} */ file) => ({ name: file.name, text: file.reference })),
       });
     } catch (error) {
       await writes.get(id);

@@ -25,7 +25,17 @@
       "../public/": "app/public/",
       "../node_modules/@bashbop/solumbe/": "app/node_modules/@bashbop/solumbe/",
       "../node_modules/@nugehs/": "app/node_modules/@nugehs/",
-      "../node_modules/typescript/": "app/node_modules/typescript/"
+      "../node_modules/typescript/": "app/node_modules/typescript/",
+      "../node_modules/pdfjs-dist/package.json": "app/node_modules/pdfjs-dist/package.json",
+      "../node_modules/pdfjs-dist/legacy/build/": "app/node_modules/pdfjs-dist/legacy/build/",
+      "../node_modules/pdfjs-dist/standard_fonts/": "app/node_modules/pdfjs-dist/standard_fonts/",
+      "../node_modules/pdfjs-dist/cmaps/": "app/node_modules/pdfjs-dist/cmaps/",
+      "../node_modules/@napi-rs/": "app/node_modules/@napi-rs/",
+      "../node_modules/image-size/": "app/node_modules/image-size/",
+      "../node_modules/saxes/": "app/node_modules/saxes/",
+      "../node_modules/xmlchars/": "app/node_modules/xmlchars/",
+      "../node_modules/yauzl/": "app/node_modules/yauzl/",
+      "../node_modules/pend/": "app/node_modules/pend/"
     },
     "macOS": {
       "signingIdentity": "-",

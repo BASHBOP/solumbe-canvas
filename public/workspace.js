@@ -1,5 +1,6 @@
 import { drawPipeline } from "/pipeline-wave.js";
 import { checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
+import { formats, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
 import { api, el, pref } from "/dom.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
 import { renderMarkdown } from "/markdown.js";
@@ -9,8 +10,8 @@ const byId = (id) => document.getElementById(id);
 const runs = new Map();
 const tasks = new Map();
 const pendingWrites = new Map();
-const draftsWithImages = new Map();
-const imageTypes = ["image/png", "image/jpeg", "image/webp"];
+const draftFiles = new Map();
+byId("file-input").accept = formats.flatMap((f) => f.extensions.map((e) => "." + e)).join(",");
 let savingInstructions = false;
 let taskDetail = null;
 let agentChoice = "";
@@ -421,7 +422,18 @@ function renderTaskLaunch(actions, recommendation, disabled) {
     recommendation && available[recommendation] !== false ? recommendation : Object.keys(agentLabels).find((agent) => available[agent] !== false);
   selector.value = agentChoice || preferred || recommendation || "";
   const launch = button("Start agent", () => taskAction("launch", { agent: selector.value }).catch(() => {}), "primary");
+  const manifest = el("div", "attachment-manifest");
+  const files = currentRun()?.detail?.attachments ?? [];
   const syncLaunch = () => {
+    manifest.replaceChildren();
+    if (files.length) {
+      manifest.append(el("strong", null, "Files for " + (agentLabels[selector.value] ?? "next run")));
+      for (const file of files) {
+        const mode = handoffMode(file, selector.value);
+        const label = mode === "original" ? "Original image" : mode === "text" ? "Share text · " + file.note : "Cannot read · skipped · " + file.note;
+        manifest.append(el("div", null, file.name + " — " + label));
+      }
+    }
     launch.textContent = selector.value ? `Start ${agentLabels[selector.value]}` : "Start agent";
     launch.disabled = disabled || !selector.value || available[selector.value] === false;
   };
@@ -432,6 +444,7 @@ function renderTaskLaunch(actions, recommendation, disabled) {
   });
   syncLaunch();
   actions.append(selector, launch);
+  if (files.length) actions.append(manifest);
 }
 
 function latestAgentEvent(run) {
@@ -880,11 +893,7 @@ function renderActivity(run) {
       if (images?.length) {
         const gallery = el("div", "instruction-images");
         for (const image of images) {
-          const preview = el("img");
-          preview.src = `/tasks/${run.task.id}/images/${image.id}`;
-          preview.alt = image.name;
-          preview.loading = "lazy";
-          gallery.append(preview);
+          gallery.append(savedAttachment(run.task.id, image));
         }
         item.append(gallery);
       }
@@ -905,6 +914,14 @@ function renderContext(run) {
     request.append(el("p", "quiet", "The task instructions changed after this context was prepared. Prepare context again before starting an agent."));
   panel.append(request);
   if (run.task) {
+    if (run.detail.attachments?.length) {
+      const references = el("section", "context-block");
+      references.append(el("h3", null, "Instruction files"));
+      const list = el("div", "instruction-images");
+      for (const file of run.detail.attachments) list.append(savedAttachment(run.task.id, file));
+      references.append(list);
+      panel.append(references);
+    }
     const criteria = el("section", "context-block");
     criteria.append(el("h3", null, "Acceptance criteria"));
     if (run.task.criteria.length) {
@@ -940,7 +957,7 @@ function renderContext(run) {
     agent.append(el("h3", null, "Suggested agent"), el("p", null, `${run.pick.label ?? run.pick.agent} · ${run.pick.why ?? "Selected by Solumbe routing"}`));
     if (run.task?.state === "ready" && !run.task.archivedAt && health?.agents?.enabled) {
       const other = run.pick.agent === "codex" ? "claude" : "codex";
-      if (health.agents.available?.[other])
+      if (health.agents.available?.[other] && !run.detail.attachments?.length)
         agent.append(
           button(`Start with ${other === "claude" ? "Claude Code" : "Codex"} instead`, () => taskAction("launch", { agent: other }).catch(() => {})),
         );
@@ -1035,7 +1052,7 @@ function render() {
   byId("task-filter").hidden = ![...tasks.values()].some((task) => task.archivedAt);
   document.body.classList.toggle("empty-workspace", !tasks.size && !runs.size && !run);
   byId("request").placeholder = run?.task ? "Add instructions to this task…" : "Describe what you want to work on…";
-  renderComposerImages();
+  renderComposerFiles();
   composer.hidden = (!run && restoringTask) || Boolean(run?.task?.archivedAt);
   byId("request-view").classList.toggle("preparing", run?.task?.state === "running" && !run.agent);
   welcome.hidden = !showWelcome;
@@ -1185,58 +1202,80 @@ async function openFiles() {
   }
 }
 
-function renderComposerImages() {
-  const previews = byId("composer-images");
-  const images = draftsWithImages.get(selected) ?? [];
+function savedAttachment(taskId, file) {
+  const figure = el("div", "instruction-image");
+  const url = "/tasks/" + taskId + "/files/" + file.id;
+  const link = el("a", null, fileLabel(file.name, file.bytes));
+  link.href = url;
+  link.download = file.name;
+  if (file.type.startsWith("image/")) {
+    const preview = el("img");
+    preview.src = url;
+    preview.alt = file.name;
+    preview.loading = "lazy";
+    figure.append(preview);
+  }
+  figure.append(link, el("small", null, file.note || "Local image preview"));
+  return figure;
+}
+function fileLabel(name, size) {
+  return name + " · " + (name.split(".").at(-1) ?? "").toUpperCase() + " · " + size.toLocaleString() + " bytes";
+}
+function renderComposerFiles() {
+  const previews = byId("composer-files");
+  const images = draftFiles.get(selected) ?? [];
   previews.replaceChildren();
   previews.hidden = images.length === 0;
   for (const image of images) {
     const figure = el("div", "instruction-image");
     const preview = el("img");
-    preview.src = image.url;
+    if (fileFormat(image.file.name)?.reader === "image") preview.src = image.url;
     preview.alt = image.file.name;
     const remove = button(
       "Remove",
       () => {
         URL.revokeObjectURL(image.url);
         images.splice(images.indexOf(image), 1);
-        if (!images.length) draftsWithImages.delete(selected);
-        renderComposerImages();
+        if (!images.length) draftFiles.delete(selected);
+        renderComposerFiles();
       },
       "subtle",
     );
     remove.setAttribute("aria-label", `Remove ${image.file.name}`);
     remove.disabled = savingInstructions;
-    figure.append(preview, remove);
+    if (fileFormat(image.file.name)?.reader === "image") figure.append(preview);
+    figure.append(el("span", null, fileLabel(image.file.name, image.file.size)), remove);
     previews.append(figure);
   }
 }
 
-function attachImages(files) {
+function attachFiles(files) {
   if (savingInstructions || byId("ask").hidden) return;
-  const images = draftsWithImages.get(selected) ?? [];
+  const images = draftFiles.get(selected) ?? [];
   const used = currentRun()?.detail?.attachments?.length ?? 0;
-  if (files.length + images.length + used > 4) return error("Attach up to four images per task.");
-  if (files.some((file) => !imageTypes.includes(file.type) || !file.size || file.size > 2 * 1024 * 1024))
-    return error("Choose PNG, JPEG, or WebP images of 2 MB or less.");
+  if (files.length + images.length + used > fileLimit) return error("Attach up to four files per task.");
+  for (const file of files) {
+    if (!fileFormat(file.name)) return error("Unsupported file: " + file.name);
+    if (!file.size || file.size > byteLimit) return error(file.name + " must contain 1 byte to 2 MiB.");
+  }
   for (const file of files) images.push({ file, url: URL.createObjectURL(file) });
-  if (images.length) draftsWithImages.set(selected, images);
+  if (images.length) draftFiles.set(selected, images);
   error("");
-  renderComposerImages();
+  renderComposerFiles();
 }
 
-function readImage(file) {
+function readFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new window.FileReader();
     reader.addEventListener("error", () => reject(new Error(`Could not read ${file.name}.`)));
-    reader.addEventListener("load", () => resolve({ name: file.name, type: file.type, data: String(reader.result).split(",")[1] }));
+    reader.addEventListener("load", () => resolve({ name: file.name, type: fileFormat(file.name).type, data: String(reader.result).split(",")[1] }));
     reader.readAsDataURL(file);
   });
 }
 
-byId("attach-image").addEventListener("click", () => byId("image-input").click());
-byId("image-input").addEventListener("change", (event) => {
-  attachImages([...event.target.files]);
+byId("attach-file").addEventListener("click", () => byId("file-input").click());
+byId("file-input").addEventListener("change", (event) => {
+  attachFiles([...event.target.files]);
   event.target.value = "";
 });
 const composer = byId("ask");
@@ -1253,7 +1292,7 @@ document.addEventListener("drop", (event) => {
   if (!event.dataTransfer?.files.length) return;
   event.preventDefault();
   composer.classList.remove("image-drop-target");
-  if (composer.contains(event.target)) attachImages([...event.dataTransfer.files]);
+  if (composer.contains(event.target)) attachFiles([...event.dataTransfer.files]);
 });
 
 byId("ask").addEventListener("submit", async (event) => {
@@ -1262,16 +1301,16 @@ byId("ask").addEventListener("submit", async (event) => {
   const text = input.value.trim();
   if (!text || savingInstructions) return;
   const taskKey = selected;
-  const images = draftsWithImages.get(taskKey) ?? [];
+  const images = draftFiles.get(taskKey) ?? [];
   const existingTask = Boolean(currentRun()?.task);
   savingInstructions = true;
   error("");
   byId("send").disabled = true;
-  renderComposerImages();
+  renderComposerFiles();
   composer.setAttribute("aria-busy", "true");
   byId("send-label").textContent = existingTask ? "Saving…" : "Starting…";
   try {
-    const attachments = await Promise.all(images.map(({ file }) => readImage(file)));
+    const attachments = await Promise.all(images.map(({ file }) => readFile(file)));
     if (selected !== taskKey) throw new Error("Return to the original task to save these instructions.");
     if (existingTask) {
       const saved = await taskAction("messages", { body: text, attachments });
@@ -1285,7 +1324,7 @@ byId("ask").addEventListener("submit", async (event) => {
     }
     input.value = "";
     for (const image of images) URL.revokeObjectURL(image.url);
-    draftsWithImages.delete(taskKey);
+    draftFiles.delete(taskKey);
   } catch (problem) {
     error(problem.message);
   } finally {
