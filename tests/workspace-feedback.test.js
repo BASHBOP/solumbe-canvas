@@ -53,13 +53,31 @@ test("task feedback survives slow responses, failures and navigation", { skip: p
       await row(b);
       assert.equal(await page.locator("#request").inputValue(), "Keep these instructions");
       await page.getByRole("button", { name: "Remove notes.txt" }).waitFor();
+      await page.locator("#request-title").waitFor();
+      const titleBefore = await page.locator("#request-title").boundingBox();
+      const poll = Promise.withResolvers();
+      const polled = page.waitForRequest((r) => r.url().endsWith("/" + b.id));
+      await page.route("**/tasks/" + b.id, async (route) => {
+        await poll.promise;
+        await route.continue();
+      });
+      await create("Trigger a background update at " + width);
+      await polled;
+      assert.equal(await page.locator("#task-feedback").isVisible(), false);
+      assert.equal((await page.locator("#request-title").boundingBox()).y, titleBefore.y);
+      const response = page.waitForResponse((r) => r.url().endsWith("/" + b.id));
+      poll.resolve();
+      await (await response).finished();
+      await page.unroute("**/tasks/" + b.id);
       const refresh = Promise.withResolvers();
       await page.route("**/tasks/" + b.id, async (route) => {
         await refresh.promise;
         await route.fulfill({ status: 503, json: { error: "Detail offline" } });
       });
       await row(b);
-      await page.getByText("Loading task…", { exact: true }).waitFor();
+      await page.locator("#request-status").filter({ hasText: "Loading task…" }).waitFor();
+      assert.equal(await page.locator("#task-feedback").isVisible(), false);
+      assert.equal((await page.locator("#request-title").boundingBox()).y, titleBefore.y);
       assert.ok(await page.getByRole("heading", { name: b.title, exact: true }).isVisible());
       const input = page.locator("#request");
       await input.focus();
