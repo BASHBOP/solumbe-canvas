@@ -38,11 +38,25 @@ test("repository scans use the connected checkout, report actual findings, and r
     const { bouncer, aiglare } = await finished();
     assert.match(bouncer.scope, /Default packs/);
     assert.equal(aiglare.state, "Gate blocked");
+    assert.equal(aiglare.severity, "critical");
     assert.equal(aiglare.findings[0].title, "booking.ts");
     assert.match(aiglare.findings[0].note, /Human review/);
     assert.ok(aiglare.findings[0].evidence.some((source) => source.path === "booking.ts" && Number(source.line) > 0));
     await start({ action: "connect" });
     assert.equal((await finished()).aiglare.checkedAt, aiglare.checkedAt);
+    const booking = path.join(repo, "booking.ts");
+    await fs.writeFile(
+      booking,
+      (await fs.readFile(booking, "utf8"))
+        .replace("await prisma", "if (req.approve) await prisma")
+        .replace("JSON.parse(result.choices[0].message.content)", "result"),
+    );
+    const rerun = await (await start({ tool: "aiglare" })).json();
+    assert.equal(rerun.checks.find((check) => check.tool === "aiglare").severity, "critical");
+    assert.equal((await finished()).aiglare.severity, "high");
+    await fs.unlink(booking);
+    await start({ tool: "aiglare" });
+    assert.equal((await finished()).aiglare.severity, undefined);
     const config = path.join(repo, "bouncer.config.json");
     await fs.writeFile(config, '{"target":{"repo":".."}}');
     await start({ tool: "bouncer" });

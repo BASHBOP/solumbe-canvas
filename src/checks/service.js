@@ -14,7 +14,8 @@ export function createRepositoryChecks(repo) {
       const check = checks.get(tool);
       if (!check) throw Object.assign(new Error("Unknown repository check"), { status: 400 });
       if (check.state === "Running") return;
-      checks.set(tool, { tool, state: "Running" });
+      const previousSeverity = check.severity;
+      checks.set(tool, { tool, severity: previousSeverity, state: "Running" });
       execFile(
         process.execPath,
         [worker, tool],
@@ -23,9 +24,20 @@ export function createRepositoryChecks(repo) {
           const checkedAt = new Date().toISOString();
           try {
             if (error) throw new Error(error.killed ? "Scan timed out." : stderr.trim() || error.message);
-            checks.set(tool, { tool, checkedAt, ...JSON.parse(stdout) });
+            /** @type {{ state: string, findings: { severity?: string }[] }} */
+            const report = JSON.parse(stdout);
+            const levels = new Set(report.findings.map((finding) => finding.severity));
+            if (report.state === "Inconclusive") levels.add(previousSeverity);
+            const severity = ["critical", "high"].find((level) => levels.has(level));
+            checks.set(tool, { tool, checkedAt, ...report, severity });
           } catch (problem) {
-            checks.set(tool, { tool, checkedAt, state: "Scan error", summary: String(problem instanceof Error ? problem.message : problem).slice(0, 1000) });
+            checks.set(tool, {
+              tool,
+              checkedAt,
+              severity: previousSeverity,
+              state: "Scan error",
+              summary: String(problem instanceof Error ? problem.message : problem).slice(0, 1000),
+            });
           }
         },
       );

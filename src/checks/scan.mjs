@@ -35,6 +35,7 @@ async function bouncer() {
     warnings: [...meta.warnings, ...meta.missingRoots.map((root) => "Missing scan root: " + root)],
     findings: findings.map((finding) => ({
       status: finding.status,
+      severity: finding.status === "fail" ? finding.severity : null,
       title: finding.ruleId,
       detail: finding.intent,
       note: [finding.reason, finding.status === "fail" ? finding.fix : null].filter(Boolean).join(" · "),
@@ -70,6 +71,7 @@ async function aiglare() {
           .map(([, label]) => label);
         return {
           status: surface.severity,
+          severity: { red: "critical", amber: "high" }[surface.severity] ?? null,
           title: surface.file,
           detail: [surface.providerLabel, surface.sink, ...surface.sideEffects].join(" · "),
           note: missing.length ? `Guardrails not detected: ${missing.join(", ")}` : "",
