@@ -1,84 +1,15 @@
-name: Release
-
-# Builds the desktop app for macOS (Apple Silicon and Intel), Linux and Windows
-# and attaches the installers to a DRAFT GitHub release, which a person reviews
-# and publishes. Nothing here publishes on its own.
-#
-# The builds are not signed with a developer certificate: macOS is ad-hoc signed
-# and not notarised, Windows is unsigned. A downloaded copy is therefore blocked
-# by Gatekeeper, and warned about by SmartScreen, until it is allowed by hand.
-# Signing needs certificates added as repository secrets.
-
-on:
-  push:
-    # A release tag is v<version>, and the version is semantic: v1.4.0, v2.0.0-rc.1.
-    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
-  workflow_dispatch:
-
+name: Package Linux installers for v0.2.5
+on: workflow_dispatch
 permissions:
   contents: write
-
 jobs:
-  # Before anything is built: the tag must be the version the files carry.
-  # A tag that says one thing on an app that says another is not a release.
-  version:
-    name: Version matches the tag
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.read.outputs.version }}
-      release_id: ${{ steps.draft.outputs.id }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Check
-        run: node scripts/version.mjs check ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-      - id: read
-        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-
-      # One draft, made here, before the builds start. Left to the build jobs, each
-      # of the four looks for the draft at the same moment, finds none, and makes
-      # its own: v0.1.0 came out as two drafts with the installers split between them.
-      # A re-run attaches to the draft that is already there.
-      - id: draft
-        name: Create the draft release the builds attach to
-        env:
-          GH_TOKEN: ${{ github.token }}
-          # A run started by hand is not a release: it gets a prerelease tag of its own, v1.4.0-dev.57.
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-dev.{1}', steps.read.outputs.version, github.run_number) }}
-          # A semantic prerelease (anything with a hyphen) is published as one.
-          PRERELEASE: ${{ github.ref_type != 'tag' || contains(github.ref_name, '-') }}
-          BODY: "Unsigned build. On macOS, allow it in System Settings ▸ Privacy & Security after the first open is blocked. On Windows, choose More info ▸ Run anyway."
-        run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" | head -n 1)
-          if [ -z "$id" ]; then
-            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -f name="Solumbe Canvas $TAG" -f body="$BODY" -F draft=true -F prerelease="$PRERELEASE" --jq .id)
-          fi
-          echo "id=$id" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: version
-    name: ${{ matrix.label }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: macOS (Apple Silicon)
-            os: macos-latest
-            target: aarch64-apple-darwin
-          - label: macOS (Intel)
-            os: macos-latest
-            target: x86_64-apple-darwin
-          - label: Linux (x64)
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - label: Windows (x64)
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 4b2bab8586c665bfeada9377620dadd4dc3f1fa9
+
 
       - uses: actions/setup-node@v4
         with:
@@ -87,7 +18,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-unknown-linux-gnu
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -104,12 +35,21 @@ jobs:
 
       # The Node the app ships, for this target, checked against nodejs.org's SHASUMS256.txt.
       - name: Fetch the bundled Node
-        run: node scripts/fetch-node.mjs ${{ matrix.target }}
+        run: node scripts/fetch-node.mjs x86_64-unknown-linux-gnu
 
-      - name: Build and attach to the draft release
-        uses: tauri-apps/tauri-action@v0
+      - name: Build and publish Debian and RPM installers
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          releaseId: ${{ needs.version.outputs.release_id }}
-          args: --target ${{ matrix.target }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          npm run tauri -- build --target x86_64-unknown-linux-gnu --bundles deb,rpm
+          root=src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
+          dpkg-deb --info "$root"/deb/*.deb
+          gh release upload v0.2.5 "$root"/deb/*.deb "$root"/rpm/*.rpm
+      - name: Build and publish AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NO_STRIP: '1'
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          npm run tauri -- build --verbose --target x86_64-unknown-linux-gnu --bundles appimage
+          gh release upload v0.2.5 src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
