@@ -564,8 +564,6 @@ kbd {
     animation: context-progress 1.4s ease-in-out infinite alternate;
   }
   .welcome,
-  .request-view,
-  .task-panel,
   .document-view {
     animation: context-appear 220ms ease-out;
   }
@@ -2005,4 +2003,18 @@ dialog::backdrop {
   padding: 10px 14px;
   background: var(--surface);
   border-inline-start: 3px solid var(--working);
+}
+
+/* Keep the title and composer in place. Only slow first loads need placeholders. */
+.awaiting-detail #task-placeholder,
+.awaiting-detail:has(#task-placeholder:not([hidden])) #task-feedback-text {
+  animation: reveal-task-loading 300ms step-end;
+}
+@keyframes reveal-task-loading {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
 }

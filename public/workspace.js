@@ -15,6 +15,7 @@ const draftText = new Map();
 const savingInstructions = new Map();
 const saveErrors = new Map();
 let detailRequest = null;
+let foregroundRefresh = null;
 let detailError = "";
 let listError = "";
 let listingConfirmed = false;
@@ -179,9 +180,8 @@ function selectTask(id) {
   byId("panel-changes").replaceChildren();
 }
 
-function loadDetail(id) {
+function loadDetail(id, foreground = false) {
   if (detailRequest) return detailRequest;
-  detailError = "";
   const previousPr = taskDetail?.linkedPr;
   const request = api(`/tasks/${id}`)
     .then((detail) => {
@@ -189,19 +189,31 @@ function loadDetail(id) {
       // A PR refresh may have completed while this snapshot was in flight.
       if (taskDetail?.linkedPr !== previousPr) detail.linkedPr = taskDetail.linkedPr;
       taskDetail = detail;
+      detailError = "";
       return detail;
     })
     .catch((problem) => {
       if (detailRequest === request) detailError = problem.message;
     })
     .finally(() => {
+      window.clearTimeout(delay);
+      if (foregroundRefresh === request) foregroundRefresh = null;
       if (detailRequest === request) {
         detailRequest = null;
         render();
       }
     });
   detailRequest = request;
-  render();
+  const delay =
+    foreground && taskDetail
+      ? window.setTimeout(() => {
+          if (detailRequest === request) {
+            foregroundRefresh = request;
+            renderHeader(currentRun());
+          }
+        }, 300)
+      : undefined;
+  if (foreground || !taskDetail) render();
   return request;
 }
 
@@ -212,7 +224,7 @@ async function pick(id) {
   error(saveErrors.get(id) ?? "");
   if (compactLayout.matches && sidebarOpen) closeSidebar();
   if (!tasks.has(id)) return render();
-  const detail = await loadDetail(id);
+  const detail = await loadDetail(id, true);
   if (selected === id && detail?.linkedPr) void refreshPr(id);
 }
 
@@ -678,7 +690,12 @@ function renderHeader(run) {
   if (base) byId("request-source").textContent = "Started from " + base.remote + "/" + base.branch + " · " + base.commit;
   byId("request-source").hidden = !byId("request-source").textContent;
   byId("task-options-open").hidden = !run.task;
-  const statusText = pending === "prepare" || (run.task?.state === "running" && !run.agent) ? "Preparing context…" : status(run);
+  const statusText =
+    detailRequest && foregroundRefresh === detailRequest && !detailError && !pending
+      ? "Loading task…"
+      : pending === "prepare" || (run.task?.state === "running" && !run.agent)
+        ? "Preparing context…"
+        : status(run);
   const statusNode = byId("request-status");
   statusNode.hidden = !byId("review-statuses").hidden && statusText === "Accepted";
   const agentWorking = run.task?.state === "running" && Boolean(run.agent);
@@ -1083,7 +1100,7 @@ function renderContext(run) {
   }
 }
 
-async function renderChanges(run) {
+async function renderChanges(run, retry = false) {
   if (!run || (run.task && !taskDetail)) return;
   const selectedRoot = root(run);
   const panel = byId("panel-changes");
@@ -1102,9 +1119,11 @@ async function renderChanges(run) {
   const request = api("/workspace/changes", { root: selectedRoot });
   changesRequest = request;
   const feedback = byId("changes-feedback");
-  feedback.hidden = false;
-  byId("changes-feedback-text").textContent = changesCache ? "Refreshing changes…" : "Loading changes…";
-  byId("retry-changes").hidden = true;
+  if (retry || !changesCache) {
+    feedback.hidden = false;
+    byId("changes-feedback-text").textContent = changesCache ? "Refreshing changes…" : "Loading changes…";
+    byId("retry-changes").hidden = true;
+  }
   try {
     const answer = await request;
     if (changesRequest !== request || tab !== "changes" || documentOpen) return;
@@ -1147,6 +1166,7 @@ async function renderChanges(run) {
     }
   } catch (problem) {
     if (changesRequest !== request) return;
+    feedback.hidden = false;
     byId("changes-feedback-text").textContent = (changesCache ? "Changes are stale. " : "Could not load changes. ") + problem.message;
     byId("retry-changes").hidden = false;
   } finally {
@@ -1206,7 +1226,7 @@ function render() {
   composer.hidden = (!run && restoringTask) || Boolean(run?.task?.archivedAt);
   byId("request-view").classList.toggle("preparing", run?.task?.state === "running" && !run.agent);
   welcome.hidden = !showWelcome;
-  const loading = Boolean(detailRequest) || (!listingConfirmed && !listError && restoringTask);
+  const loading = Boolean(detailRequest && !taskDetail && !detailError) || (!listingConfirmed && !listError && restoringTask);
   const feedback = byId("task-feedback");
   const problem = detailError || listError;
   const waitingForDetail = Boolean(run?.task && !taskDetail);
@@ -1224,6 +1244,7 @@ function render() {
         problem
       : "";
   byId("retry-task").hidden = loading || !problem;
+  byId("retry-task").disabled = Boolean(detailError && detailRequest);
   byId("request-view").hidden = !run || documentOpen || (tasks.has(selected) && !taskDetail);
   byId("document-view").hidden = !documentOpen;
   if (run && (!run.task || taskDetail)) {
@@ -1516,7 +1537,7 @@ byId("ask").addEventListener("submit", async (event) => {
     render();
   }
 });
-byId("retry-changes").onclick = () => renderChanges(currentRun());
+byId("retry-changes").onclick = () => renderChanges(currentRun(), true);
 byId("retry-task").onclick = () => (detailError ? pick(selected) : refreshTasks(true));
 byId("request-search").addEventListener("input", listRequests);
 byId("task-filter").addEventListener("change", listRequests);
