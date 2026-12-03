@@ -1,6 +1,6 @@
 [package]
 name = "solumbe-canvas"
-version = "0.2.4"
+version = "0.2.5"
 description = "Solumbe Canvas: the desktop shell around the canvas server"
 edition = "2021"
 license = "MIT"

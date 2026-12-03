@@ -1830,7 +1830,11 @@ async function refreshChecks(tool) {
       : data.checks.some((check) => ["Gate blocked", "Scan error", "Inconclusive"].includes(check.state))
         ? "Review"
         : "Ready";
-    byId("checks-open").textContent = "Reports · " + label;
+    const severity = ["critical", "high"].find((level) => data.checks.some((check) => check.severity === level));
+    if (severity) document.body.dataset.findingSeverity = severity;
+    else delete document.body.dataset.findingSeverity;
+    const findingLabel = severity === "critical" ? "Critical finding" : "High-severity finding";
+    byId("checks-open").textContent = severity ? "Reports · " + findingLabel + (label === "Running" ? " · Running" : "") : "Reports · " + label;
     byId("checks-open").dataset.tone = { Running: "active", Review: "warning" }[label] ?? "";
     for (const check of data.checks) {
       let row = checkRows.get(check.tool);
@@ -1871,7 +1875,8 @@ async function refreshChecks(tool) {
         const list = el("ul");
         for (const finding of check.findings) {
           const item = el("li");
-          const verdict = el("span", "verdict", finding.status);
+          const severityLabel = ["critical", "high"].includes(finding.severity) ? " · " + finding.severity : "";
+          const verdict = el("span", "verdict", finding.status + severityLabel);
           verdict.dataset.tone = verdictTones[finding.status] ?? "";
           item.append(verdict, el("strong", "", finding.title), el("p", "", finding.detail));
           if (finding.note) item.append(el("p", "quiet", finding.note));

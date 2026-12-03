@@ -1,6 +1,6 @@
 {
   "name": "@bashbop/solumbe-canvas",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Solumbe Realtime Canvas: an observable surface for solumbe's own decisions. Watch a request become an intent, a context, a capability, a model tier, an execution and a verdict, live.",
   "type": "module",
   "bin": {

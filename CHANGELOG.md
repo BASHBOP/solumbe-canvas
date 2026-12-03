@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5
+
+- Show a steady red workspace border for critical repository findings and amber for high-severity findings. Open Reports to inspect the finding and rerun the scan.
+
 ## 0.2.4
 
 - On macOS, check the private GitHub release feed for signed updates and offer to install and restart.
