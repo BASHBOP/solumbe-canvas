@@ -1,3 +1,4 @@
+import { colourCode } from "/code-colour.js";
 // A unified diff, parsed and drawn. Every line of it is text from a file, so
 // every line goes in through textContent.
 
@@ -55,7 +56,7 @@ export function parseDiff(text) {
 const SIGN = { add: "+", del: "−", ctx: "", hunk: "", meta: "", note: "" };
 
 /** @param {string} text */
-export function renderDiff(text) {
+export function renderDiff(text, path = "") {
   const { rows } = parseDiff(text);
   const box = el("div", "diff");
   box.setAttribute("role", "table");
@@ -72,7 +73,7 @@ export function renderDiff(text) {
         el("span", "d-no", row.oldNo === undefined ? "" : String(row.oldNo)),
         el("span", "d-no", row.newNo === undefined ? "" : String(row.newNo)),
         sign,
-        el("span", "d-text", row.text),
+        colourCode(el("span", "d-text"), row.text, path),
       );
     }
     box.append(line);

@@ -13,6 +13,7 @@
     <script type="module" src="/tooltips.js"></script>
   </head>
   <body>
+    <a class="skip-workspace" href="#main">Skip to workspace</a>
     <header class="app-header">
       <button
         id="sidebar-toggle"
@@ -45,11 +46,7 @@
           </div>
           <nav data-project-list aria-label="Workspace projects"></nav>
         </section>
-        <details class="repo-overview" open>
-          <summary>About this repository</summary>
-          <p id="repo-description">Loading repository description…</p>
-          <button type="button" id="repo-description-source" hidden></button>
-        </details>
+
         <div class="sidebar-head">
           <h2>Tasks</h2>
           <button id="new-request" class="subtle" type="button"><span aria-hidden="true">+</span> New task</button>
@@ -62,9 +59,14 @@
           <option value="archived">Archived tasks</option>
         </select>
         <div id="requests" class="request-list"></div>
+        <details class="repo-overview">
+          <summary>About this repository</summary>
+          <p id="repo-description">Loading repository description…</p>
+          <button type="button" id="repo-description-source" hidden></button>
+        </details>
       </aside>
       <button id="sidebar-scrim" class="scrim" type="button" aria-label="Close sidebar" hidden></button>
-      <main id="main" class="work-area">
+      <main id="main" class="work-area" tabindex="-1">
         <section id="welcome" class="welcome">
           <svg class="canvas-mark" viewBox="0 0 64 64" fill="none" stroke-width="7.5" aria-hidden="true">
             <path d="M50 13H27L14 26V37H33" stroke="var(--accent)" />
@@ -84,27 +86,13 @@
             <div class="heading-copy">
               <span class="eyebrow" id="request-source"></span>
               <h1 id="request-title"></h1>
-              <p id="review-statuses" role="status" hidden></p>
+
               <p id="request-status" role="status"></p>
               <div id="pr-status" class="request-action" hidden></div>
               <p id="request-live-step" hidden></p>
             </div>
             <div id="request-action" class="request-action"></div>
           </header>
-          <section id="review-evidence" aria-label="Review evidence" hidden></section>
-          <section id="task-progress" class="task-progress" hidden>
-            <div class="progress-copy">
-              <small id="progress-phase"></small>
-              <strong id="progress-action" role="status"></strong>
-              <span id="progress-detail"></span>
-              <ol id="progress-track" aria-label="Task progress">
-                <li>Context</li>
-                <li>Handoff</li>
-                <li>Agent work</li>
-                <li>Review</li>
-              </ol>
-            </div>
-          </section>
           <div class="task-nav">
             <nav id="tabs" role="tablist" aria-label="Request views">
               <button
@@ -143,15 +131,96 @@
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#context" /></svg>Context
               </button>
             </nav>
-            <div class="flow-actions"><button id="task-pipeline" type="button">Pipeline</button><button id="task-replay" type="button">Replay</button></div>
             <details class="task-tools">
               <summary aria-label="Task tools">Tools</summary>
               <div class="view-tools">
+                <button id="task-pipeline" type="button">Pipeline</button><button id="task-replay" type="button">Pipeline replay</button>
                 <button id="task-options-open" class="subtle" type="button" hidden>Task settings</button
                 ><button id="file-open" class="subtle" type="button">Open file</button>
               </div>
             </details>
           </div>
+          <section id="live-edit" class="context-block" hidden aria-label="Live agent edit">
+            <h2>Live edit</h2>
+            <div class="edit-toolbar">
+              <label
+                >Live typing speed
+                <select id="live-edit-speed"></select
+              ></label>
+              <button id="live-edit-pause" type="button">Pause display</button>
+            </div>
+            <strong id="live-edit-file"></strong>
+            <p id="live-edit-state" role="status"></p>
+            <div class="edit-panes">
+              <div id="live-edit-text" role="region" aria-label="Live file lines" tabindex="0"></div>
+              <aside>
+                <p id="live-edit-reason"></p>
+                <button type="button" data-speak="live-edit-reason" hidden>Listen to reason</button>
+              </aside>
+            </div>
+          </section>
+          <section id="edit-stage" hidden aria-label="Follow agent edits">
+            <header>
+              <div>
+                <small>Edit history</small>
+                <h2 id="edit-file">Follow edits</h2>
+              </div>
+              <label><input id="edit-follow" type="checkbox" checked /> Follow agent</label>
+            </header>
+            <div class="edit-toolbar">
+              <label
+                >Event
+                <select id="edit-event"></select></label
+              ><label
+                >Typing speed
+                <select id="edit-speed">
+                  <option value="300">0.5×</option>
+                  <option value="150">1×</option>
+                  <option value="75">2×</option>
+                  <option value="0">Instant</option>
+                </select></label
+              ><button type="button" id="edit-start">Watch from start</button><button type="button" id="edit-play">Pause</button>
+            </div>
+            <small id="edit-state" role="status"></small>
+            <div class="edit-panes">
+              <div id="edit-code" role="region" aria-label="File lines" tabindex="0"></div>
+              <aside>
+                <strong id="edit-note-label"></strong>
+                <p id="edit-note"></p>
+                <button type="button" data-speak="edit-note" hidden>Listen to reason</button>
+              </aside>
+            </div>
+            <details id="edit-original">
+              <summary>View unified diff</summary>
+              <pre></pre>
+            </details>
+          </section>
+          <section id="edit-question" class="context-block" hidden>
+            <h3 id="edit-question-title">Decision needed</h3>
+            <p id="edit-question-text"></p>
+            <button type="button" data-speak="edit-question-text">Listen to question</button>
+            <p id="decision-record" hidden></p>
+            <p id="decision-checks" hidden></p>
+            <button id="edit-answer" type="button">Write your answer</button>
+          </section>
+          <details id="review-detail" hidden>
+            <summary>Review evidence</summary>
+            <p id="review-statuses" hidden></p>
+            <section id="review-evidence" aria-label="Review evidence" hidden></section>
+          </details>
+          <section id="task-progress" class="task-progress" hidden>
+            <div class="progress-copy">
+              <small id="progress-phase"></small>
+              <strong id="progress-action" role="status"></strong>
+              <span id="progress-detail"></span>
+              <ol id="progress-track" aria-label="Task progress">
+                <li>Context</li>
+                <li>Handoff</li>
+                <li>Agent work</li>
+                <li>Review</li>
+              </ol>
+            </div>
+          </section>
           <div id="panel-activity" class="task-panel" role="tabpanel" aria-labelledby="tab-activity"></div>
           <div id="changes-status" hidden>
             <div id="changes-feedback" hidden>
@@ -170,6 +239,7 @@
           <div id="document-content"></div>
         </section>
         <p id="action-error" class="error-message" role="alert" hidden></p>
+        <p id="speech-status" role="status"></p>
         <form id="ask" class="composer">
           <div class="composer-traces" aria-hidden="true" hidden><i></i><i></i><i></i></div>
           <label class="sr-only" for="request">Task instructions</label>
@@ -247,9 +317,42 @@
           <option value="dark">Dark</option>
         </select></label
       >
+      <label class="setting-row" for="editor-theme"
+        ><span><strong>Code editor theme</strong></span>
+        <select id="editor-theme">
+          <option value="auto">Follow appearance</option>
+          <option value="midnight">Midnight</option>
+          <option value="daylight">Daylight</option>
+          <option value="forest">Forest</option>
+        </select></label
+      >
       <section class="settings-note">
-        <h3>Analysis</h3>
+        <h3>Analysis and agent keys</h3>
         <p id="settings-analysis"></p>
+        <form id="analysis-key-form">
+          <label for="key-provider">Key provider</label>
+          <select id="key-provider">
+            <option value="typesafe">TypeSafe · analysis</option>
+            <option value="codex">OpenAI · Codex agent</option>
+            <option value="claude">Anthropic · Claude agent</option>
+          </select>
+          <label for="analysis-key">API key</label>
+          <div class="key-actions">
+            <input
+              type="password"
+              id="analysis-key"
+              autocomplete="off"
+              spellcheck="false"
+              autocapitalize="none"
+              maxlength="4096"
+              aria-describedby="analysis-key-help"
+              required
+            />
+            <button type="submit">Use key</button><button type="button" id="remove-analysis-key" hidden>Remove session key</button>
+          </div>
+          <small id="analysis-key-help">Available to this workspace until its server restarts.</small>
+          <p id="analysis-key-status" role="status"></p>
+        </form>
         <label class="online-choice"><input id="online-analysis" type="checkbox" />Enable model-assisted analysis</label>
         <p class="quiet">This may send requests and file paths to an external model and spend tokens. A key alone does not enable it.</p>
       </section>

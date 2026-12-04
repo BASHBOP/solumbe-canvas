@@ -192,7 +192,7 @@ export function selectCapability(intent, context, solumbe) {
  */
 export async function routeRequest(request, options = {}) {
   const solumbe = await loadSolumbe();
-  return solumbe.route.generateRoute(request, {
+  const result = await solumbe.route.generateRoute(request, {
     path: options.repo ?? ".",
     top: options.top ?? 8,
     // Offline unless a caller explicitly opts into a vendor call AND supplies a
@@ -200,4 +200,7 @@ export async function routeRequest(request, options = {}) {
     offline: options.offline !== false,
     apiKey: options.apiKey,
   });
+  // Provider errors may echo credentials. Only a local diagnostic belongs in task history.
+  if (options.apiKey && result.model?.fallbackReason) result.model.fallbackReason = "Online analysis unavailable; used local routing.";
+  return result;
 }

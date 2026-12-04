@@ -1,3 +1,4 @@
+import { colourCode } from "/code-colour.js";
 // What a tab in the main area shows: a file, a diff, or an image. A Markdown
 // file can be read rendered or as source; an image is shown, not described;
 // a changed image is shown before and after.
@@ -46,13 +47,13 @@ let objectUrls = [];
 let drawing = 0;
 
 /** @param {string} text */
-function sourceView(text) {
+function sourceView(text, path) {
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   const box = el("div", "code");
   const gutter = el("pre", "code-gutter", lines.map((_, index) => index + 1).join("\n"));
   gutter.setAttribute("aria-hidden", "true");
-  box.append(gutter, el("pre", "code-text", lines.join("\n")));
+  box.append(gutter, colourCode(el("pre", "code-text"), lines.join("\n"), path));
   return box;
 }
 
@@ -197,7 +198,7 @@ export function renderDoc(doc, pane, ctx) {
         title.append(el("span", "doc-meta", kb(file.size)));
         body.replaceChildren();
         if (file.truncated) body.append(el("div", "doc-note", `Showing the first ${kb(file.content.length)} of ${kb(file.size)}.`));
-        body.append(doc.mode === "preview" ? markdownView(file.content) : sourceView(file.content));
+        body.append(doc.mode === "preview" ? markdownView(file.content) : sourceView(file.content, doc.path));
       })
       .catch(fail);
     return;
@@ -262,7 +263,7 @@ export function renderDoc(doc, pane, ctx) {
       if (answer.binary) return say("A binary file: there is no text diff to show.");
       if (!answer.diff) return say("No changes against HEAD.");
       if (answer.truncated) body.append(el("div", "doc-note", "A long diff: only its first megabyte is shown."));
-      body.append(renderDiff(answer.diff));
+      body.append(renderDiff(answer.diff, doc.path));
       return undefined;
     })
     .catch(fail);

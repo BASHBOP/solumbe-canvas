@@ -231,3 +231,47 @@ test("a newer database schema is refused intact and worktrees share one reposito
     await fs.rm(context.directory, { recursive: true, force: true });
   }
 });
+
+for (const decisionMode of ["ask", "decision-first"])
+  test(`a ${decisionMode} decision waits for an answer before the task can run again`, async () => {
+    const context = await fixture();
+    const store = await createTaskStore(context);
+    try {
+      const created = await store.call("createTask", { request: "Handle missing profiles", mutationId: "create" });
+      const taskId = created.task.id;
+      const scoped = await store.call("updateTask", { taskId, version: 1, criteria: ["Handle missing profiles"], mutationId: "scope" });
+      await store.call("beginRun", { taskId, version: scoped.task.version, runId: "run_ctx", purpose: "context", input: {}, mutationId: "ctx" });
+      const ready = await store.call("finishContext", { taskId, runId: "run_ctx", context: {} });
+      await store.call("beginRun", {
+        taskId,
+        version: ready.task.version,
+        runId: "run_edit",
+        purpose: "execution",
+        input: { decisionMode },
+        mutationId: "edit",
+      });
+      await store.call("recordStage", {
+        eventId: "done",
+        stage: { id: "run_edit", stage: "agent", data: { phase: "done", result: "Decision needed: Should a missing user return 404?" } },
+      });
+      const waiting = await store.call("getTask", { taskId });
+      assert.equal(waiting.task.state, "blocked");
+      assert.match(waiting.task.blockedReason, /404/);
+      await assert.rejects(
+        store.call("beginRun", { taskId, version: waiting.task.version, runId: "run_retry", purpose: "context", input: {}, mutationId: "retry" }),
+        /Answer the pending decision/,
+      );
+      assert.equal(waiting.runs.at(-1).outcome.decisionQuestion, "Should a missing user return 404?");
+      const input = { taskId, version: waiting.task.version, body: "Return 404.", mutationId: "answer" };
+      await assert.rejects(store.call("updateTask", { ...input, criteria: ["Bypass the pending choice"] }), /pending decision/);
+      await assert.rejects(store.call("addMessage", { ...input, decisionRunId: "another-run" }), /no longer pending/);
+      if (decisionMode === "decision-first") await assert.rejects(store.call("addMessage", input), /explicit answer/);
+      const answered = await store.call("addMessage", { ...input, ...(decisionMode === "decision-first" ? { decisionRunId: "run_edit" } : {}) });
+      assert.equal(answered.messages.at(-1).runId, "run_edit");
+      assert.equal(answered.task.state, "draft");
+      assert.equal(answered.task.blockedReason, null);
+    } finally {
+      await store.close();
+      await fs.rm(context.directory, { recursive: true, force: true });
+    }
+  });

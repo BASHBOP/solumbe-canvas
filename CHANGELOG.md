@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6
+
+- Follow live agent edits at a chosen speed, see an existing reason beside its matching line, and answer a task decision before implementation.
+- Configure session keys for Codex, Claude, and TypeSafe. The macOS pilot guide covers credential handling, live review, and optional local Kokoro read-aloud.
+
 ## 0.2.5
 
 - Show a steady red workspace border for critical repository findings and amber for high-severity findings. Open Reports to inspect the finding and rerun the scan.
