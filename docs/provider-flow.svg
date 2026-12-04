@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="360" viewBox="0 0 800 360" role="img" aria-labelledby="title desc">
+  <title id="title">How a workspace uses provider credentials</title>
+  <desc id="desc">Settings stores a key in the workspace server. A Codex task uses the OpenAI key, a Claude task uses the Anthropic key, and opted-in model analysis uses the TypeSafe key.</desc>
+  <rect width="800" height="360" rx="16" fill="#f6f8fa"/>
+  <g font-family="system-ui, sans-serif" text-anchor="middle" fill="#182630">
+    <text x="400" y="39" font-size="23" font-weight="600">Workspace credentials</text>
+    <rect x="175" y="62" width="450" height="67" rx="12" fill="#deebee"/>
+    <text x="400" y="91" font-size="19">Settings → in-memory key store</text>
+    <text x="400" y="114" font-size="15">One entry per provider in the workspace server</text>
+    <path d="M400 129v32M144 184v-23h512v23M400 161v23" stroke="#455e68" stroke-width="3" fill="none"/>
+    <g fill="#e5e9f2"><rect x="25" y="184" width="238" height="76" rx="12"/><rect x="281" y="184" width="238" height="76" rx="12"/><rect x="537" y="184" width="238" height="76" rx="12"/></g>
+    <g font-size="18" font-weight="600"><text x="144" y="216">Codex launch</text><text x="400" y="216">Claude launch</text><text x="656" y="216">Online analysis</text></g>
+    <g font-size="15"><text x="144" y="242">OpenAI key</text><text x="400" y="242">Anthropic key</text><text x="656" y="242">TypeSafe key</text></g>
+    <path d="M144 260v25m256-25v25m256-25v25" stroke="#455e68" stroke-width="3"/>
+    <g font-size="17"><text x="144" y="313">OpenAI Responses API</text><text x="400" y="313">Anthropic API</text><text x="656" y="313">Solumbe analysis adapter</text></g>
+  </g>
+</svg>

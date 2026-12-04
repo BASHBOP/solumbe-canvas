@@ -623,3 +623,31 @@ test("a Claude Code session sent with a prompt travels to the launch; only its i
     await canvas.close();
   }
 });
+
+test("analysis key is session scoped and only its source is returned", async () => {
+  const server = createCanvasServer({ repo, apiKey: "test-host-key", offline: true });
+  try {
+    const { url } = await server.listen({ port: 0 });
+    const endpoint = url + "/settings/analysis-key",
+      headers = { "content-type": "application/json" };
+    const save = (key, extra = {}) => fetch(endpoint, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify({ key }) });
+    assert.equal((await save("test-only", { origin: "https://example.com" })).status, 403);
+    assert.equal((await save("bad key")).status, 400);
+    for (const provider of ["claude", "codex"]) {
+      const route = endpoint + "?provider=" + provider;
+      assert.equal((await (await fetch(route)).json()).source, "cli");
+      assert.deepEqual(await (await fetch(route, { method: "POST", headers, body: JSON.stringify({ key: "dummy" }) })).json(), { ok: true, source: "session" });
+      assert.equal((await (await fetch(endpoint)).json()).source, "host");
+      assert.equal((await (await fetch(route, { method: "DELETE", headers })).json()).source, "cli");
+    }
+    assert.equal((await fetch(endpoint + "?provider=unrecognized")).status, 400);
+    const result = await save("test-session-key");
+    assert.deepEqual(await result.json(), { ok: true, source: "session" });
+    assert.equal(result.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await (await fetch(endpoint)).json(), { ok: true, source: "session" });
+    assert.equal((await (await fetch(url + "/health")).json()).online, false);
+    assert.deepEqual(await (await fetch(endpoint, { method: "DELETE", headers })).json(), { ok: true, source: "host" });
+  } finally {
+    await server.close();
+  }
+});

@@ -265,7 +265,7 @@ const managerWith = (/** @type {any} */ overrides) => {
     linkDeps: () => 7,
     git: async (args) => {
       gitCalls.push(args);
-      if (args[0] === "status") return " M src/a.js\n?? src/b.js";
+      if (args[0] === "status") return " M src/a.js\0?? src/b.js";
       if (args[0] === "rev-parse") return "abc1234";
       return "";
     },
@@ -279,6 +279,23 @@ const managerWith = (/** @type {any} */ overrides) => {
   });
   return { bus, manager, gitCalls, spawned };
 };
+
+test("session credentials follow the selected agent and stay out of arguments and events", async () => {
+  for (const agent of /** @type {const} */ (["claude", "codex"])) {
+    const { manager, bus, spawned } = managerWith({
+      child: () => fakeChild([]),
+      options: { env: {}, sessionKey: (/** @type {string} */ name) => "fixture-" + name },
+    });
+    const run = await manager.launch({ id: "run_provider_" + agent, request: "Inspect files", agent });
+    assert.ok(run.ok);
+    const { args, opts } = spawned[0];
+    assert.equal(opts.env.ANTHROPIC_API_KEY, agent === "claude" ? "fixture-claude" : undefined);
+    assert.equal(opts.env.SOLUMBE_OPENAI_API_KEY, agent === "codex" ? "fixture-codex" : undefined);
+    assert.equal(args.join(" ").includes("fixture-"), false);
+    const events = await waitFor(bus, (all) => all.some((event) => event.data?.phase === "done"));
+    assert.equal(JSON.stringify(events).includes("fixture-"), false);
+  }
+});
 
 test("a later task attempt preserves earlier worktree edits across agent manager restart", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-continue-"));
@@ -513,7 +530,7 @@ test("screenshots from a tool result and image files in the worktree are stored 
       worktreeRoot: root,
       git: async (/** @type {string[]} */ args) => {
         gitCalls.push(args);
-        return args[0] === "status" ? " M src/a.js\n?? evidence/after.png" : "";
+        return args[0] === "status" ? " M src/a.js\0?? evidence/after.png" : "";
       },
     },
   });
@@ -670,4 +687,9 @@ test("the manager finds a run's worktree by id and lists the ones on disk, and n
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a Codex consultation requests a read-only workspace", () => {
+  const args = agentArgs("codex", { prompt: "ask", model: null, cwd: "/work", readOnly: true });
+  assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
 });

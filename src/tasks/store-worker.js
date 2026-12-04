@@ -334,12 +334,12 @@ function journal() {
 }
 
 /** @param {string} taskId @param {string} body @param {unknown} attachments */
-function saveUserMessage(taskId, body, attachments) {
+function saveUserMessage(taskId, body, attachments, runId = /** @type {string|null} */ (null)) {
   const images = validateAttachments(attachments);
   const count = Number(db.prepare("SELECT COUNT(*) AS count FROM task_images WHERE task_id=?").get(taskId)?.count);
   if (count + images.length > fileLimit) fail("Attach up to four files per task.");
   const messageId = uuid();
-  db.prepare("INSERT INTO messages (id, task_id, role, body, created_at) VALUES (?, ?, 'user', ?, ?)").run(messageId, taskId, body, now());
+  db.prepare("INSERT INTO messages (id, task_id, role, body, created_at, run_id) VALUES (?, ?, 'user', ?, ?, ?)").run(messageId, taskId, body, now(), runId);
   if (!images.length) return;
   const insert = db.prepare(
     "INSERT INTO task_images (id, task_id, message_id, name, media_type, bytes, data, reference, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -504,6 +504,7 @@ const methods = {
           input.criteria.some((/** @type {unknown} */ item) => typeof item !== "string" || !item.trim() || item.length > 500)
         )
           fail("criteria must contain up to 30 descriptions of at most 500 characters each");
+        if (task.blocked_reason?.startsWith("Decision needed: ")) fail("Answer the pending decision before changing criteria", 409);
         if (task.state === "running") fail("Wait for the active attempt before changing its acceptance criteria", 409);
         db.prepare("UPDATE tasks SET criteria=?, revision=revision+1, state='draft', blocked_reason=NULL WHERE id=?").run(
           JSON.stringify(input.criteria),
@@ -520,7 +521,13 @@ const methods = {
       const task = editable(input);
       if (task.archived_at) fail("Restore the task before adding instructions", 409);
       const body = text(input.body, 16000, "message");
-      saveUserMessage(task.id, body, input.attachments);
+      const pending =
+        task.blocked_reason?.startsWith("Decision needed: ") &&
+        db.prepare("SELECT id,input FROM runs WHERE task_id=? ORDER BY attempt DESC LIMIT 1").get(task.id);
+      if (input.decisionRunId && input.decisionRunId !== pending?.id) fail("This decision is no longer pending", 409);
+      if (pending && JSON.parse(String(pending.input)).decisionMode === "decision-first" && input.decisionRunId !== pending.id)
+        fail("Submit an explicit answer to the pending decision", 409);
+      saveUserMessage(task.id, body, input.attachments, pending ? String(pending.id) : null);
       db.prepare(
         "UPDATE tasks SET revision=revision+1, version=version+1, updated_at=?, state=CASE WHEN state='running' THEN 'running' ELSE 'draft' END, blocked_reason=NULL WHERE id=?",
       ).run(now(), task.id);
@@ -532,6 +539,7 @@ const methods = {
     return mutation({ ...input, operation: "beginRun" }, () => {
       const task = editable(input);
       if (task.archived_at || task.state === "running") fail("This task cannot start another attempt yet", 409);
+      if (task.state === "blocked" && task.blocked_reason?.startsWith("Decision needed: ")) fail("Answer the pending decision in task instructions first", 409);
       if (!["context", "execution"].includes(input.purpose)) fail("Unknown attempt purpose");
       if (input.purpose === "execution" && !JSON.parse(task.criteria).length) fail("Define acceptance criteria before starting an agent", 409);
       if (input.purpose === "execution" && task.state !== "ready") fail("Prepare current context before starting an agent", 409);
@@ -565,13 +573,22 @@ const methods = {
         const phase = stage.data.phase;
         if (["done", "failed", "cancelled"].includes(phase)) {
           const status = phase === "done" ? "succeeded" : phase;
-          db.prepare("UPDATE runs SET status=?, outcome=?, ended_at=? WHERE id=?").run(status, JSON.stringify(stage.data), now(), run.id);
           const task = taskRow(run.task_id);
-          const changed = task.revision !== JSON.parse(run.input).revision;
+          const attemptInput = JSON.parse(run.input);
+          const changed = task.revision !== attemptInput.revision;
+          const decision =
+            phase === "done" && attemptInput.decisionMode && String(stage.data.result ?? "").match(/(?:^|\n)(Decision needed: [^\n]+)\s*$/i)?.[1];
+          const question = decision
+            ? decision.slice("Decision needed: ".length)
+            : phase === "done" && attemptInput.decisionMode === "decision-first"
+              ? "Which behaviour should the implementation use?"
+              : null;
+          const outcome = question ? { ...stage.data, decisionQuestion: question } : stage.data;
+          db.prepare("UPDATE runs SET status=?, outcome=?, ended_at=? WHERE id=?").run(status, JSON.stringify(outcome), now(), run.id);
           changeState(
             run.task_id,
-            changed ? "draft" : phase === "done" ? "review" : phase === "cancelled" ? "cancelled" : "blocked",
-            phase === "failed" ? (stage.data.error ?? "Agent failed") : null,
+            question ? "blocked" : changed ? "draft" : phase === "done" ? "review" : phase === "cancelled" ? "cancelled" : "blocked",
+            question ? "Decision needed: " + question : phase === "failed" ? (stage.data.error ?? "Agent failed") : null,
           );
           if (stage.data.result)
             db.prepare("INSERT INTO messages (id, task_id, role, body, run_id, created_at) VALUES (?, ?, 'assistant', ?, ?, ?)").run(

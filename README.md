@@ -1,5 +1,7 @@
 # Solumbe IDE
 
+[macOS pilot guide, provider keys and architecture diagram](docs/macos-pilot.md)
+
 **Deterministic context. Verifiable changes.** Start with a task, inspect the repository context, and review the agent's changes and project checks before accepting the result.
 
 ![Solumbe IDE tracing a session-cookie question from the task composer to the line that sets SameSite](docs/media/solumbe-ide-walkthrough.gif)
@@ -211,6 +213,8 @@ With `--agents`, the **Agent** panel offers to launch the pick (or the other age
 
 Cancel stops the agent's whole process group. A launch times out after 30 minutes, and at most two run at once. Tokens are what the agent reported. Claude Code's own cost estimate is shown labelled as its estimate and never counted as cost. If a CLI is not on the server's `PATH`, set `SOLUMBE_CLAUDE_BIN` or `SOLUMBE_CODEX_BIN`.
 
+For the live Codex edit pilot, start Canvas with `SOLUMBE_CODEX_LIVE=1` and an app-server-capable Codex CLI (tested with 0.171.0). Open the running task to follow a proposed patch at your chosen speed. The display marks the tool result as soon as it arrives. An existing agent declaration naming the file and line supplies the inline reason.
+
 The launch endpoints (`POST /runs/<id>/launch` with `{"agent"?: "claude"|"codex"}`, and `POST /runs/<id>/cancel`) edit files, so they refuse anything a page on another origin could send: they require a JSON body, a loopback `Host`, and no `Origin` or this server's own.
 
 ## Transports
@@ -324,3 +328,5 @@ One test in there is not about solumbe at all. `generateRoute` calls Jev wheneve
 ## License
 
 MIT
+
+**Local read-aloud.** In the task workspace, use **Listen to reason** or **Listen to question** to hear the displayed text, and **Stop speech** to cancel. Canvas requests WAV audio from a local Kokoro service at `http://127.0.0.1:8880/v1/audio/speech`. Set `SOLUMBE_KOKORO_URL` to change the loopback base address or `SOLUMBE_KOKORO_VOICE` to change the default voice (`bf_emma`). The speech model runs separately from the IDE.

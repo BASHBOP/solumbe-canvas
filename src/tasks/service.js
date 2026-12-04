@@ -160,7 +160,19 @@ export function createTaskService(options) {
     const context = prepared?.context;
     const agent = body.agent ?? context?.pick?.agent;
     if (!["claude", "codex"].includes(agent)) throw Object.assign(new Error("Choose Claude Code or Codex after preparing context."), { status: 400 });
-    const queued = await call("beginRun", { ...body, runId: id, purpose: "execution", input: { request: requestFor(detail), agent, context } });
+    const decisionMode = body.decisionMode;
+    if (decisionMode !== undefined && !["ask", "delegate", "decision-first"].includes(decisionMode))
+      throw Object.assign(new Error("Unknown decision mode"), { status: 400 });
+    const readOnly = decisionMode === "decision-first";
+    if (readOnly && agent !== "codex") throw Object.assign(new Error("Choose Codex for a read-only decision."), { status: 400 });
+    const answer = detail.messages.findLast((/** @type {any} */ m) => m.role === "user" && m.runId);
+    const question = answer && detail.runs.find((/** @type {any} */ r) => r.id === answer.runId)?.outcome?.decisionQuestion;
+    const queued = await call("beginRun", {
+      ...body,
+      runId: id,
+      purpose: "execution",
+      input: { request: requestFor(detail), agent, context, decisionMode, ...(question && { decisionRunId: answer.runId }) },
+    });
     if (queued.replayed) return queued;
     owned.add(id);
     let outcome;
@@ -173,8 +185,24 @@ export function createTaskService(options) {
         id,
         workspaceId: workspace.workspaceId,
         baseCommit: context.snapshot.head,
-        request: requestFor(detail),
+        request: [
+          requestFor(detail),
+          question && "Recorded human decision:\nQuestion: " + question + "\nAnswer: " + answer.body,
+          decisionMode &&
+            [
+              "Decision preference for this attempt:",
+              readOnly
+                ? "This is a read-only decision consultation. Inspect the available evidence and ask one focused question about the unresolved behaviour, giving concrete choices. End your response with one line beginning Decision needed: followed by the question. The developer will answer before any implementation."
+                : decisionMode === "ask"
+                  ? "If the requirements leave a material product decision open, stop before the affected edit. End your report with a single line beginning 'Decision needed:' followed by your question."
+                  : "Resolve routine choices inside the task scope and explain material assumptions. If a decision exceeds that scope, stop before the affected edit and end your report with 'Decision needed:' followed by your question.",
+              "When already explaining a specific changed line, use its exact repository-relative path and new line number, followed by an em dash and your explanation. Keep all current permissions.",
+            ].join("\n"),
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         source: "task",
+        readOnly,
         agent,
         picked: context?.pick?.agent,
         context: context?.summary,

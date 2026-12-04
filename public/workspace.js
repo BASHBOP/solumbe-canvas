@@ -1,3 +1,5 @@
+import { setupSpeech } from "/speech.js";
+import { createEditView } from "/edit-view.js";
 import { drawPipeline } from "/pipeline-wave.js";
 import { checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
 import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
@@ -505,10 +507,23 @@ function renderTaskLaunch(actions, recommendation, disabled) {
   const preferred =
     recommendation && available[recommendation] !== false ? recommendation : Object.keys(agentLabels).find((agent) => available[agent] !== false);
   selector.value = agentChoice || preferred || recommendation || "";
-  const launch = button("Start agent", () => taskAction("launch", { agent: selector.value }).catch(() => {}), "primary");
+  const mode = el("select");
+  mode.setAttribute("aria-label", "Decision mode");
+  const owner = selected;
+  mode.append(new window.Option("Ask about material choices", "ask"), new window.Option("Decide within task scope", "delegate"));
+  const consultation = new window.Option("Ask before editing (read-only)", "decision-first");
+  mode.append(consultation);
+  const hasAnswer = currentRun()?.detail?.messages.some((m) => m.role === "user" && m.runId);
+  const preferredMode = pref.get("decision-mode-" + owner);
+  mode.value = hasAnswer && preferredMode === "decision-first" ? "ask" : preferredMode || "ask";
+  mode.disabled = disabled;
+  mode.onchange = () => pref.set("decision-mode-" + owner, mode.value);
+  const launch = button("Start agent", () => taskAction("launch", { agent: selector.value, decisionMode: mode.value }).catch(() => {}), "primary");
   const manifest = el("div", "attachment-manifest");
   const files = currentRun()?.detail?.attachments ?? [];
   const syncLaunch = () => {
+    consultation.disabled = selector.value !== "codex";
+    if (consultation.disabled && mode.value === "decision-first") mode.value = "ask";
     manifest.replaceChildren();
     if (files.length) {
       manifest.append(el("strong", null, "Files for " + (agentLabels[selector.value] ?? "next run")));
@@ -534,7 +549,7 @@ function renderTaskLaunch(actions, recommendation, disabled) {
     syncLaunch();
   });
   syncLaunch();
-  actions.append(selector, launch);
+  actions.append(selector, mode, launch);
   if (files.length) actions.append(manifest);
 }
 
@@ -544,9 +559,11 @@ function latestAgentEvent(run) {
 
 function renderEvidence(run) {
   const panel = byId("review-evidence");
-  panel.hidden = !run.task || !run.agent || !["done", "review", "blocked", "cancelled"].includes(run.task.state);
+  panel.hidden =
+    !run.task || !run.agent || run.task.blockedReason?.startsWith("Decision needed: ") || !["done", "review", "blocked", "cancelled"].includes(run.task.state);
   panel.replaceChildren();
   const statuses = byId("review-statuses");
+  byId("review-detail").hidden = panel.hidden;
   statuses.hidden = panel.hidden;
   if (panel.hidden) return;
   const { detail } = run;
@@ -687,7 +704,8 @@ function renderHeader(run) {
   byId("request-title").textContent = run.task?.title ?? run.request;
   byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
   const base = run.detail?.base;
-  if (base) byId("request-source").textContent = "Started from " + base.remote + "/" + base.branch + " · " + base.commit;
+  if (base) byId("request-source").textContent = base.remote + "/" + base.branch + " · " + base.commit.slice(0, 8);
+  byId("request-source").title = base?.commit ?? "";
   byId("request-source").hidden = !byId("request-source").textContent;
   byId("task-options-open").hidden = !run.task;
   const statusText =
@@ -697,7 +715,7 @@ function renderHeader(run) {
         ? "Preparing context…"
         : status(run);
   const statusNode = byId("request-status");
-  statusNode.hidden = !byId("review-statuses").hidden && statusText === "Accepted";
+  statusNode.hidden = !statusText;
   const agentWorking = run.task?.state === "running" && Boolean(run.agent);
   statusNode.classList.toggle("agent-working", agentWorking);
   if (statusNode.textContent !== statusText) statusNode.textContent = statusText;
@@ -732,7 +750,9 @@ function renderHeader(run) {
           "primary",
         ),
       );
-    else if (!task.archivedAt && ["draft", "blocked", "cancelled"].includes(task.state))
+    else if (task.state === "blocked" && task.blockedReason?.startsWith("Decision needed: ")) {
+      /* The answer belongs in the task composer. */
+    } else if (!task.archivedAt && ["draft", "blocked", "cancelled"].includes(task.state))
       actions.append(button(pending === "prepare" ? "Preparing context…" : "Prepare context", () => runTaskAction("prepare"), "primary"));
     else if (!task.archivedAt && task.state === "ready" && health?.agents?.enabled && run.detail.runs.length) {
       renderTaskLaunch(actions, run.pick?.agent, busyTask || storage?.healthy === false);
@@ -846,28 +866,33 @@ function renderProgress(run) {
   const records = run.detail.usage ?? [];
   const values = byId("usage-values");
   values.replaceChildren();
+  const hasReportedCost = records.some((record) => Number.isFinite(record.costUsd));
+  const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 8 });
   for (const [key, label] of [
     ["tokens", "Total tokens"],
     ["inputTokens", "Input tokens"],
     ["outputTokens", "Output tokens"],
-    ["costUsd", "Cost (USD)"],
-    ["estimate", "CLI cost estimate (USD)"],
+    ["costUsd", "Cost ($)"],
+    ["estimate", "CLI cost estimate ($)"],
   ]) {
-    const measured = records.map((record) => record[key]).filter(Number.isFinite);
+    const estimateOnly = key === "costUsd" && !hasReportedCost && records.some((record) => Number.isFinite(record.estimate));
+    if (key === "estimate" && !hasReportedCost) continue;
+    const measured = records.map((record) => record[estimateOnly ? "estimate" : key]).filter(Number.isFinite);
     if (key === "estimate" && !measured.length) continue;
     const row = el("div");
     const money = key === "estimate" || key === "costUsd";
-    const includesSession = key === "estimate" && records.some((record) => record.includesSession);
+    const includesSession = (key === "estimate" || estimateOnly) && records.some((record) => Number.isFinite(record.estimate) && record.includesSession);
     const total = measured.reduce((a, b) => a + b, 0);
-    let value = measured.length ? total.toLocaleString(undefined, { maximumFractionDigits: money ? 8 : 0 }) : "Not reported";
+    let value = measured.length ? (money ? usd.format(total) : total.toLocaleString(undefined, { maximumFractionDigits: 0 })) : "Not reported";
     if (includesSession)
       value =
         "Includes prior session · " +
         records
           .filter((record) => Number.isFinite(record.estimate))
-          .map((record) => record.estimate)
+          .map((record) => usd.format(record.estimate))
           .join(", ");
     else if (measured.length && measured.length < records.length) value += " (partial)";
+    if (estimateOnly) value += " (CLI estimate)";
     row.append(el("dt", null, label), el("dd", null, value));
     values.append(row);
   }
@@ -1193,10 +1218,19 @@ function renderComposerTraces() {
   }
 }
 
+byId("edit-answer").addEventListener("click", () => byId("request").focus());
+const editView = createEditView();
+const stopSpeech = setupSpeech();
+let speechSelection;
 function render() {
+  if (speechSelection !== selected || documentOpen) {
+    stopSpeech();
+    speechSelection = selected;
+  }
   renderComposerTraces();
   listRequests();
   const run = currentRun();
+  editView.update(run);
   const composer = byId("ask");
   const welcome = byId("welcome");
   const showWelcome = !run && !restoringTask;
@@ -1209,7 +1243,8 @@ function render() {
   const input = byId("request");
   if (input.readOnly !== Boolean(saving)) input.readOnly = Boolean(saving);
   composer.setAttribute("aria-busy", String(Boolean(saving)));
-  byId("send-label").textContent = saving ?? (run?.task ? "Add instructions" : "Start task");
+  const awaitingDecision = run?.task?.blockedReason?.startsWith("Decision needed: ");
+  byId("send-label").textContent = saving ?? (awaitingDecision ? "Save answer" : run?.task ? "Add instructions" : "Start task");
   composer.classList.toggle("follow-up", Boolean(run?.task));
   byId("send").classList.toggle("primary", !run?.task);
   byId("composer-caption").textContent = run?.task
@@ -1220,7 +1255,7 @@ function render() {
   byId("request-search").hidden = tasks.size < 2 && !runs.size;
   byId("task-filter").hidden = ![...tasks.values()].some((task) => task.archivedAt);
   document.body.classList.toggle("empty-workspace", !tasks.size && !runs.size && !run);
-  const placeholder = run?.task ? "Add instructions to this task…" : "Describe what you want to work on…";
+  const placeholder = awaitingDecision ? "Your decision for this task…" : run?.task ? "Add instructions to this task…" : "Describe what you want to work on…";
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
   renderComposerFiles();
   composer.hidden = (!run && restoringTask) || Boolean(run?.task?.archivedAt);
@@ -1251,6 +1286,19 @@ function render() {
     selectStageTab(run);
     renderEvidence(run);
     renderHeader(run);
+    const question = run.task?.state === "blocked" && run.task.blockedReason?.match(/^Decision needed: (.+)/)?.[1];
+    const answer = run.detail?.messages.findLast((m) => m.role === "user" && m.runId);
+    const answered = answer && run.detail.runs.find((r) => r.id === answer.runId && r.outcome?.decisionQuestion);
+    byId("edit-question").hidden = !question && !answered;
+    byId("edit-question-title").textContent = question ? "Decision needed" : "Your decision";
+    byId("edit-question-text").textContent = question || answered?.outcome.decisionQuestion || "";
+    byId("edit-answer").hidden = !question;
+    byId("decision-record").hidden = !!question || !answered;
+    byId("decision-record").textContent = answered ? "Your answer · " + answer.body : "";
+    const applied = answered && run.detail.runs.at(-1)?.input?.decisionRunId === answer.runId;
+    const checks = applied ? checkEvidence(run.detail).rows : [];
+    byId("decision-checks").hidden = !!question || !answered;
+    byId("decision-checks").textContent = checks.length ? checks.map((c) => c.command + " · " + c.status).join("\n") : "Project checks pending";
     renderProgress(run);
     byId("changes-status").hidden = tab !== "changes";
     for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab;
@@ -1310,9 +1358,11 @@ function applyEvent(event) {
   if (event.status === "error") run.failed = true;
   listRequests();
   if (selected === event.id) render();
+  else if (!selected && new URLSearchParams(window.location.search).get("run") === event.id) void pick(event.id);
 }
 
 function openDialog(id) {
+  if (id === "settings") void updateKey("status");
   const dialog = byId(id);
   if (!dialog.open) dialog.showModal();
 }
@@ -1501,7 +1551,9 @@ byId("ask").addEventListener("submit", async (event) => {
   if (!text || byId("send").disabled) return;
   const taskKey = selected;
   const images = draftFiles.get(taskKey) ?? [];
-  const existingTask = currentRun()?.task;
+  const current = currentRun();
+  const existingTask = current?.task;
+  const decisionRunId = existingTask?.blockedReason?.startsWith("Decision needed: ") ? current.detail.runs.at(-1)?.id : undefined;
   const savingLabel = existingTask ? "Saving instructions…" : "Preparing context…";
   saveErrors.delete(taskKey);
   savingInstructions.set(taskKey, images.length ? "Attaching files…" : savingLabel);
@@ -1511,7 +1563,7 @@ byId("ask").addEventListener("submit", async (event) => {
     const attachments = await Promise.all(images.map(({ file }) => readFile(file)));
     let saved;
     if (existingTask) {
-      saved = await taskAction("messages", { body: text, attachments }, "POST", existingTask);
+      saved = await taskAction("messages", { body: text, attachments, decisionRunId }, "POST", existingTask);
       if (!saved) return;
     } else {
       saved = await post("/tasks", { request: text, attachments, prepare: true, mutationId: window.crypto.randomUUID() });
@@ -1550,7 +1602,49 @@ byId("sidebar-toggle").addEventListener("click", () => {
 byId("sidebar-scrim").addEventListener("click", () => (reportsOpen ? setReports(false, true) : closeSidebar()));
 byId("new-request").addEventListener("click", newRequest);
 byId("details-open").addEventListener("click", details);
-byId("settings-open").addEventListener("click", () => openDialog("settings"));
+const keyForm = byId("analysis-key-form"),
+  keyInput = byId("analysis-key"),
+  keyStatus = byId("analysis-key-status"),
+  removeKey = byId("remove-analysis-key");
+let keyRequest = 0;
+async function updateKey(action) {
+  const request = ++keyRequest;
+  const route = "/settings/analysis-key?provider=" + encodeURIComponent(byId("key-provider").value);
+  try {
+    const result =
+      action === "status"
+        ? await api(route)
+        : await post(route, action === "save" ? { key: keyInput.value.trim() } : {}, action === "save" ? "POST" : "DELETE");
+    if (request !== keyRequest) return;
+    if (action !== "status") keyInput.value = "";
+    removeKey.hidden = result.source !== "session";
+    keyStatus.textContent = {
+      session: "Session key configured.",
+      host: "Using the host’s configured key.",
+      cli: "Using the agent CLI’s configured authentication.",
+      none: "No analysis key configured.",
+    }[result.source];
+  } catch (problem) {
+    if (request === keyRequest) keyStatus.textContent = problem.message;
+  }
+}
+byId("key-provider").addEventListener("change", () => {
+  keyInput.value = "";
+  removeKey.hidden = true;
+  keyStatus.textContent = "";
+  void updateKey("status");
+});
+keyForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  void updateKey("save");
+});
+removeKey.addEventListener("click", () => void updateKey("remove"));
+byId("settings").addEventListener("close", () => {
+  keyInput.value = "";
+});
+byId("settings-open").addEventListener("click", () => {
+  openDialog("settings");
+});
 byId("file-open").addEventListener("click", openFiles);
 byId("document-back").addEventListener("click", () => {
   documentOpen = false;
@@ -1572,6 +1666,19 @@ byId("tabs").addEventListener("keydown", (event) => {
   if (next === null) return;
   event.preventDefault();
   setTab(names[next], true);
+});
+const editorTheme = byId("editor-theme");
+function setEditorTheme(value) {
+  editorTheme.value = [...editorTheme.options].some((option) => option.value === value) ? value : "auto";
+  document.documentElement.dataset.editorTheme = editorTheme.value;
+}
+setEditorTheme(pref.get("editor-theme"));
+editorTheme.onchange = () => {
+  setEditorTheme(editorTheme.value);
+  pref.set("editor-theme", editorTheme.value);
+};
+window.addEventListener("storage", (event) => {
+  if (event.key === "canvas:editor-theme" || event.key === null) setEditorTheme(pref.get("editor-theme"));
 });
 const appearance = byId("appearance");
 appearance.value = document.documentElement.dataset.appearance;

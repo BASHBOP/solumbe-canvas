@@ -936,7 +936,7 @@ function renderTiles() {
       ]),
     },
     {
-      label: "Cost",
+      label: "Cost ($)",
       tip: "Only when tokens and a price were both known. — means nothing was spent, or spend exists but could not be priced (the API returns no price). Never an estimate.",
       node: measured(costs.length ? costs.reduce((a, b) => a + b, 0) : null, (v) => `$${v.toFixed(4)}`),
       sub: costs.length ? "measured" : tokens.length ? "not priced: the API returns none" : modelRuns ? "not measured" : "nothing spent",

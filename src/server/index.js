@@ -22,6 +22,7 @@
 // edit request, not a reply or a question, with files ranked). The switch can
 // be flipped at runtime from the Agent panel; it is off unless asked for.
 
+import { synthesizeSpeech } from "../kokoro.js";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -101,9 +102,21 @@ export function createCanvasServer(options = {}) {
   const checks = createRepositoryChecks(repo);
   /** @type {ReturnType<typeof createAgentManager>|null} */
   let agents = null;
-  const tasks = createTaskService({ repo, dataDir: options.dataDir, bus, agents: () => agents, offline: options.offline, apiKey: options.apiKey });
+  /** @type {Map<string, string>} */
+  const sessionKeys = new Map();
+  const analysisKey = () => sessionKeys.get("typesafe") ?? options.apiKey ?? process.env.TYPESAFE_API_KEY;
+  const tasks = createTaskService({
+    repo,
+    dataDir: options.dataDir,
+    bus,
+    agents: () => agents,
+    offline: options.offline,
+    get apiKey() {
+      return analysisKey();
+    },
+  });
   // Launching agents is opt-in: no manager, no launch endpoint that does anything.
-  agents = options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo }) : null);
+  agents = options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo, sessionKey: (agent) => sessionKeys.get(agent) }) : null);
   const watcher = createTestWatcher(repo, tasks, () => agents?.status().available ?? {});
   // Read-only views of the repository and of each launched run's worktree.
   const workspace = createWorkspace({
@@ -155,7 +168,7 @@ export function createCanvasServer(options = {}) {
         tool: job.tool,
         session: job.session,
         offline: !tasks.online(),
-        apiKey: options.apiKey,
+        apiKey: analysisKey(),
       })
         .then((result) => {
           stats.completed += 1;
@@ -278,6 +291,49 @@ export function createCanvasServer(options = {}) {
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    if (url.pathname === "/settings/analysis-key") {
+      const provider = url.searchParams.get("provider") ?? "typesafe";
+      if (!["typesafe", "codex", "claude"].includes(provider)) return sendJson(res, 400, { ok: false, error: "Unknown provider" });
+      const refused = req.method === "GET" ? refuseCrossSiteRead(req) : refuseCrossSite(req);
+      if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
+      res.setHeader("cache-control", "no-store");
+      const status = () =>
+        sendJson(res, 200, { ok: true, source: sessionKeys.has(provider) ? "session" : provider !== "typesafe" ? "cli" : analysisKey() ? "host" : "none" });
+      if (req.method === "GET") return status();
+      if (req.method === "DELETE") {
+        sessionKeys.delete(provider);
+        return status();
+      }
+      if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "Unsupported method" });
+      return readJson(
+        req,
+        res,
+        (body) => {
+          if (typeof body.key !== "string" || !/^[!-~]{1,4096}$/.test(body.key))
+            return sendJson(res, 400, { ok: false, error: "Enter a valid API key without spaces." });
+          sessionKeys.set(provider, body.key);
+          return status();
+        },
+        8192,
+      );
+    }
+    if (req.method === "POST" && url.pathname === "/speech/kokoro") {
+      const denied = refuseCrossSite(req);
+      if (denied) return sendJson(res, denied.status, { ok: false, error: denied.error });
+      const controller = new AbortController();
+      res.on("close", () => controller.abort());
+      return readJson(
+        req,
+        res,
+        async (body) => {
+          const wav = await synthesizeSpeech(body.text, controller.signal);
+          if (res.destroyed) return;
+          res.writeHead(200, { "content-type": "audio/wav", "cache-control": "no-store", "content-length": wav.length });
+          res.end(wav);
+        },
+        24000,
+      );
+    }
 
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) return sendFile(res, path.join(publicDir, "workspace.html"));
     if (req.method === "GET" && url.pathname === "/help") return sendFile(res, path.join(publicDir, "help.html"));
@@ -464,6 +520,32 @@ export function createCanvasServer(options = {}) {
     if (req.method === "GET" && url.pathname.startsWith("/workspace/")) {
       const refused = refuseCrossSiteRead(req);
       if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
+      if (url.pathname === "/workspace/live-edit") {
+        const id = url.searchParams.get("id") ?? "";
+        if (!agents || !/^run_\w+$/.test(id)) return sendJson(res, 404, { ok: false, error: "Unknown run" });
+        const manager = agents;
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+        let previous = "";
+        const send = () => {
+          const data = JSON.stringify(manager.liveEdits.get(id)?.snapshot() ?? null);
+          if (data !== previous) {
+            if (res.writableLength > 256000) {
+              res.destroy();
+              return;
+            }
+            res.write("data: " + data + "\n\n");
+            previous = data;
+          }
+        };
+        send();
+        manager.liveEditChanges.on(id, send);
+        res.on("close", () => manager.liveEditChanges.off(id, send));
+        return;
+      }
+      if (url.pathname === "/workspace/edit-receipt") {
+        const item = agents?.receipts?.get(url.searchParams.get("id") ?? "");
+        return sendJson(res, item ? 200 : 404, item ? { ok: true, ...item } : { ok: false, error: "Recorded patch expired" });
+      }
       return void workspaceRoute(workspace, url, res).catch((error) => {
         const status = error instanceof WorkspaceError ? error.status : 500;
         sendJson(res, status, { ok: false, error: String(error?.message ?? error) });
