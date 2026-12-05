@@ -275,16 +275,16 @@
           </div>
         </form>
       </main>
-      <aside id="repo-checks" class="sidebar reports-sidebar" aria-labelledby="checks-title" hidden>
-        <header class="sidebar-head">
-          <h2 id="checks-title">Repository reports</h2>
-          <button id="checks-close" class="subtle" type="button" aria-label="Hide repository reports">×</button>
-        </header>
-        <p id="checks-repo" class="quiet">Connecting…</p>
-        <div id="checks-content"></div>
-        <p id="checks-error" class="error-message" role="alert"></p>
-      </aside>
     </div>
+    <main id="repo-checks" aria-labelledby="checks-title" hidden>
+      <div class="settings-content">
+        <button id="checks-close" type="button" class="subtle"><span aria-hidden="true">←</span> Back to workspace</button>
+        <h1 id="checks-title" tabindex="-1">Repository reports</h1>
+        <p id="checks-repo" class="quiet"></p>
+        <div id="checks-content"></div>
+        <p id="checks-error" role="alert"></p>
+      </div>
+    </main>
     <footer class="status-strip">
       <span id="analysis-mode">Local analysis</span><span id="connection" role="status">Connecting…</span
       ><button

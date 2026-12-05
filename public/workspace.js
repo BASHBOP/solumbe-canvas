@@ -145,18 +145,8 @@ function setSidebar(open) {
 }
 
 function updateSidebarScrim() {
-  byId("sidebar-toggle").setAttribute("aria-expanded", String(sidebarOpen && (!compactLayout.matches || !reportsOpen)));
-  byId("sidebar-scrim").setAttribute("aria-label", reportsOpen ? "Hide repository reports" : "Close sidebar");
-  byId("sidebar-scrim").hidden = !compactLayout.matches || (!sidebarOpen && !reportsOpen);
-}
-
-function setReports(open, restoreFocus = false) {
-  reportsOpen = open;
-  byId("repo-checks").hidden = !open;
-  document.body.classList.toggle("reports-open", open);
-  byId("checks-open").setAttribute("aria-expanded", String(open));
-  updateSidebarScrim();
-  if (restoreFocus) byId(open ? "checks-close" : "checks-open").focus();
+  byId("sidebar-toggle").setAttribute("aria-expanded", String(sidebarOpen));
+  byId("sidebar-scrim").hidden = !compactLayout.matches || !sidebarOpen;
 }
 
 function closeSidebar() {
@@ -1230,6 +1220,7 @@ function render() {
   renderComposerTraces();
   listRequests();
   const run = currentRun();
+  if (reportsOpen && root(run) !== reportRoot) selectReportRoot(root(run));
   renderWatchFailure(run);
   editView.update(run);
   const composer = byId("ask");
@@ -1399,7 +1390,8 @@ function commands() {
   const choices = [
     ["New task", newRequest],
     ["Open file", openFiles],
-    ["Settings", openSettingsPage],
+    ["Settings", () => openPage("settings")],
+    ["Repository reports", () => openPage("reports")],
     ["Details", details],
     ...[...tasks.values()].map((task) => [task.title, () => pick(task.id)]),
     ...[...runs.values()].reverse().map((run) => [run.request, () => pick(run.id)]),
@@ -1593,13 +1585,8 @@ byId("retry-changes").onclick = () => renderChanges(currentRun(), true);
 byId("retry-task").onclick = () => (detailError ? pick(selected) : refreshTasks(true));
 byId("request-search").addEventListener("input", listRequests);
 byId("task-filter").addEventListener("change", listRequests);
-byId("sidebar-toggle").addEventListener("click", () => {
-  if (reportsOpen && compactLayout.matches) {
-    setReports(false);
-    setSidebar(true);
-  } else setSidebar(!sidebarOpen);
-});
-byId("sidebar-scrim").addEventListener("click", () => (reportsOpen ? setReports(false, true) : closeSidebar()));
+byId("sidebar-toggle").addEventListener("click", () => setSidebar(!sidebarOpen));
+byId("sidebar-scrim").addEventListener("click", closeSidebar);
 byId("new-request").addEventListener("click", newRequest);
 byId("details-open").addEventListener("click", details);
 const keyForm = byId("analysis-key-form"),
@@ -1639,37 +1626,52 @@ keyForm.addEventListener("submit", (e) => {
   void updateKey("save");
 });
 removeKey.addEventListener("click", () => void updateKey("remove"));
-function syncSettingsPage() {
-  const page = byId("settings");
-  const show = window.location.hash === "#settings";
-  if (show === !page.hidden) return;
-  page.hidden = !show;
-  for (const node of document.querySelectorAll(".app-header, .skip-workspace, #frame, .status-strip")) node.hidden = show;
-  if (show) {
-    page.scrollTop = 0;
+let afterPageReturn;
+function syncPage() {
+  const settings = byId("settings");
+  const showSettings = window.location.hash === "#settings";
+  const showReports = window.location.hash === "#reports";
+  if (showSettings === !settings.hidden && showReports === reportsOpen) return;
+  const fromReports = reportsOpen;
+  if (!settings.hidden && !showSettings) {
+    ++keyRequest;
+    keyInput.value = "";
+  }
+  reportsOpen = showReports;
+  settings.hidden = !showSettings;
+  byId("repo-checks").hidden = !showReports;
+  byId("checks-open").setAttribute("aria-expanded", String(showReports));
+  for (const node of document.querySelectorAll(".app-header, .skip-workspace, #frame, .status-strip")) node.hidden = showSettings || showReports;
+  if (showSettings) {
+    settings.scrollTop = 0;
     byId("settings-title").focus();
     void updateKey("status");
     void refreshHealth();
+  } else if (showReports) {
+    byId("repo-checks").scrollTop = 0;
+    byId("checks-title").focus();
+    selectReportRoot(root());
   } else {
-    ++keyRequest;
-    keyInput.value = "";
-    byId("settings-open").focus();
+    if (fromReports && reportRoot !== "repo") selectReportRoot("repo");
+    byId(fromReports ? "checks-open" : "settings-open").focus();
+    afterPageReturn?.();
+    afterPageReturn = null;
   }
 }
-function openSettingsPage() {
-  window.history.pushState({ settingsPage: true }, "", "#settings");
-  syncSettingsPage();
+function openPage(name) {
+  window.history.pushState({ workspacePage: true }, "", "#" + name);
+  syncPage();
 }
-function leaveSettingsPage() {
-  if (window.history.state?.settingsPage) window.history.back();
+function leavePage() {
+  if (window.history.state?.workspacePage) window.history.back();
   else {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    syncSettingsPage();
+    syncPage();
   }
 }
-window.addEventListener("hashchange", syncSettingsPage);
-byId("settings-back").addEventListener("click", leaveSettingsPage);
-byId("settings-open").addEventListener("click", openSettingsPage);
+window.addEventListener("hashchange", syncPage);
+byId("settings-back").addEventListener("click", leavePage);
+byId("settings-open").addEventListener("click", () => openPage("settings"));
 byId("file-open").addEventListener("click", openFiles);
 byId("document-back").addEventListener("click", () => {
   documentOpen = false;
@@ -1780,9 +1782,8 @@ byId("storage-backup").addEventListener("click", async () => {
   }
 });
 document.addEventListener("keydown", (event) => {
-  if (!byId("settings").hidden) return;
-  if (event.key === "Escape" && reportsOpen && !document.querySelector("dialog[open]")) {
-    setReports(false, true);
+  if (!byId("settings").hidden || reportsOpen) {
+    if (event.key === "Escape") leavePage();
     return;
   }
   if (event.key === "Escape" && compactLayout.matches && sidebarOpen && !document.querySelector("dialog[open]")) {
@@ -1824,12 +1825,15 @@ function renderWatchFailure(run) {
 }
 byId("watch-suggest").addEventListener("click", () => {
   if (!watcherState?.failure || watcherState.root !== root()) return;
-  const input = byId("request");
   const text = "Investigate and fix the failing test in this workspace, then rerun npm test.\n" + watcherState.failure.tests.join("\n");
+  appendSuggestion(text);
+});
+function appendSuggestion(text) {
+  const input = byId("request");
   if (!input.value.includes(text)) input.value = [input.value, text].filter(Boolean).join("\n\n");
   input.dispatchEvent(new window.Event("input", { bubbles: true }));
   input.focus();
-});
+}
 function showWatcher(state) {
   watcherState = state;
   watcherInput.checked = state.enabled;
@@ -1965,22 +1969,36 @@ function renderCheckStats(counts) {
   return [stats, bar];
 }
 const checkRows = new Map();
-let loadingChecks = false;
-let checksRevision = 0;
-const startingChecks = new Set();
+let reportRoot = "repo";
+let requests = { loading: false, starting: new Set(), revision: 0 };
+function selectReportRoot(id) {
+  if (reportRoot !== id) {
+    reportRoot = id;
+    requests = { loading: false, starting: new Set(), revision: 0 };
+    checkRows.clear();
+    byId("checks-content").replaceChildren();
+    byId("checks-repo").textContent = "";
+    byId("checks-error").textContent = "";
+  }
+  void refreshChecks("connect");
+}
 async function refreshChecks(tool) {
-  if (tool ? startingChecks.has(tool) : loadingChecks || startingChecks.size) return;
-  const revision = tool ? ++checksRevision : checksRevision;
+  const batch = requests,
+    startingChecks = batch.starting;
+  if (tool ? startingChecks.has(tool) : batch.loading || startingChecks.size) return;
+  const revision = tool ? ++batch.revision : batch.revision;
   if (tool) startingChecks.add(tool);
-  else loadingChecks = true;
+  else batch.loading = true;
   if (tool && checkRows.has(tool)) {
     const row = checkRows.get(tool);
     row.button.disabled = true;
     row.button.textContent = "Running checks…";
   }
   try {
-    const data = tool ? await post("/repository-checks", tool === "connect" ? { action: "connect" } : { tool }) : await api("/repository-checks");
-    if (!tool && revision !== checksRevision) return;
+    const endpoint = "/repository-checks?root=" + encodeURIComponent(reportRoot);
+    const data = tool ? await post(endpoint, tool === "connect" ? { action: "connect" } : { tool }) : await api(endpoint);
+    if (batch !== requests) return;
+    if (!tool && revision !== batch.revision) return;
     if (tool && startingChecks.size > 1) return;
     byId("checks-error").textContent = "";
     byId("checks-repo").textContent = data.repo;
@@ -2046,10 +2064,36 @@ async function refreshChecks(tool) {
               button(
                 caption,
                 () => {
-                  if (compactLayout.matches) setReports(false);
-                  openDoc({ kind: "file", root: "repo", path: source.path });
+                  const target = reportRoot;
+                  afterPageReturn = () => openDoc({ kind: "file", root: target, path: source.path });
+                  leavePage();
                 },
                 "subtle check-evidence",
+              ),
+            );
+          }
+          if (["fail", "red", "amber"].includes(finding.status) && !currentRun()?.task?.archivedAt) {
+            item.append(
+              button(
+                "Add fix suggestion to instructions",
+                () => {
+                  const evidence = finding.evidence.map((source) => source.path + (source.line ? ":" + source.line : "")).join(", ");
+                  const suggestion = [
+                    "Investigate and address this " + checkNames[check.tool] + " finding in this workspace: " + finding.title,
+                    finding.detail,
+                    finding.note,
+                    evidence,
+                  ]
+                    .filter(Boolean)
+                    .join("\n");
+                  afterPageReturn = () => {
+                    documentOpen = false;
+                    render();
+                    appendSuggestion(suggestion);
+                  };
+                  leavePage();
+                },
+                "subtle",
               ),
             );
           }
@@ -2060,6 +2104,7 @@ async function refreshChecks(tool) {
       }
     }
   } catch (problem) {
+    if (batch !== requests) return;
     byId("checks-error").replaceChildren(
       document.createTextNode((checkRows.size ? "Reports are stale. " : "") + problem.message + " "),
       button("Retry", () => refreshChecks(tool)),
@@ -2070,17 +2115,14 @@ async function refreshChecks(tool) {
     }
   } finally {
     if (tool) startingChecks.delete(tool);
-    else loadingChecks = false;
+    else batch.loading = false;
   }
 }
-byId("checks-open").onclick = () => {
-  setReports(!reportsOpen, true);
-  if (reportsOpen) refreshChecks();
-};
-byId("checks-close").onclick = () => setReports(false, true);
+byId("checks-open").onclick = () => openPage("reports");
+byId("checks-close").onclick = leavePage;
 window.setInterval(() => {
   if ((reportsOpen || [...checkRows.values()].some((row) => row.button.disabled)) && document.visibilityState === "visible") refreshChecks();
 }, 1500);
 refreshChecks("connect");
 
-syncSettingsPage();
+syncPage();
