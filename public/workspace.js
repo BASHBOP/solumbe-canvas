@@ -1230,6 +1230,7 @@ function render() {
   renderComposerTraces();
   listRequests();
   const run = currentRun();
+  renderWatchFailure(run);
   editView.update(run);
   const composer = byId("ask");
   const welcome = byId("welcome");
@@ -1810,12 +1811,38 @@ if (!navigator.platform.startsWith("Mac")) {
 }
 compactLayout.addEventListener("change", () => setSidebar(!compactLayout.matches && pref.get("workspace-sidebar") !== "closed"));
 
+let watcherState;
+let watcherRevision = 0;
+function renderWatchFailure(run) {
+  const failure = watcherState?.root === root(run) && !documentOpen && (!selected || run) ? watcherState.failure : null;
+  byId("watch-failure").hidden = !failure;
+  if (!failure) return;
+  const title = "Failing tests · " + failure.tests.join(" · ");
+  if (byId("watch-failure-title").textContent !== title) byId("watch-failure-title").textContent = title;
+  if (byId("watch-output").textContent !== failure.output) byId("watch-output").textContent = failure.output;
+  byId("watch-suggest").hidden = !run?.task || !run.detail?.base?.workspaceId;
+}
+byId("watch-suggest").addEventListener("click", () => {
+  if (!watcherState?.failure || watcherState.root !== root()) return;
+  const input = byId("request");
+  const text = "Investigate and fix the failing test in this workspace, then rerun npm test.\n" + watcherState.failure.tests.join("\n");
+  if (!input.value.includes(text)) input.value = [input.value, text].filter(Boolean).join("\n\n");
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  input.focus();
+});
+function showWatcher(state) {
+  watcherState = state;
+  watcherInput.checked = state.enabled;
+  byId("watch-status").textContent = state.enabled && state.root !== root() ? state.message + " · Watching another checkout in this session" : state.message;
+  renderWatchFailure(currentRun());
+}
 const watcherInput = byId("watch-tests");
 watcherInput.addEventListener("change", async () => {
+  ++watcherRevision;
   watcherInput.disabled = true;
   try {
-    const state = await post("/test-watcher", { enabled: watcherInput.checked });
-    byId("watch-status").textContent = state.message;
+    const state = await post("/test-watcher", { enabled: watcherInput.checked, root: root() });
+    showWatcher(state);
   } catch (problem) {
     watcherInput.checked = !watcherInput.checked;
     byId("settings-error").textContent = problem.message;
@@ -1832,10 +1859,10 @@ async function refreshHealth() {
     byId("settings-analysis").textContent = health.online
       ? "Model-assisted analysis is enabled for this server. Routing may call an external model."
       : "Repository analysis runs locally. An explicitly launched coding agent may use its own model provider.";
-    if (!byId("settings").hidden && !watcherInput.disabled) {
+    if (!watcherInput.disabled) {
+      const revision = ++watcherRevision;
       const watcher = await api("/test-watcher");
-      watcherInput.checked = watcher.enabled;
-      byId("watch-status").textContent = watcher.message;
+      if (revision === watcherRevision) showWatcher(watcher);
     }
     storage = await api("/storage");
     byId("online-analysis").checked = health.online;

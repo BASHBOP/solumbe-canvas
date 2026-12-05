@@ -117,11 +117,12 @@ export function createCanvasServer(options = {}) {
   });
   // Launching agents is opt-in: no manager, no launch endpoint that does anything.
   agents = options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo, sessionKey: (agent) => sessionKeys.get(agent) }) : null);
-  const watcher = createTestWatcher(repo, tasks, () => agents?.status().available ?? {});
+  const findWorktree = (/** @type {string} */ id) => agents?.worktree?.(id) ?? tasks.contextWorktree(id);
+  const watcher = createTestWatcher(repo, findWorktree);
   // Read-only views of the repository and of each launched run's worktree.
   const workspace = createWorkspace({
     repo,
-    worktree: (id) => agents?.worktree?.(id) ?? tasks.contextWorktree(id),
+    worktree: findWorktree,
     worktrees: () => agents?.worktrees?.() ?? [],
   });
   /** Off unless asked for, and never on without agents. */
@@ -388,7 +389,7 @@ export function createCanvasServer(options = {}) {
         else if (url.pathname === "/task-events" && req.method === "GET")
           result = await tasks.call("events", { after: Number(url.searchParams.get("after") ?? 0), limit: Number(url.searchParams.get("limit") ?? 100) });
         else if (url.pathname === "/test-watcher" && req.method === "GET") result = watcher.status();
-        else if (url.pathname === "/test-watcher" && req.method === "POST") result = watcher.set(body.enabled);
+        else if (url.pathname === "/test-watcher" && req.method === "POST") result = watcher.set(body.enabled, body.root);
         else if (url.pathname === "/settings" && req.method === "GET") result = { settings: await tasks.settings() };
         else if (url.pathname === "/settings" && req.method === "POST") result = { settings: await tasks.settings(body.values) };
         else if (url.pathname === "/storage" && req.method === "GET") result = await tasks.info();

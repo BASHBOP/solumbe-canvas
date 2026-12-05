@@ -2760,3 +2760,20 @@ button.primary:hover:not(:disabled),
   padding-block-start: 24px;
   margin-block-start: 24px;
 }
+
+#watch-failure {
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+}
+#watch-failure p {
+  margin: 4px 0;
+}
+#watch-output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 10rem;
+  overflow: auto;
+}
+#watch-failure summary {
+  cursor: pointer;
+}

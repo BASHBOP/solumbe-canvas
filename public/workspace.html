@@ -241,6 +241,15 @@
         <p id="action-error" class="error-message" role="alert" hidden></p>
         <p id="speech-status" role="status"></p>
         <form id="ask" class="composer">
+          <section id="watch-failure" hidden aria-labelledby="watch-failure-title">
+            <strong id="watch-failure-title" role="status"></strong>
+            <p>Review the failing assertion, fix its cause here, and rerun npm test.</p>
+            <details>
+              <summary>Test output</summary>
+              <pre id="watch-output"></pre>
+            </details>
+            <button id="watch-suggest" type="button">Add fix suggestion to instructions</button>
+          </section>
           <div class="composer-traces" aria-hidden="true" hidden><i></i><i></i><i></i></div>
           <label class="sr-only" for="request">Task instructions</label>
           <textarea
@@ -357,10 +366,8 @@
         </section>
         <section class="settings-note">
           <h2>Test watcher</h2>
-          <label class="online-choice"><input id="watch-tests" type="checkbox" /> Automatically repair failing tests and open draft PRs</label>
-          <p class="quiet">
-            Runs npm test when repository files change during this session. For committed failures, the selected agent works in an isolated worktree.
-          </p>
+          <label class="online-choice"><input id="watch-tests" type="checkbox" /> Watch tests in the current workspace</label>
+          <p class="quiet">Runs npm test when files change in the selected checkout. Failures appear in the workspace for you to review.</p>
           <p id="watch-status" role="status"></p>
         </section>
         <section class="settings-note">
