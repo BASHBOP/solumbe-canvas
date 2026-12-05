@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import os from "node:os";
-import fs from "node:fs/promises";
+import { localWorktreeRoot, prepareWorktreeRoot } from "../worktree-paths.js";
 import { runGit } from "../git.js";
 
 /** @param {string} repo @param {string} remote @param {string} branch */
@@ -20,7 +19,7 @@ export async function fetchBase(repo, remote, branch) {
 }
 
 /** @param {string} repo @param {string} workspaceId @param {string} [root] */
-export async function startWorkspace(repo, workspaceId, root = path.join(os.homedir(), ".solumbe", "worktrees", path.basename(repo))) {
+export async function startWorkspace(repo, workspaceId, root = localWorktreeRoot(repo)) {
   const remote = await runGit(["config", "--get", "--default", "origin", "solumbe.baseRemote"], repo);
   let branch = await runGit(["config", "--get", "--default", "", "solumbe.baseBranch"], repo);
   if (!branch) {
@@ -32,7 +31,7 @@ export async function startWorkspace(repo, workspaceId, root = path.join(os.home
   }
   const commit = await fetchBase(repo, remote, branch);
   const worktree = path.join(root, workspaceId);
-  await fs.mkdir(root, { recursive: true });
+  prepareWorktreeRoot(repo, root);
   await runGit(["worktree", "add", "-b", "canvas/" + workspaceId, worktree, commit], repo);
   return { remote, branch, commit, workspaceId, worktree };
 }

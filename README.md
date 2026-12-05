@@ -195,11 +195,13 @@ The split is a starting judgement, not a measured one. Every launch records what
 
 With `--agents`, the **Agent** panel offers to launch the pick (or the other agent) for a finished run. A launch asks for confirmation first. Then it:
 
-- cuts a git worktree from `HEAD` on branch `canvas/<run id>` under `~/.solumbe/worktrees/<repo>/`. Uncommitted changes in your checkout are not included, and nothing is committed or pushed;
+- cuts a git worktree from `HEAD` on branch `canvas/<run id>` under `.solumbe/worktrees/` in the primary checkout. Uncommitted changes in your checkout are not included, and nothing is committed or pushed;
 - runs `claude -p --output-format stream-json` (permission mode `acceptEdits`; shell limited to read-only git and the project's checks; `--setting-sources project,local`, so your user hooks, which restart this canvas when a session opens elsewhere, do not fire) or `codex exec --json --sandbox workspace-write`;
 - streams each step (messages, file reads and edits, commands, and their success or failure) to the canvas as `agent` records under the run's id, adds a ninth box to the flow diagram, and ends with the files changed and a `git diff` command to review them.
 
-**Screenshots as evidence.** Every image a tool hands back to the agent (a browser or Playwright screenshot, an image file it read), and every PNG, JPEG, GIF or WebP file it leaves in the worktree, is stored under `~/.solumbe/worktrees/<repo>/<run id>.evidence/` (beside the worktree, so storing one never shows in the diff). The agent is told to save its own checks under `evidence/`, which do show up in the diff. The Agent panel shows them as a gallery, the step that returned one is marked 📷, and `GET /runs/<id>/evidence/<name>` serves each full size. Only the file name travels on the event stream, never the image. At most 40 per launch and 10 MB each; anything over that is counted as not kept. SVG is never stored, because it can carry script.
+New worktrees are excluded through Git’s local info/exclude file. Existing tasks resume in their recorded worktrees, including worktrees in the former home-directory layout.
+
+**Screenshots as evidence.** Every image a tool hands back to the agent (a browser or Playwright screenshot, an image file it read), and every PNG, JPEG, GIF or WebP file it leaves in the worktree, is stored under `.solumbe/worktrees/<run id>.evidence/` (beside the worktree, so storing one never shows in the diff). The agent is told to save its own checks under `evidence/`, which do show up in the diff. The Agent panel shows them as a gallery, the step that returned one is marked 📷, and `GET /runs/<id>/evidence/<name>` serves each full size. Only the file name travels on the event stream, never the image. At most 40 per launch and 10 MB each; anything over that is counted as not kept. SVG is never stored, because it can carry script.
 
 **From a Claude Code session.** The prompt hook sends the session along with each prompt (`{"request", "source", "session": {"id", "transcript"}}` on `/ingest`). A launched agent then gets the conversation, not just a guess from the last few prompts:
 

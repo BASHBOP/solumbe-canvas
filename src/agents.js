@@ -38,6 +38,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import { localWorktreeRoot, prepareWorktreeRoot, registeredWorktrees } from "./worktree-paths.js";
 import { runGit, runGitBuffer } from "./git.js";
 import { stageEvent } from "./schema.js";
 import { imageExtensions } from "./tasks/attachments.js";
@@ -710,6 +711,7 @@ export function linkDependencies(repo, worktree) {
  * @property {{name:string,text:string}[]} [references] Local attachment extracts
  * @property {{type: keyof typeof imageExtensions, data: string}[]} [images] Saved image attachments
  * @property {string} id the pipeline run this launch belongs to
+ * @property {string} [savedWorktree] absolute worktree path recorded in task history
  * @property {string} [workspaceId] earlier task attempt whose worktree should be continued
  * @property {string} [baseCommit] captured commit for a new task worktree
  * @property {boolean} [readOnly]
@@ -747,7 +749,7 @@ export function createAgentManager(options) {
   /** @type {Map<string, ReturnType<typeof createLiveEdit>>} */
   const liveEdits = new Map();
   const liveEditChanges = new EventEmitter();
-  const worktreeRoot = options.worktreeRoot ?? path.join(os.homedir(), ".solumbe", "worktrees", path.basename(repo));
+  const worktreeRoot = options.worktreeRoot ?? localWorktreeRoot(repo);
   const maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_AGENTS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS;
   const spawnImpl = options.spawnImpl ?? spawn;
@@ -767,7 +769,23 @@ export function createAgentManager(options) {
    * storing one never shows up as a change in the agent's diff.
    * @param {string} id
    */
-  const evidenceDir = (id) => path.join(worktreeRoot, `${id}.evidence`);
+  const evidenceDir = (id) => {
+    const local = path.join(worktreeRoot, id + ".evidence");
+    const legacy = path.join(os.homedir(), ".solumbe", "worktrees", path.basename(repo), id + ".evidence");
+    return !options.worktreeRoot && !fs.existsSync(local) && fs.existsSync(legacy) ? legacy : local;
+  };
+
+  /** @param {string} id @param {string} [saved] */
+  function resolveSavedWorkspace(id, saved) {
+    if (!/^run_\w+$/.test(id)) return null;
+    const local = path.join(worktreeRoot, id);
+    if (options.worktreeRoot && (!saved || saved === local) && fs.statSync(local, { throwIfNoEntry: false })?.isDirectory()) return local;
+    if (saved && !fs.statSync(saved, { throwIfNoEntry: false })?.isDirectory()) return null;
+    const entry = registeredWorktrees(repo).find((w) => w.branch === "refs/heads/canvas/" + id);
+    if (!entry || !fs.existsSync(entry.dir)) return null;
+    if (saved && fs.realpathSync(saved) !== fs.realpathSync(entry.dir)) return null;
+    return saved ?? entry.dir;
+  }
 
   /**
    * @param {LaunchInput} input
@@ -785,7 +803,8 @@ export function createAgentManager(options) {
     const workspaceId = input.workspaceId ?? input.id;
     if (input.workspaceId && !/^run_task_[a-f0-9]{32}$/.test(input.workspaceId)) return { ok: false, status: 400, error: "Invalid saved task workspace" };
     const branch = `canvas/${workspaceId}`;
-    const worktree = path.join(worktreeRoot, workspaceId);
+    const worktree = input.workspaceId ? resolveSavedWorkspace(workspaceId, input.savedWorktree) : path.join(worktreeRoot, workspaceId);
+    if (!worktree) return { ok: false, status: 409, error: "Saved task worktree is unavailable" };
     const started = performance.now();
     const source = input.source ?? "canvas";
     const record = { agent, child: /** @type {any} */ (null), cancelled: false, phase: "preparing" };
@@ -819,7 +838,6 @@ export function createAgentManager(options) {
     });
 
     try {
-      fs.mkdirSync(worktreeRoot, { recursive: true });
       if (input.workspaceId) {
         if ((await git(["symbolic-ref", "--short", "HEAD"], worktree)) !== branch) throw new Error("Saved worktree branch changed");
         if (
@@ -827,7 +845,10 @@ export function createAgentManager(options) {
           (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo))
         )
           throw new Error("Saved worktree belongs to another repository");
-      } else await git(["worktree", "add", "-b", branch, worktree, input.baseCommit ?? "HEAD"], repo);
+      } else {
+        prepareWorktreeRoot(repo, worktreeRoot);
+        await git(["worktree", "add", "-b", branch, worktree, input.baseCommit ?? "HEAD"], repo);
+      }
     } catch (error) {
       active.delete(input.id);
       const message = `could not create the worktree: ${String(/** @type {any} */ (error)?.message ?? error).slice(0, 300)}`;
@@ -1012,6 +1033,7 @@ export function createAgentManager(options) {
       const ext = EVIDENCE_TYPES[/** @type {keyof typeof EVIDENCE_TYPES} */ (mediaType)] ?? ".png";
       const name = `${String(evidence.length + 1).padStart(2, "0")}-${meta.from}${ext}`;
       try {
+        if (!fs.existsSync(worktreeRoot)) prepareWorktreeRoot(repo, worktreeRoot);
         fs.mkdirSync(evidenceDir(input.id), { recursive: true });
         fs.writeFileSync(path.join(evidenceDir(input.id), name), bytes);
       } catch {
@@ -1225,24 +1247,24 @@ export function createAgentManager(options) {
      * The worktree a run's agent worked in, or null when the run never had one.
      * @param {string} id
      */
-    worktree(id) {
-      if (!/^run_\w+$/.test(id)) return null;
-      const dir = path.join(worktreeRoot, id);
-      return fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? dir : null;
-    },
-    /** Run ids that have a worktree on disk, newest first, at most 50. */
+    worktree: resolveSavedWorkspace,
     worktrees() {
-      try {
-        return fs
-          .readdirSync(worktreeRoot, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory() && /^run_\w+$/.test(entry.name))
-          .map((entry) => ({ id: entry.name, at: fs.statSync(path.join(worktreeRoot, entry.name)).mtimeMs }))
-          .sort((a, b) => b.at - a.at)
-          .slice(0, 50)
-          .map((entry) => entry.id);
-      } catch {
-        return [];
-      }
+      const dirs = new Map();
+      if (options.worktreeRoot && fs.existsSync(worktreeRoot))
+        for (const entry of fs.readdirSync(worktreeRoot, { withFileTypes: true })) {
+          if (entry.isDirectory() && /^run_\w+$/.test(entry.name)) dirs.set(entry.name, path.join(worktreeRoot, entry.name));
+        }
+      if (!options.worktreeRoot)
+        for (const entry of registeredWorktrees(repo)) {
+          const id = /^refs\/heads\/canvas\/(run_\w+)$/.exec(entry.branch ?? "")?.[1];
+          if (id && !dirs.has(id)) dirs.set(id, entry.dir);
+        }
+      return [...dirs]
+        .map(([id, dir]) => ({ id, at: fs.statSync(dir, { throwIfNoEntry: false })?.mtimeMs }))
+        .filter((e) => e.at !== undefined)
+        .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+        .slice(0, 50)
+        .map((e) => e.id);
     },
     status() {
       return {
