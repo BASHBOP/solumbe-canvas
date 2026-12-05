@@ -2,7 +2,7 @@
 // top-level strings, including the decoded prefix of the last incomplete string.
 import path from "node:path";
 import fs from "node:fs";
-import { resolveInside } from "./workspace.js";
+import { resolveInside, isBinary, MAX_TEXT_BYTES } from "./workspace.js";
 
 /** @param {string} source */
 function fields(source) {
@@ -26,15 +26,62 @@ function fields(source) {
   return strings;
 }
 
+/** @param {string} cwd @param {string} file @param {number|null} line */
+function preview(cwd, file, line) {
+  try {
+    const { full, rel } = resolveInside(cwd, file);
+    const stat = fs.statSync(full);
+    if (!stat.isFile() || stat.size > MAX_TEXT_BYTES) return null;
+    const bytes = fs.readFileSync(full);
+    if (isBinary(bytes)) return null;
+    const rows = bytes.toString("utf8").split(/\r?\n/);
+    if (line !== null && (!Number.isSafeInteger(line) || line < 1 || line > rows.length)) return null;
+    const first = Math.max(1, (line ?? 1) - 3);
+    return { file: rel, first, line, rows: rows.slice(first - 1, line ?? 7).map((row) => row.slice(0, 2000)) };
+  } catch {
+    return null;
+  }
+}
+
 /** @param {string} cwd */
 export function createLiveEdit(cwd) {
   /** @type {Map<number,{id:string, tool:string, raw:string, line?:number|null, anchor?:string, file?:string}>} */
   const blocks = new Map();
-  /** @type {{id:string,file:string,line:number,text:string,phase:string}|null} */
+  /** @type {{id:string,file:string,line:number,text:string,phase:string,reason?:string}|null} */
   let patch = null;
+  /** @type {{phase:string, id:string, file?:string, first?:number, line?:number|null, rows?:string[], reason?:string}|null} */
+  let navigation = null;
+  /** @type {{file:string,line:number,reason:string}|null} */
+  let planned = null;
   return {
     /** @param {any} packet */
     ingest(packet) {
+      const item = packet.item;
+      if (item?.type === "command_execution" && packet.type === "item.started") {
+        for (const action of item.commandActions ?? []) {
+          if (["search", "listFiles"].includes(action.type)) navigation = { phase: "scanning", id: item.id };
+          if (action.type === "read" && typeof action.path === "string") {
+            const relative = path.relative(cwd, path.resolve(item.cwd ?? cwd, action.path));
+            const range = /^sed\s+-n\s+['"]?(\d+)(?:,\d+)?p['"]?\s/.exec(action.command ?? "");
+            const source = preview(cwd, relative, range ? Number(range[1]) : null);
+            if (source) navigation = { phase: "reading", id: item.id, ...source };
+          }
+        }
+        return;
+      }
+      if (item?.type === "agent_message" && packet.type === "item.completed") {
+        for (const message of String(item.text ?? "").split("\n")) {
+          const declaration = /^(.{1,512}):(\d+) — (.+)$/.exec(message.trim());
+          if (!declaration) continue;
+          const source = preview(cwd, declaration[1], Number(declaration[2]));
+          if (source) {
+            planned = { file: source.file, line: Number(declaration[2]), reason: declaration[3].slice(0, 2000) };
+            navigation = { phase: "planned", id: item.id, ...source, reason: declaration[3].slice(0, 2000) };
+            break;
+          }
+        }
+        return;
+      }
       if (packet.item?.type === "file_change") {
         for (const change of packet.item.changes ?? []) {
           if (typeof change.diff !== "string" || change.diff.length > 96000 || typeof change.path !== "string") continue;
@@ -59,9 +106,18 @@ export function createLiveEdit(cwd) {
             }
           }
           if (added.length) {
+            const reason =
+              planned?.file === file && planned.line === first
+                ? planned.reason
+                : patch && patch.id === packet.item.id && patch.file === file && patch.line === first
+                  ? patch.reason
+                  : undefined;
+            planned = null;
+            navigation = null;
             patch = {
               id: packet.item.id,
               file,
+              ...(reason && { reason }),
               line: first,
               text: added.join("\n"),
               phase: packet.type === "item.completed" ? (packet.item.status === "completed" ? "applied" : "unconfirmed") : "proposed",
@@ -88,6 +144,7 @@ export function createLiveEdit(cwd) {
       }
     },
     snapshot() {
+      if (navigation) return navigation;
       if (patch) return patch;
       for (const b of [...blocks.values()].reverse()) {
         try {

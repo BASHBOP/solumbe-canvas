@@ -24,7 +24,7 @@ In plain language, the workspace holds one optional key per provider. An agent l
 
 ## Watch and review changes
 
-Enter the task, check the repository and success criteria, then start the intended agent. **Activity** carries the agent’s messages. **Changes** shows the worktree diff. Starting Codex in the desktop IDE opens the live editor in Activity. It waits while the agent reads files, then displays supported patches at the selected speed. Shell commands that modify files may only appear in the final diff.
+Enter the task, check the repository and success criteria, then start the intended agent. **Activity** carries the agent’s messages. **Changes** shows the worktree diff. Starting Codex in the desktop IDE opens the live editor in Activity. Activity shows repository scans and opens file previews when Codex identifies a read. A file-and-line declaration highlights the planned edit and shows its reason. Navigation is immediate. The typing speed controls the incoming patch display. Shell commands that modify files may only appear in the final diff.
 
 Open the watched edit and adjust its speed to read at your pace. The animation presents incoming patch data. It does not change how quickly the CLI writes to disk. Read the ordinary diff before accepting the result. The view uses existing event evidence and needs no additional model call to animate it. Kokoro read-aloud requires a running local speech service, normally at port 8880.
 
