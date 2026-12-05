@@ -662,7 +662,7 @@ kbd {
   white-space: pre;
 }
 #request-status.agent-working {
-  color: var(--working);
+  color: var(--activity-ink);
   font-weight: 700;
 }
 #request-status.agent-working::before {
@@ -2742,11 +2742,22 @@ button.primary:hover:not(:disabled),
   display: none;
 }
 
+:root {
+  --activity-ink: #185bb1;
+  --activity-halo: rgb(47 135 250 / 17%);
+}
+:root[data-theme="dark"] {
+  --activity-ink: #90c9ff;
+  --activity-halo: rgb(64 152 255 / 24%);
+}
+#tabs #tab-activity.in-progress {
+  background-image: radial-gradient(ellipse at 20px 50%, var(--activity-halo), transparent 76%);
+}
 #tab-activity .activity-wave {
   display: none;
 }
 #tab-activity.in-progress svg {
-  color: var(--working);
+  color: var(--activity-ink);
   overflow: visible;
 }
 #tab-activity.in-progress .activity-wave {
