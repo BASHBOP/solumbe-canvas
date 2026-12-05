@@ -20,7 +20,9 @@ export function createLiveEditView(speed) {
     connected = true;
 
   function render() {
-    panel.hidden = !draft?.text;
+    const waiting = !draft?.text;
+    panel.hidden = !stream && waiting;
+    panel.classList.toggle("awaiting-patch", waiting);
     const steps = (run?.events ?? [])
       .filter((e) => e.id === run.id)
       .map((e) => e.data.step)

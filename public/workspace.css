@@ -2730,3 +2730,25 @@ button.primary:hover:not(:disabled),
   color: var(--muted);
   font-size: 12px;
 }
+
+#live-edit.awaiting-patch:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 6px 12px;
+}
+#live-edit.awaiting-patch :is(h2, .edit-toolbar, #live-edit-state) {
+  padding: 0;
+  margin: 0;
+}
+#live-edit.awaiting-patch h2 {
+  font-size: 14px;
+}
+#live-edit.awaiting-patch .edit-toolbar {
+  margin-inline-start: auto;
+  order: 1;
+}
+#live-edit.awaiting-patch :is(.edit-panes, #live-edit-file, #live-edit-pause) {
+  display: none;
+}
