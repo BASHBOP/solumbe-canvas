@@ -24,17 +24,13 @@ In plain language, the workspace holds one optional key per provider. An agent l
 
 ## Watch and review changes
 
-Enter the task, check the repository and success criteria, then start the intended agent. **Activity** carries the agent’s messages. **Changes** shows the worktree diff. The Codex live pilot uses its app-server event stream when the workspace server starts with `SOLUMBE_CODEX_LIVE=1`. To open a fresh desktop session with that flag, quit the app and launch it from Terminal:
-
-```sh
-SOLUMBE_CODEX_LIVE=1 "/Applications/Solumbe IDE.app/Contents/MacOS/solumbe-canvas" --repo "$PWD"
-```
+Enter the task, check the repository and success criteria, then start the intended agent. **Activity** carries the agent’s messages. **Changes** shows the worktree diff. Starting Codex in the desktop IDE opens the live editor in Activity. It waits while the agent reads files, then displays supported patches at the selected speed. Shell commands that modify files may only appear in the final diff.
 
 Open the watched edit and adjust its speed to read at your pace. The animation presents incoming patch data. It does not change how quickly the CLI writes to disk. Read the ordinary diff before accepting the result. The view uses existing event evidence and needs no additional model call to animate it. Kokoro read-aloud requires a running local speech service, normally at port 8880.
 
 ### Read a reason beside the line
 
-For example, an agent might already have written “format.js:3 — Return an empty label when the input is missing.” While the matching line is displayed, the live view can show that declaration alongside it. The match uses the file and line in the agent’s message since the preceding edit. A general explanation remains in Activity. If there is no matching declaration, the inline view says **No stated reason for this line.** A proposed patch can appear before the tool reports whether it applied.
+For example, an agent might already have written “format.js:3 — Return an empty label when the input is missing.” While the matching line is displayed, the live view can show that declaration alongside it. The match uses the file and line in the agent’s message since the preceding edit. A general explanation remains in Activity. A line without a matching declaration has no reason balloon. A proposed patch can appear before the tool reports whether it applied.
 
 ### Answer a question before an edit
 

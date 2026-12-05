@@ -30,7 +30,9 @@ export function createLiveEditView(speed) {
     const result = draft && steps.find((s) => s.stepId === draft.id && ["ok", "error"].includes(s.status));
     const status =
       result?.status === "ok" || draft?.phase === "applied"
-        ? "Edit applied"
+        ? shown < draft.text.length
+          ? "Edit applied · " + (paused ? "display paused" : "displaying at " + pace.selectedOptions[0].textContent)
+          : "Edit applied"
         : result?.status === "error"
           ? "Edit failed"
           : !connected

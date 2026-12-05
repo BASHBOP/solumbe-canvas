@@ -215,7 +215,7 @@ New worktrees are excluded through Git’s local info/exclude file. Existing tas
 
 Cancel stops the agent's whole process group. A launch times out after 30 minutes, and at most two run at once. Tokens are what the agent reported. Claude Code's own cost estimate is shown labelled as its estimate and never counted as cost. If a CLI is not on the server's `PATH`, set `SOLUMBE_CLAUDE_BIN` or `SOLUMBE_CODEX_BIN`.
 
-For the live Codex edit pilot, start Canvas with `SOLUMBE_CODEX_LIVE=1` and an app-server-capable Codex CLI (tested with 0.171.0). Open the running task to follow a proposed patch at your chosen speed. The display marks the tool result as soon as it arrives. An existing agent declaration naming the file and line supplies the inline reason.
+The desktop IDE streams Codex patches by default using an app-server-capable Codex CLI (tested with 0.171.0). Standalone workspace servers can opt in with `SOLUMBE_CODEX_LIVE=1`. Open the running task to follow a proposed patch at your chosen speed. The display marks the tool result as soon as it arrives. An existing agent declaration naming the file and line supplies the inline reason.
 
 The launch endpoints (`POST /runs/<id>/launch` with `{"agent"?: "claude"|"codex"}`, and `POST /runs/<id>/cancel`) edit files, so they refuse anything a page on another origin could send: they require a JSON body, a loopback `Host`, and no `Origin` or this server's own.
 
