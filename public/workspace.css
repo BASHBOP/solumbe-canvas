@@ -2732,3 +2732,31 @@ button.primary:hover:not(:disabled),
 #analysis-key-help {
   color: var(--muted);
 }
+
+#settings {
+  overflow: auto;
+  flex: 1;
+  background: var(--surface);
+}
+.settings-content {
+  width: min(100%, 820px);
+  margin-inline: auto;
+  padding: clamp(24px, 5vw, 64px) clamp(20px, 4vw, 48px) 64px;
+}
+.settings-content h1 {
+  margin: 20px 0 28px;
+  font-size: 2rem;
+  line-height: 1.2;
+}
+.settings-content h2 {
+  font-size: 1.1rem;
+  margin: 0;
+}
+.settings-content .setting-row {
+  padding-block: 8px;
+  flex-wrap: wrap;
+}
+.settings-content .settings-note {
+  padding-block-start: 24px;
+  margin-block-start: 24px;
+}

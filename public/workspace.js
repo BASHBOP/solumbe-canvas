@@ -1362,7 +1362,6 @@ function applyEvent(event) {
 }
 
 function openDialog(id) {
-  if (id === "settings") void updateKey("status");
   const dialog = byId(id);
   if (!dialog.open) dialog.showModal();
 }
@@ -1399,7 +1398,7 @@ function commands() {
   const choices = [
     ["New task", newRequest],
     ["Open file", openFiles],
-    ["Settings", () => openDialog("settings")],
+    ["Settings", openSettingsPage],
     ["Details", details],
     ...[...tasks.values()].map((task) => [task.title, () => pick(task.id)]),
     ...[...runs.values()].reverse().map((run) => [run.request, () => pick(run.id)]),
@@ -1639,12 +1638,37 @@ keyForm.addEventListener("submit", (e) => {
   void updateKey("save");
 });
 removeKey.addEventListener("click", () => void updateKey("remove"));
-byId("settings").addEventListener("close", () => {
-  keyInput.value = "";
-});
-byId("settings-open").addEventListener("click", () => {
-  openDialog("settings");
-});
+function syncSettingsPage() {
+  const page = byId("settings");
+  const show = window.location.hash === "#settings";
+  if (show === !page.hidden) return;
+  page.hidden = !show;
+  for (const node of document.querySelectorAll(".app-header, .skip-workspace, #frame, .status-strip")) node.hidden = show;
+  if (show) {
+    page.scrollTop = 0;
+    byId("settings-title").focus();
+    void updateKey("status");
+    void refreshHealth();
+  } else {
+    ++keyRequest;
+    keyInput.value = "";
+    byId("settings-open").focus();
+  }
+}
+function openSettingsPage() {
+  window.history.pushState({ settingsPage: true }, "", "#settings");
+  syncSettingsPage();
+}
+function leaveSettingsPage() {
+  if (window.history.state?.settingsPage) window.history.back();
+  else {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    syncSettingsPage();
+  }
+}
+window.addEventListener("hashchange", syncSettingsPage);
+byId("settings-back").addEventListener("click", leaveSettingsPage);
+byId("settings-open").addEventListener("click", openSettingsPage);
 byId("file-open").addEventListener("click", openFiles);
 byId("document-back").addEventListener("click", () => {
   documentOpen = false;
@@ -1755,6 +1779,7 @@ byId("storage-backup").addEventListener("click", async () => {
   }
 });
 document.addEventListener("keydown", (event) => {
+  if (!byId("settings").hidden) return;
   if (event.key === "Escape" && reportsOpen && !document.querySelector("dialog[open]")) {
     setReports(false, true);
     return;
@@ -1807,7 +1832,7 @@ async function refreshHealth() {
     byId("settings-analysis").textContent = health.online
       ? "Model-assisted analysis is enabled for this server. Routing may call an external model."
       : "Repository analysis runs locally. An explicitly launched coding agent may use its own model provider.";
-    if (byId("settings").open && !watcherInput.disabled) {
+    if (!byId("settings").hidden && !watcherInput.disabled) {
       const watcher = await api("/test-watcher");
       watcherInput.checked = watcher.enabled;
       byId("watch-status").textContent = watcher.message;
@@ -2030,3 +2055,5 @@ window.setInterval(() => {
   if ((reportsOpen || [...checkRows.values()].some((row) => row.button.disabled)) && document.visibilityState === "visible") refreshChecks();
 }, 1500);
 refreshChecks("connect");
+
+syncSettingsPage();

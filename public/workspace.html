@@ -304,74 +304,74 @@
       </header>
       <div id="linked-body"></div>
     </dialog>
-    <dialog id="settings" aria-labelledby="settings-title">
-      <header class="dialog-head">
-        <h2 id="settings-title">Settings</h2>
-        <button class="subtle" type="button" data-close="settings" aria-label="Close settings">×</button>
-      </header>
-      <label class="setting-row" for="appearance"
-        ><span><strong>Appearance</strong><small>Follow your system or choose a theme.</small></span
-        ><select id="appearance">
-          <option value="system">System</option>
-          <option value="light">Light</option>
-          <option value="dark">Dark</option>
-        </select></label
-      >
-      <label class="setting-row" for="editor-theme"
-        ><span><strong>Code editor theme</strong></span>
-        <select id="editor-theme">
-          <option value="auto">Follow appearance</option>
-          <option value="midnight">Midnight</option>
-          <option value="daylight">Daylight</option>
-          <option value="forest">Forest</option>
-        </select></label
-      >
-      <section class="settings-note">
-        <h3>Analysis and agent keys</h3>
-        <p id="settings-analysis"></p>
-        <form id="analysis-key-form">
-          <label for="key-provider">Key provider</label>
-          <select id="key-provider">
-            <option value="typesafe">TypeSafe · analysis</option>
-            <option value="codex">OpenAI · Codex agent</option>
-            <option value="claude">Anthropic · Claude agent</option>
-          </select>
-          <label for="analysis-key">API key</label>
-          <div class="key-actions">
-            <input
-              type="password"
-              id="analysis-key"
-              autocomplete="off"
-              spellcheck="false"
-              autocapitalize="none"
-              maxlength="4096"
-              aria-describedby="analysis-key-help"
-              required
-            />
-            <button type="submit">Use key</button><button type="button" id="remove-analysis-key" hidden>Remove session key</button>
-          </div>
-          <small id="analysis-key-help">Available to this workspace until its server restarts.</small>
-          <p id="analysis-key-status" role="status"></p>
-        </form>
-        <label class="online-choice"><input id="online-analysis" type="checkbox" />Enable model-assisted analysis</label>
-        <p class="quiet">This may send requests and file paths to an external model and spend tokens. A key alone does not enable it.</p>
-      </section>
-      <section class="settings-note">
-        <h3>Test watcher</h3>
-        <label class="online-choice"><input id="watch-tests" type="checkbox" /> Automatically repair failing tests and open draft PRs</label>
-        <p class="quiet">
-          Runs npm test when repository files change during this session. For committed failures, the selected agent works in an isolated worktree.
-        </p>
-        <p id="watch-status" role="status"></p>
-      </section>
-      <section class="settings-note">
-        <h3>Local storage</h3>
-        <p id="storage-status">Checking saved history…</p>
-        <button id="storage-backup" type="button">Back up task history</button>
-        <button id="storage-export" type="button">Export repository history</button>
-      </section>
-      <p id="settings-error" class="error-message" role="alert"></p>
-    </dialog>
+    <main id="settings" aria-labelledby="settings-title" hidden>
+      <div class="settings-content">
+        <button id="settings-back" type="button" class="subtle"><span aria-hidden="true">←</span> Back to workspace</button>
+        <h1 id="settings-title" tabindex="-1">Settings</h1>
+        <label class="setting-row" for="appearance"
+          ><span><strong>Appearance</strong><small>Follow your system or choose a theme.</small></span
+          ><select id="appearance">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select></label
+        >
+        <label class="setting-row" for="editor-theme"
+          ><span><strong>Code editor theme</strong></span>
+          <select id="editor-theme">
+            <option value="auto">Follow appearance</option>
+            <option value="midnight">Midnight</option>
+            <option value="daylight">Daylight</option>
+            <option value="forest">Forest</option>
+          </select></label
+        >
+        <section class="settings-note">
+          <h2>Analysis and agent keys</h2>
+          <p id="settings-analysis"></p>
+          <form id="analysis-key-form">
+            <label for="key-provider">Key provider</label>
+            <select id="key-provider">
+              <option value="typesafe">TypeSafe · analysis</option>
+              <option value="codex">OpenAI · Codex agent</option>
+              <option value="claude">Anthropic · Claude agent</option>
+            </select>
+            <label for="analysis-key">API key</label>
+            <div class="key-actions">
+              <input
+                type="password"
+                id="analysis-key"
+                autocomplete="off"
+                spellcheck="false"
+                autocapitalize="none"
+                maxlength="4096"
+                aria-describedby="analysis-key-help"
+                required
+              />
+              <button type="submit">Use key</button><button type="button" id="remove-analysis-key" hidden>Remove session key</button>
+            </div>
+            <small id="analysis-key-help">Available to this workspace until its server restarts.</small>
+            <p id="analysis-key-status" role="status"></p>
+          </form>
+          <label class="online-choice"><input id="online-analysis" type="checkbox" />Enable model-assisted analysis</label>
+          <p class="quiet">This may send requests and file paths to an external model and spend tokens. A key alone does not enable it.</p>
+        </section>
+        <section class="settings-note">
+          <h2>Test watcher</h2>
+          <label class="online-choice"><input id="watch-tests" type="checkbox" /> Automatically repair failing tests and open draft PRs</label>
+          <p class="quiet">
+            Runs npm test when repository files change during this session. For committed failures, the selected agent works in an isolated worktree.
+          </p>
+          <p id="watch-status" role="status"></p>
+        </section>
+        <section class="settings-note">
+          <h2>Local storage</h2>
+          <p id="storage-status">Checking saved history…</p>
+          <button id="storage-backup" type="button">Back up task history</button>
+          <button id="storage-export" type="button">Export repository history</button>
+        </section>
+        <p id="settings-error" class="error-message" role="alert"></p>
+      </div>
+    </main>
     <dialog id="task-actions" aria-labelledby="task-actions-title">
       <header class="dialog-head">
         <h2 id="task-actions-title">Task actions</h2>
