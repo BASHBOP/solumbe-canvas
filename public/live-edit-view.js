@@ -5,7 +5,7 @@ import { el } from "/dom.js";
 export function createLiveEditView(speed) {
   const get = (id) => document.getElementById(id);
   const panel = get("live-edit"),
-    text = get("live-edit-text"),
+    text = get("live-edit-text-lines"),
     state = get("live-edit-state");
   const pace = get("live-edit-speed"),
     pause = get("live-edit-pause");
@@ -14,12 +14,80 @@ export function createLiveEditView(speed) {
   let run,
     stream,
     draft,
+    navigation,
+    pendingNavigation,
     timer,
     shown = 0,
     paused = false,
     connected = true;
 
+  function row(value, line, file, highlight) {
+    const node = el("div", highlight ? "edit-line at-line" : "edit-line");
+    node.append(el("span", "edit-no", line ? String(line) : ""), colourCode(el("code"), value, file));
+    return node;
+  }
+  let lastContext, lastTarget;
+  function context(snapshot, line, length) {
+    if (lastContext === snapshot) return;
+    lastContext = snapshot;
+    const rows = snapshot?.rows ?? [];
+    const start = line ? line - 1 : 0;
+    for (const [id, from, to] of [
+      ["live-edit-before", 0, start],
+      ["live-edit-after", start + length, rows.length],
+    ]) {
+      const container = get(id);
+      const values = rows.slice(from, to);
+      // Keep large files scrollable without a syntax tree for every token.
+      if (rows.length > 1000) container.textContent = values.map((v, i) => String(from + i + 1).padStart(6) + "  " + v).join("\n");
+      else container.replaceChildren(...values.map((v, i) => row(v, from + i + 1, snapshot.file, false)));
+    }
+  }
+  function follow(file, line) {
+    const target = JSON.stringify([run?.id, file, line]);
+    if (target === lastTarget) return;
+    lastTarget = target;
+    const viewport = get("live-edit-text");
+    const active = text.querySelector(".at-line");
+    if (!active) {
+      viewport.scrollTop = 0;
+      return;
+    }
+    const top = active.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    if (top < 0 || top + active.offsetHeight > viewport.clientHeight) viewport.scrollTop += top - viewport.clientHeight / 3;
+  }
+  function showReason(key, reason) {
+    const note = get("live-edit-reason");
+    const balloon = note.closest("details");
+    if (balloon.dataset.reason !== key) {
+      balloon.dataset.reason = key;
+      balloon.hidden = !reason;
+      balloon.open = Boolean(reason);
+    }
+    note.textContent = reason ?? "";
+  }
+
   function render() {
+    if (navigation) {
+      const { phase, file, rows = [], line, reason } = navigation;
+      panel.hidden = !stream;
+      panel.classList.toggle("awaiting-patch", !file);
+      const status = !connected
+        ? "Connection interrupted"
+        : phase === "planned"
+          ? "Planned edit · Line " + line
+          : file
+            ? "Reading file"
+            : "Scanning repository";
+      if (state.textContent !== status) state.textContent = status;
+      pause.disabled = true;
+      get("live-edit-file").textContent = file ?? "";
+      context(navigation, line, line ? 1 : 0);
+      text.replaceChildren(...(line ? [row(rows[line - 1] ?? "", line, file, true)] : []));
+      showReason(JSON.stringify([run.id, file, line, reason]), reason);
+      follow(file, line);
+      return;
+    }
     const waiting = !draft?.text;
     panel.hidden = !stream && waiting;
     panel.classList.toggle("awaiting-patch", waiting);
@@ -30,7 +98,9 @@ export function createLiveEditView(speed) {
     const result = draft && steps.find((s) => s.stepId === draft.id && ["ok", "error"].includes(s.status));
     const status =
       result?.status === "ok" || draft?.phase === "applied"
-        ? "Edit applied"
+        ? shown < draft.text.length
+          ? "Edit applied · " + (paused ? "display paused" : "displaying at " + pace.selectedOptions[0].textContent)
+          : "Edit applied"
         : result?.status === "error"
           ? "Edit failed"
           : !connected
@@ -47,14 +117,8 @@ export function createLiveEditView(speed) {
     if (!draft) return;
     get("live-edit-file").textContent = draft.file;
     const lines = draft.text.slice(0, shown).split("\n");
-    const first = Math.max(0, lines.length - 4);
-    text.replaceChildren(
-      ...lines.slice(first).map((value, i) => {
-        const row = el("div", i + first === lines.length - 1 ? "edit-line at-line" : "edit-line");
-        row.append(el("span", "edit-no", draft.line ? String(draft.line + first + i) : ""), colourCode(el("code"), value, draft.file));
-        return row;
-      }),
-    );
+    context(draft, draft.line, draft.text.split("\n").length);
+    text.replaceChildren(...lines.map((value, i) => row(value, draft.line && draft.line + i, draft.file, i === lines.length - 1)));
     const line = draft.line && draft.line + lines.length - 1;
     const anchor = draft.file + ":" + line + " — ";
     const start = steps.findIndex((s) => s.stepId === draft.id);
@@ -67,16 +131,20 @@ export function createLiveEditView(speed) {
         .filter((s) => s.type === "message")
         .flatMap((s) => s.declarations ?? s.label.split("\n"))
         .findLast((m) => m.trim().startsWith(anchor));
-    document.querySelector('[data-speak="live-edit-reason"]').hidden = !reason;
-    get("live-edit-reason").textContent = reason
-      ? "Agent’s reason · Line " + line + "\n" + reason.trim().slice(anchor.length)
-      : "No stated reason for this line.";
+    const explanation = line === draft.line && draft.reason ? draft.reason : reason ? reason.trim().slice(anchor.length) : "";
+    showReason(JSON.stringify([run.id, draft.file, line, explanation]), explanation);
+    follow(draft.file, line);
   }
   function advance() {
     timer = undefined;
     if (!draft || paused || shown >= draft.text.length) return;
     shown = Number(pace.value) === 0 ? draft.text.length : shown + (draft.text.codePointAt(shown) > 65535 ? 2 : 1);
     render();
+    if (shown >= draft.text.length && pendingNavigation) {
+      navigation = pendingNavigation;
+      pendingNavigation = null;
+      render();
+    }
     if (shown < draft.text.length) timer = window.setTimeout(advance, Number(pace.value));
   }
   function reschedule() {
@@ -102,6 +170,9 @@ export function createLiveEditView(speed) {
       window.clearTimeout(timer);
       stream = null;
       draft = null;
+      context(null, null, 0);
+      lastTarget = null;
+      navigation = pendingNavigation = null;
       timer = undefined;
       shown = 0;
       paused = false;
@@ -114,6 +185,7 @@ export function createLiveEditView(speed) {
       (run?.agent?.agent === "claude" || run?.events?.some((e) => e.id === run.id && e.data?.livePatchEvents)) &&
       ["preparing", "running"].includes(run.agent.phase);
     if (!running) {
+      navigation = pendingNavigation = null;
       stream?.close();
       stream = null;
     }
@@ -137,6 +209,13 @@ export function createLiveEditView(speed) {
         if (source !== stream) return;
         const snapshot = JSON.parse(event.data);
         if (!snapshot) return;
+        if (["scanning", "reading", "planned"].includes(snapshot.phase)) {
+          if (draft && shown < draft.text.length) pendingNavigation = snapshot;
+          else navigation = snapshot;
+          render();
+          return;
+        }
+        navigation = pendingNavigation = null;
         if (!draft || snapshot.id !== draft.id || !snapshot.text.startsWith(draft.text)) {
           window.clearTimeout(timer);
           timer = undefined;

@@ -35,7 +35,9 @@ export function createEditView() {
     speed = get("edit-speed"),
     follow = get("edit-follow"),
     play = get("edit-play");
-  const code = get("edit-code"),
+  const toggle = get("history-toggle");
+  const after = get("edit-code-after");
+  const code = get("edit-code-lines"),
     state = get("edit-state"),
     note = get("edit-note"),
     label = get("edit-note-label"),
@@ -62,6 +64,7 @@ export function createEditView() {
     const target = frames[index];
     if (!target) return;
     code.replaceChildren();
+    after.replaceChildren();
     const rows = target.rows.slice(Math.max(0, target.i - 2), target.i + 3);
     for (const r of rows) {
       const line = el("div", r === target.row ? "edit-line at-line" : "edit-line");
@@ -69,7 +72,7 @@ export function createEditView() {
         el("span", "edit-no", String(r.newNo ?? r.oldNo ?? "")),
         colourCode(el("code"), r === target.row ? r.text.slice(0, count) : r.text, selectedFile),
       );
-      code.append(line);
+      (rows.indexOf(r) > rows.indexOf(target.row) ? after : code).append(line);
     }
     renderNote(target);
     const lineStatus = provenance + " · Line " + target.row.newNo + " · " + (paused ? "Paused" : "Playing");
@@ -86,8 +89,14 @@ export function createEditView() {
       : declaration
         ? "Agent explanation · recorded message"
         : "Reason";
-    document.querySelector('[data-speak="edit-note"]').hidden = !(target.reason || declaration);
-    note.textContent = target.reason || declaration?.slice(anchor.length + 3) || "No explanation attached to this line.";
+    const balloon = note.closest("details");
+    const key = JSON.stringify([active, anchor, target.reason, declaration]);
+    if (balloon.dataset.reason !== key) {
+      balloon.dataset.reason = key;
+      balloon.hidden = !(target.reason || declaration);
+      balloon.open = !balloon.hidden;
+    }
+    note.textContent = target.reason || declaration?.slice(anchor.length + 3) || "";
   }
   function tick() {
     stop();
@@ -134,7 +143,9 @@ export function createEditView() {
     code.replaceChildren();
     label.textContent = "";
     note.textContent = "";
-    document.querySelector('[data-speak="edit-note"]').hidden = true;
+    after.replaceChildren();
+    note.closest("details").hidden = true;
+    delete note.closest("details").dataset.reason;
     original.hidden = true;
     original.querySelector("pre").textContent = "";
     play.disabled = true;
@@ -236,12 +247,24 @@ export function createEditView() {
     if (!paused && play.textContent === "Pause") tick();
   };
   const updateLive = createLiveEditView(speed);
+  function setHistory(open) {
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? "Close edit history" : "Edit history";
+    host.hidden = !open;
+    stop();
+    generation++;
+    active = null;
+    frames = [];
+    if (open && entries.length) void show(entries.at(-1));
+  }
+  toggle.onclick = () => setHistory(host.hidden);
   return {
     update(run) {
       updateLive(run);
       if (run?.id !== runId) {
         stop();
         generation++;
+        setHistory(false);
         runId = run?.id;
         active = null;
         frames = [];
@@ -264,12 +287,14 @@ export function createEditView() {
       get("edit-start").hidden = entries.length < 2;
       follow.closest("label").hidden = !["running", "preparing"].includes(run?.agent?.phase) && entries.length < 2;
       if (frames[index] && active) renderNote(frames[index]);
-      host.hidden = !next.length;
+      toggle.hidden = !next.length;
+      if (!next.length && !host.hidden) setHistory(false);
       if (!next.length) return;
       const newest = next.at(-1).key;
       if (newest === delivered) return;
       delivered = newest;
       picker.replaceChildren(...entries.map((e) => new window.Option((e.read ? "Read " : "Edit ") + e.file, e.key)));
+      if (host.hidden) return;
       if (!active) void show(entries.at(-1));
       else if (follow.checked && !paused && play.textContent !== "Pause") {
         const pos = entries.findIndex((e) => e.key === active);

@@ -280,6 +280,17 @@ const managerWith = (/** @type {any} */ overrides) => {
   return { bus, manager, gitCalls, spawned };
 };
 
+test("a normal desktop Codex launch advertises live patches without a pilot flag", async () => {
+  const child = fakeChild([]);
+  child.stdin = new PassThrough();
+  const { manager, bus, spawned } = managerWith({ child: () => child, options: { env: { SOLUMBE_CANVAS_APP: "1" } } });
+  const result = await manager.launch({ id: "run_desktop", request: "Trim the label", agent: "codex" });
+  assert.ok(result.ok);
+  assert.match(spawned[0].args[0], /codex-live\.js$/);
+  const events = await waitFor(bus, (all) => all.some((event) => event.data?.phase === "done"));
+  assert.ok(events.some((event) => event.data?.livePatchEvents === true));
+});
+
 test("session credentials follow the selected agent and stay out of arguments and events", async () => {
   for (const agent of /** @type {const} */ (["claude", "codex"])) {
     const { manager, bus, spawned } = managerWith({

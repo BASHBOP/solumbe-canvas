@@ -37,3 +37,47 @@ test("a Codex patch anchors added code and distinguishes proposal from completio
   live.ingest({ type: "item.completed", item: { ...item, status: "completed" } });
   assert.equal(live.snapshot().phase, "applied");
 });
+
+test("Codex scan, read, declared line and patch follow the same worktree", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scan-edit-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "label.js"), "// label\nfunction label(v) {\n  return v.trim();\n}\n");
+  const live = createLiveEdit(dir);
+  const action = (type, file) =>
+    live.ingest({ type: "item.started", item: { id: "cmd", type: "command_execution", cwd: dir, commandActions: [{ type, path: file }] } });
+  action("search", null);
+  assert.equal(live.snapshot().phase, "scanning");
+  action("read", "label.js");
+  assert.equal(live.snapshot().phase, "reading");
+  assert.equal(live.snapshot().line, null);
+  assert.equal(live.snapshot().rows[2], "  return v.trim();");
+  fs.symlinkSync(os.tmpdir(), path.join(dir, "outside"));
+  action("read", "outside/other.js");
+  assert.equal(live.snapshot().file, "label.js");
+  live.ingest({ type: "item.completed", item: { type: "agent_message", id: "msg", text: "label.js:3 — Handle missing input." } });
+  assert.equal(live.snapshot().phase, "planned");
+  assert.equal(live.snapshot().line, 3);
+  const item = { id: "edit", type: "file_change", changes: [{ path: "label.js", diff: "@@ -3 +3 @@\n-  return v.trim();\n+  return (v ?? '').trim();" }] };
+  live.ingest({ type: "item.started", item });
+  assert.equal(live.snapshot().reason, "Handle missing input.");
+  live.ingest({ type: "item.completed", item: { ...item, status: "completed" } });
+  assert.equal(live.snapshot().phase, "applied");
+  assert.equal(live.snapshot().reason, "Handle missing input.");
+});
+
+test("Codex keeps both sides of a live edit visible before and after the file changes", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "full-edit-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "sample.js");
+  const before = ["start", "old", "middle", "end"];
+  const after = ["start", "new", "extra", "middle", "end"];
+  fs.writeFileSync(file, before.join("\n") + "\n");
+  const live = createLiveEdit(dir);
+  const item = { id: "edit", type: "file_change", changes: [{ path: file, diff: "@@ -2 +2,2 @@\n-old\n+new\n+extra" }] };
+  live.ingest({ type: "item.started", item });
+  assert.deepEqual(live.snapshot().rows, after);
+  assert.equal(fs.readFileSync(file, "utf8"), before.join("\n") + "\n");
+  fs.writeFileSync(file, after.join("\n") + "\n");
+  live.ingest({ type: "item.completed", item: { ...item, status: "completed" } });
+  assert.deepEqual(live.snapshot().rows, after);
+});
