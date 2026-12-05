@@ -2719,3 +2719,14 @@ button.primary:hover:not(:disabled),
 #watch-failure summary {
   cursor: pointer;
 }
+
+.request-status-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+#request-model {
+  color: var(--muted);
+  font-size: 12px;
+}

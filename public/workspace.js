@@ -687,6 +687,10 @@ function renderPrStatus(pr, taskId) {
   }
 }
 
+function activeAgentTask(run) {
+  return run?.task?.state === "running" && Boolean(run.agent);
+}
+
 function renderHeader(run) {
   const pending = pendingActions.get(run.task?.id);
   const busyTask = pending !== undefined;
@@ -698,15 +702,20 @@ function renderHeader(run) {
   byId("request-source").title = base?.commit ?? "";
   byId("request-source").hidden = !byId("request-source").textContent;
   byId("task-options-open").hidden = !run.task;
+  const agentWorking = activeAgentTask(run);
+  const progress = agentWorking ? taskProgress(run) : null;
   const statusText =
     detailRequest && foregroundRefresh === detailRequest && !detailError && !pending
       ? "Loading task…"
       : pending === "prepare" || (run.task?.state === "running" && !run.agent)
         ? "Preparing context…"
-        : status(run);
+        : (progress?.[1] ?? status(run));
   const statusNode = byId("request-status");
   statusNode.hidden = !statusText;
-  const agentWorking = run.task?.state === "running" && Boolean(run.agent);
+  const model = byId("request-model");
+  const modelName = agentWorking ? (progress?.[2] ?? "") : "";
+  model.hidden = !modelName;
+  if (model.textContent !== modelName) model.textContent = modelName;
   statusNode.classList.toggle("agent-working", agentWorking);
   if (statusNode.textContent !== statusText) statusNode.textContent = statusText;
   const stepNode = byId("request-live-step");
@@ -715,7 +724,8 @@ function renderHeader(run) {
   stepNode.hidden = !step;
   if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
-  const actionHost = run.task && taskProgress(run) && byId("review-evidence").hidden ? byId("task-progress") : document.querySelector(".request-header");
+  const actionHost =
+    !agentWorking && run.task && taskProgress(run) && byId("review-evidence").hidden ? byId("task-progress") : document.querySelector(".request-header");
   if (actions.parentElement !== actionHost) actionHost.append(actions);
   // Leave a native selector in place while someone is choosing an agent.
   if (
@@ -831,7 +841,7 @@ api("/workspace/overview")
 function renderProgress(run) {
   const progress = run.task && taskProgress(run);
   const card = byId("task-progress");
-  card.hidden = !progress || !byId("review-evidence").hidden;
+  card.hidden = activeAgentTask(run) || !progress || !byId("review-evidence").hidden;
   if (progress && !card.hidden) {
     card.dataset.state = ["validate", "draft-pr"].includes(pendingActions.get(run.task.id)) ? "running" : run.task.state;
     const latest = run.detail.runs.at(-1);
@@ -903,8 +913,10 @@ function renderActivity(run) {
   panel.replaceChildren();
 
   const execution = run.stages.get("execute");
-  if (run.task && run.agent) panel.append(el("span", "provenance", "Agent output"));
-  else if (run.task && run.stages.has("context")) panel.append(el("h2", "result-heading", "Repository context"));
+  const hasAgentOutput = Boolean(run.agent?.result || run.agent?.error);
+  if (run.task && run.agent) {
+    if (hasAgentOutput) panel.append(el("span", "provenance", "Agent output"));
+  } else if (run.task && run.stages.has("context")) panel.append(el("h2", "result-heading", "Repository context"));
   else if (execution)
     panel.append(
       el(
@@ -963,7 +975,7 @@ function renderActivity(run) {
       group.append(row);
     }
     if (group.childElementCount) panel.append(group);
-  } else {
+  } else if (!activeAgentTask(run) || hasAgentOutput) {
     const overview = el("div", result ? "activity-summary report-markdown" : "activity-summary");
     if (result) {
       const attempt = run.detail?.runs.find((entry) => entry.id === run.id) ?? { id: run.id, outcome: run.agent };

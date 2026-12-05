@@ -20,6 +20,7 @@ export function createLiveEditView(speed) {
     connected = true;
 
   function render() {
+    panel.hidden = !draft?.text;
     const steps = (run?.events ?? [])
       .filter((e) => e.id === run.id)
       .map((e) => e.data.step)
@@ -110,7 +111,6 @@ export function createLiveEditView(speed) {
     const running =
       (run?.agent?.agent === "claude" || run?.events?.some((e) => e.id === run.id && e.data?.livePatchEvents)) &&
       ["preparing", "running"].includes(run.agent.phase);
-    panel.hidden = !running && !draft;
     if (!running) {
       stream?.close();
       stream = null;
