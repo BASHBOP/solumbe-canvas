@@ -673,23 +673,12 @@ kbd {
   margin-right: 7px;
   border-radius: 50%;
   background: currentColor;
-  animation: agent-pulse 1.5s ease-in-out infinite alternate;
 }
 #request-live-step {
   margin: 4px 0 0;
   color: var(--muted);
   font-size: 12px;
   overflow-wrap: anywhere;
-}
-@keyframes agent-pulse {
-  to {
-    opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  #request-status.agent-working::before {
-    animation: none;
-  }
 }
 .request-action {
   display: flex;
@@ -2751,4 +2740,45 @@ button.primary:hover:not(:disabled),
 }
 #live-edit.awaiting-patch :is(.edit-panes, #live-edit-file, #live-edit-pause) {
   display: none;
+}
+
+#tab-activity .activity-wave {
+  display: none;
+}
+#tab-activity.in-progress svg {
+  color: var(--working);
+  overflow: visible;
+}
+#tab-activity.in-progress .activity-wave {
+  display: inline;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  filter: drop-shadow(0 0 2px currentColor);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #tab-activity.in-progress use {
+    opacity: 0.5;
+  }
+  #tab-activity.in-progress .activity-wave {
+    stroke-dasharray: 28 110;
+    animation: activity-wave-travel 2.8s linear infinite;
+  }
+  @keyframes activity-wave-travel {
+    from {
+      stroke-dashoffset: 28;
+    }
+    to {
+      stroke-dashoffset: -110;
+    }
+  }
+}
+@media (forced-colors: active) {
+  #tab-activity.in-progress .activity-wave {
+    stroke: Highlight;
+    filter: none;
+  }
 }
