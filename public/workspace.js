@@ -145,18 +145,8 @@ function setSidebar(open) {
 }
 
 function updateSidebarScrim() {
-  byId("sidebar-toggle").setAttribute("aria-expanded", String(sidebarOpen && (!compactLayout.matches || !reportsOpen)));
-  byId("sidebar-scrim").setAttribute("aria-label", reportsOpen ? "Hide repository reports" : "Close sidebar");
-  byId("sidebar-scrim").hidden = !compactLayout.matches || (!sidebarOpen && !reportsOpen);
-}
-
-function setReports(open, restoreFocus = false) {
-  reportsOpen = open;
-  byId("repo-checks").hidden = !open;
-  document.body.classList.toggle("reports-open", open);
-  byId("checks-open").setAttribute("aria-expanded", String(open));
-  updateSidebarScrim();
-  if (restoreFocus) byId(open ? "checks-close" : "checks-open").focus();
+  byId("sidebar-toggle").setAttribute("aria-expanded", String(sidebarOpen));
+  byId("sidebar-scrim").hidden = !compactLayout.matches || !sidebarOpen;
 }
 
 function closeSidebar() {
@@ -697,9 +687,20 @@ function renderPrStatus(pr, taskId) {
   }
 }
 
+function activeAgentTask(run) {
+  return run?.task?.state === "running" && Boolean(run.agent);
+}
+
 function renderHeader(run) {
   const pending = pendingActions.get(run.task?.id);
   const busyTask = pending !== undefined;
+  const working = run.task
+    ? !run.task.archivedAt && (run.task.state === "running" || ["prepare", "validate", "draft-pr"].includes(pending))
+    : run.agent
+      ? ["preparing", "running"].includes(run.agent.phase)
+      : !run.done && !run.failed;
+  byId("tab-activity").classList.toggle("in-progress", working);
+  byId("tab-activity").setAttribute("aria-label", working ? "Activity, work in progress" : "Activity");
   renderPrStatus(run.detail?.linkedPr, run.task?.id);
   byId("request-title").textContent = run.task?.title ?? run.request;
   byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
@@ -708,15 +709,20 @@ function renderHeader(run) {
   byId("request-source").title = base?.commit ?? "";
   byId("request-source").hidden = !byId("request-source").textContent;
   byId("task-options-open").hidden = !run.task;
+  const agentWorking = activeAgentTask(run);
+  const progress = agentWorking ? taskProgress(run) : null;
   const statusText =
     detailRequest && foregroundRefresh === detailRequest && !detailError && !pending
       ? "Loading task…"
       : pending === "prepare" || (run.task?.state === "running" && !run.agent)
         ? "Preparing context…"
-        : status(run);
+        : (progress?.[1] ?? status(run));
   const statusNode = byId("request-status");
   statusNode.hidden = !statusText;
-  const agentWorking = run.task?.state === "running" && Boolean(run.agent);
+  const model = byId("request-model");
+  const modelName = agentWorking ? (progress?.[2] ?? "") : "";
+  model.hidden = !modelName;
+  if (model.textContent !== modelName) model.textContent = modelName;
   statusNode.classList.toggle("agent-working", agentWorking);
   if (statusNode.textContent !== statusText) statusNode.textContent = statusText;
   const stepNode = byId("request-live-step");
@@ -725,7 +731,8 @@ function renderHeader(run) {
   stepNode.hidden = !step;
   if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
-  const actionHost = run.task && taskProgress(run) && byId("review-evidence").hidden ? byId("task-progress") : document.querySelector(".request-header");
+  const actionHost =
+    !agentWorking && run.task && taskProgress(run) && byId("review-evidence").hidden ? byId("task-progress") : document.querySelector(".request-header");
   if (actions.parentElement !== actionHost) actionHost.append(actions);
   // Leave a native selector in place while someone is choosing an agent.
   if (
@@ -841,7 +848,7 @@ api("/workspace/overview")
 function renderProgress(run) {
   const progress = run.task && taskProgress(run);
   const card = byId("task-progress");
-  card.hidden = !progress || !byId("review-evidence").hidden;
+  card.hidden = activeAgentTask(run) || !progress || !byId("review-evidence").hidden;
   if (progress && !card.hidden) {
     card.dataset.state = ["validate", "draft-pr"].includes(pendingActions.get(run.task.id)) ? "running" : run.task.state;
     const latest = run.detail.runs.at(-1);
@@ -913,8 +920,10 @@ function renderActivity(run) {
   panel.replaceChildren();
 
   const execution = run.stages.get("execute");
-  if (run.task && run.agent) panel.append(el("span", "provenance", "Agent output"));
-  else if (run.task && run.stages.has("context")) panel.append(el("h2", "result-heading", "Repository context"));
+  const hasAgentOutput = Boolean(run.agent?.result || run.agent?.error);
+  if (run.task && run.agent) {
+    if (hasAgentOutput) panel.append(el("span", "provenance", "Agent output"));
+  } else if (run.task && run.stages.has("context")) panel.append(el("h2", "result-heading", "Repository context"));
   else if (execution)
     panel.append(
       el(
@@ -973,7 +982,7 @@ function renderActivity(run) {
       group.append(row);
     }
     if (group.childElementCount) panel.append(group);
-  } else {
+  } else if (!activeAgentTask(run) || hasAgentOutput) {
     const overview = el("div", result ? "activity-summary report-markdown" : "activity-summary");
     if (result) {
       const attempt = run.detail?.runs.find((entry) => entry.id === run.id) ?? { id: run.id, outcome: run.agent };
@@ -1230,6 +1239,8 @@ function render() {
   renderComposerTraces();
   listRequests();
   const run = currentRun();
+  if (reportsOpen && root(run) !== reportRoot) selectReportRoot(root(run));
+  renderWatchFailure(run);
   editView.update(run);
   const composer = byId("ask");
   const welcome = byId("welcome");
@@ -1362,7 +1373,6 @@ function applyEvent(event) {
 }
 
 function openDialog(id) {
-  if (id === "settings") void updateKey("status");
   const dialog = byId(id);
   if (!dialog.open) dialog.showModal();
 }
@@ -1399,7 +1409,8 @@ function commands() {
   const choices = [
     ["New task", newRequest],
     ["Open file", openFiles],
-    ["Settings", () => openDialog("settings")],
+    ["Settings", () => openPage("settings")],
+    ["Repository reports", () => openPage("reports")],
     ["Details", details],
     ...[...tasks.values()].map((task) => [task.title, () => pick(task.id)]),
     ...[...runs.values()].reverse().map((run) => [run.request, () => pick(run.id)]),
@@ -1593,13 +1604,8 @@ byId("retry-changes").onclick = () => renderChanges(currentRun(), true);
 byId("retry-task").onclick = () => (detailError ? pick(selected) : refreshTasks(true));
 byId("request-search").addEventListener("input", listRequests);
 byId("task-filter").addEventListener("change", listRequests);
-byId("sidebar-toggle").addEventListener("click", () => {
-  if (reportsOpen && compactLayout.matches) {
-    setReports(false);
-    setSidebar(true);
-  } else setSidebar(!sidebarOpen);
-});
-byId("sidebar-scrim").addEventListener("click", () => (reportsOpen ? setReports(false, true) : closeSidebar()));
+byId("sidebar-toggle").addEventListener("click", () => setSidebar(!sidebarOpen));
+byId("sidebar-scrim").addEventListener("click", closeSidebar);
 byId("new-request").addEventListener("click", newRequest);
 byId("details-open").addEventListener("click", details);
 const keyForm = byId("analysis-key-form"),
@@ -1639,12 +1645,52 @@ keyForm.addEventListener("submit", (e) => {
   void updateKey("save");
 });
 removeKey.addEventListener("click", () => void updateKey("remove"));
-byId("settings").addEventListener("close", () => {
-  keyInput.value = "";
-});
-byId("settings-open").addEventListener("click", () => {
-  openDialog("settings");
-});
+let afterPageReturn;
+function syncPage() {
+  const settings = byId("settings");
+  const showSettings = window.location.hash === "#settings";
+  const showReports = window.location.hash === "#reports";
+  if (showSettings === !settings.hidden && showReports === reportsOpen) return;
+  const fromReports = reportsOpen;
+  if (!settings.hidden && !showSettings) {
+    ++keyRequest;
+    keyInput.value = "";
+  }
+  reportsOpen = showReports;
+  settings.hidden = !showSettings;
+  byId("repo-checks").hidden = !showReports;
+  byId("checks-open").setAttribute("aria-expanded", String(showReports));
+  for (const node of document.querySelectorAll(".app-header, .skip-workspace, #frame, .status-strip")) node.hidden = showSettings || showReports;
+  if (showSettings) {
+    settings.scrollTop = 0;
+    byId("settings-title").focus();
+    void updateKey("status");
+    void refreshHealth();
+  } else if (showReports) {
+    byId("repo-checks").scrollTop = 0;
+    byId("checks-title").focus();
+    selectReportRoot(root());
+  } else {
+    if (fromReports && reportRoot !== "repo") selectReportRoot("repo");
+    byId(fromReports ? "checks-open" : "settings-open").focus();
+    afterPageReturn?.();
+    afterPageReturn = null;
+  }
+}
+function openPage(name) {
+  window.history.pushState({ workspacePage: true }, "", "#" + name);
+  syncPage();
+}
+function leavePage() {
+  if (window.history.state?.workspacePage) window.history.back();
+  else {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    syncPage();
+  }
+}
+window.addEventListener("hashchange", syncPage);
+byId("settings-back").addEventListener("click", leavePage);
+byId("settings-open").addEventListener("click", () => openPage("settings"));
 byId("file-open").addEventListener("click", openFiles);
 byId("document-back").addEventListener("click", () => {
   documentOpen = false;
@@ -1755,8 +1801,8 @@ byId("storage-backup").addEventListener("click", async () => {
   }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && reportsOpen && !document.querySelector("dialog[open]")) {
-    setReports(false, true);
+  if (!byId("settings").hidden || reportsOpen) {
+    if (event.key === "Escape") leavePage();
     return;
   }
   if (event.key === "Escape" && compactLayout.matches && sidebarOpen && !document.querySelector("dialog[open]")) {
@@ -1785,12 +1831,41 @@ if (!navigator.platform.startsWith("Mac")) {
 }
 compactLayout.addEventListener("change", () => setSidebar(!compactLayout.matches && pref.get("workspace-sidebar") !== "closed"));
 
+let watcherState;
+let watcherRevision = 0;
+function renderWatchFailure(run) {
+  const failure = watcherState?.root === root(run) && !documentOpen && (!selected || run) ? watcherState.failure : null;
+  byId("watch-failure").hidden = !failure;
+  if (!failure) return;
+  const title = "Failing tests · " + failure.tests.join(" · ");
+  if (byId("watch-failure-title").textContent !== title) byId("watch-failure-title").textContent = title;
+  if (byId("watch-output").textContent !== failure.output) byId("watch-output").textContent = failure.output;
+  byId("watch-suggest").hidden = !run?.task || !run.detail?.base?.workspaceId;
+}
+byId("watch-suggest").addEventListener("click", () => {
+  if (!watcherState?.failure || watcherState.root !== root()) return;
+  const text = "Investigate and fix the failing test in this workspace, then rerun npm test.\n" + watcherState.failure.tests.join("\n");
+  appendSuggestion(text);
+});
+function appendSuggestion(text) {
+  const input = byId("request");
+  if (!input.value.includes(text)) input.value = [input.value, text].filter(Boolean).join("\n\n");
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  input.focus();
+}
+function showWatcher(state) {
+  watcherState = state;
+  watcherInput.checked = state.enabled;
+  byId("watch-status").textContent = state.enabled && state.root !== root() ? state.message + " · Watching another checkout in this session" : state.message;
+  renderWatchFailure(currentRun());
+}
 const watcherInput = byId("watch-tests");
 watcherInput.addEventListener("change", async () => {
+  ++watcherRevision;
   watcherInput.disabled = true;
   try {
-    const state = await post("/test-watcher", { enabled: watcherInput.checked });
-    byId("watch-status").textContent = state.message;
+    const state = await post("/test-watcher", { enabled: watcherInput.checked, root: root() });
+    showWatcher(state);
   } catch (problem) {
     watcherInput.checked = !watcherInput.checked;
     byId("settings-error").textContent = problem.message;
@@ -1807,10 +1882,10 @@ async function refreshHealth() {
     byId("settings-analysis").textContent = health.online
       ? "Model-assisted analysis is enabled for this server. Routing may call an external model."
       : "Repository analysis runs locally. An explicitly launched coding agent may use its own model provider.";
-    if (byId("settings").open && !watcherInput.disabled) {
+    if (!watcherInput.disabled) {
+      const revision = ++watcherRevision;
       const watcher = await api("/test-watcher");
-      watcherInput.checked = watcher.enabled;
-      byId("watch-status").textContent = watcher.message;
+      if (revision === watcherRevision) showWatcher(watcher);
     }
     storage = await api("/storage");
     byId("online-analysis").checked = health.online;
@@ -1913,22 +1988,36 @@ function renderCheckStats(counts) {
   return [stats, bar];
 }
 const checkRows = new Map();
-let loadingChecks = false;
-let checksRevision = 0;
-const startingChecks = new Set();
+let reportRoot = "repo";
+let requests = { loading: false, starting: new Set(), revision: 0 };
+function selectReportRoot(id) {
+  if (reportRoot !== id) {
+    reportRoot = id;
+    requests = { loading: false, starting: new Set(), revision: 0 };
+    checkRows.clear();
+    byId("checks-content").replaceChildren();
+    byId("checks-repo").textContent = "";
+    byId("checks-error").textContent = "";
+  }
+  void refreshChecks("connect");
+}
 async function refreshChecks(tool) {
-  if (tool ? startingChecks.has(tool) : loadingChecks || startingChecks.size) return;
-  const revision = tool ? ++checksRevision : checksRevision;
+  const batch = requests,
+    startingChecks = batch.starting;
+  if (tool ? startingChecks.has(tool) : batch.loading || startingChecks.size) return;
+  const revision = tool ? ++batch.revision : batch.revision;
   if (tool) startingChecks.add(tool);
-  else loadingChecks = true;
+  else batch.loading = true;
   if (tool && checkRows.has(tool)) {
     const row = checkRows.get(tool);
     row.button.disabled = true;
     row.button.textContent = "Running checks…";
   }
   try {
-    const data = tool ? await post("/repository-checks", tool === "connect" ? { action: "connect" } : { tool }) : await api("/repository-checks");
-    if (!tool && revision !== checksRevision) return;
+    const endpoint = "/repository-checks?root=" + encodeURIComponent(reportRoot);
+    const data = tool ? await post(endpoint, tool === "connect" ? { action: "connect" } : { tool }) : await api(endpoint);
+    if (batch !== requests) return;
+    if (!tool && revision !== batch.revision) return;
     if (tool && startingChecks.size > 1) return;
     byId("checks-error").textContent = "";
     byId("checks-repo").textContent = data.repo;
@@ -1994,10 +2083,36 @@ async function refreshChecks(tool) {
               button(
                 caption,
                 () => {
-                  if (compactLayout.matches) setReports(false);
-                  openDoc({ kind: "file", root: "repo", path: source.path });
+                  const target = reportRoot;
+                  afterPageReturn = () => openDoc({ kind: "file", root: target, path: source.path });
+                  leavePage();
                 },
                 "subtle check-evidence",
+              ),
+            );
+          }
+          if (["fail", "red", "amber"].includes(finding.status) && !currentRun()?.task?.archivedAt) {
+            item.append(
+              button(
+                "Add fix suggestion to instructions",
+                () => {
+                  const evidence = finding.evidence.map((source) => source.path + (source.line ? ":" + source.line : "")).join(", ");
+                  const suggestion = [
+                    "Investigate and address this " + checkNames[check.tool] + " finding in this workspace: " + finding.title,
+                    finding.detail,
+                    finding.note,
+                    evidence,
+                  ]
+                    .filter(Boolean)
+                    .join("\n");
+                  afterPageReturn = () => {
+                    documentOpen = false;
+                    render();
+                    appendSuggestion(suggestion);
+                  };
+                  leavePage();
+                },
+                "subtle",
               ),
             );
           }
@@ -2008,6 +2123,7 @@ async function refreshChecks(tool) {
       }
     }
   } catch (problem) {
+    if (batch !== requests) return;
     byId("checks-error").replaceChildren(
       document.createTextNode((checkRows.size ? "Reports are stale. " : "") + problem.message + " "),
       button("Retry", () => refreshChecks(tool)),
@@ -2018,15 +2134,14 @@ async function refreshChecks(tool) {
     }
   } finally {
     if (tool) startingChecks.delete(tool);
-    else loadingChecks = false;
+    else batch.loading = false;
   }
 }
-byId("checks-open").onclick = () => {
-  setReports(!reportsOpen, true);
-  if (reportsOpen) refreshChecks();
-};
-byId("checks-close").onclick = () => setReports(false, true);
+byId("checks-open").onclick = () => openPage("reports");
+byId("checks-close").onclick = leavePage;
 window.setInterval(() => {
   if ((reportsOpen || [...checkRows.values()].some((row) => row.button.disabled)) && document.visibilityState === "visible") refreshChecks();
 }, 1500);
 refreshChecks("connect");
+
+syncPage();

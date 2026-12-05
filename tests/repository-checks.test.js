@@ -21,6 +21,7 @@ test("repository scans use the connected checkout, report actual findings, and r
     );
     const { url } = await server.listen({ port: 0 });
     const endpoint = url + "/repository-checks";
+    assert.equal((await fetch(endpoint + "?root=../other")).status, 404);
     const start = (body) => fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const finished = async () => {
       for (let i = 0; i < 150; i++) {

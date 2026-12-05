@@ -1,13 +1,25 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { runGit } from "../git.js";
+import { stripVTControlCharacters } from "node:util";
 import { fingerprint } from "./fingerprint.js";
 import { runCheck } from "./checks.js";
 
-/** @param {string} repo @param {ReturnType<typeof import("./service.js").createTaskService>} tasks
- * @param {() => Record<string,boolean>} available */
-export function createTestWatcher(repo, tasks, available) {
+/** @param {string} output */
+function failedTests(output) {
+  const lines = stripVTControlCharacters(output)
+    .split(/\r?\n/)
+    .map((line) => line.trim());
+  const names = lines.filter((line) => /^(?:not ok \d+\s*-?\s*|[✖×●]\s+|FAIL(?:ED)?\s+)/i.test(line) && !/^✖ (?:fail \d+|failing tests:)$/i.test(line));
+  const diagnostic = lines.find((line) => /(?:AssertionError|Error:|Exception:)/.test(line) && !line.startsWith("Error: Command failed"));
+  return [...new Set(names.length ? names : [diagnostic || "npm test exited unsuccessfully"])].slice(0, 8).map((name) => name.slice(0, 350));
+}
+
+/** @param {string} checkout @param {(id:string)=>string|null|undefined} findWorktree */
+export function createTestWatcher(checkout, findWorktree) {
+  let root = "repo";
+  let repo = checkout;
+  /** @type {{ tests:string[], output:string } | null} */
+  let failure = null;
   let enabled = false;
   let controller = new AbortController();
   let lastDigest = "";
@@ -16,7 +28,7 @@ export function createTestWatcher(repo, tasks, available) {
   let timer;
   /** @type {Promise<void> | undefined} */
   let active;
-  const status = () => ({ enabled, message });
+  const status = () => ({ enabled, message, root, failure });
 
   /** @param {AbortSignal} signal */
   async function inspect(signal) {
@@ -27,6 +39,7 @@ export function createTestWatcher(repo, tasks, available) {
     current();
     if (snapshot.digest === lastDigest) return;
     lastDigest = snapshot.digest;
+    failure = null;
     const manifest = JSON.parse(await fs.readFile(path.join(repo, "package.json"), "utf8"));
     if (!manifest.scripts?.test) throw new Error("Define an npm test script to watch this repository.");
     current();
@@ -44,55 +57,8 @@ export function createTestWatcher(repo, tasks, available) {
     }
     if (typeof result.exitCode !== "number" || result.exitCode <= 0)
       throw new Error("Test runner could not finish. Check the npm installation and test timeout.");
-    const dirty = await runGit(["status", "--porcelain"], repo);
-    current();
-    if (dirty) {
-      message = "Tests failed on local changes. Commit them so the repair worktree can reproduce the failure.";
-      return;
-    }
-    current();
-    const created = await tasks.create({
-      title: "Repair failing tests at " + snapshot.head.slice(0, 8),
-      request:
-        "Reproduce the npm test failure at " + snapshot.head + " and fix its cause in this worktree. Preserve test coverage. Leave publication to the IDE.",
-      mutationId: "watch-" + snapshot.digest,
-    });
-    current();
-    if (created.replayed) {
-      message = "A repair task already exists for this revision.";
-      return;
-    }
-    const taskId = created.task.id;
-    /** @param {any} detail @param {string} step */
-    const input = (detail, step) => ({ taskId, version: detail.task.version, mutationId: taskId + "-" + step });
-    /** @param {any} detail */
-    async function settled(detail) {
-      const id = detail.runs.at(-1)?.id;
-      while (detail.task.state === "running") {
-        await delay(500);
-        current();
-        detail = await tasks.call("getTask", { taskId });
-      }
-      current();
-      if (detail.runs.at(-1)?.id !== id || detail.task.archivedAt) throw new Error("Repair task changed. Review it in Tasks.");
-      return detail;
-    }
-    const scoped = await tasks.call("updateTask", { ...input(created, "criteria"), criteria: ["npm test passes without disabling tests."] });
-    current();
-    message = "Preparing repair context";
-    const prepared = await settled(await tasks.prepare(input(scoped, "prepare")));
-    const context = prepared.runs.at(-1)?.context;
-    if (prepared.task.state !== "ready" || context?.snapshot?.digest !== snapshot.digest) throw new Error("Repair context changed. Review the task.");
-    const hosts = available();
-    const agent = [context.pick?.agent, "codex", "claude"].find((name) => hosts[name]);
-    if (!agent) throw new Error("Install a supported coding agent to repair failures.");
-    message = "Repairing with " + agent;
-    const repaired = await settled(await tasks.launch({ ...input(prepared, "launch"), agent }));
-    if (repaired.task.state !== "review" || !repaired.canOpenDraft) throw new Error("Repair stopped. Inspect the agent attempt in Tasks.");
-    message = "Checking the repair and opening a draft PR";
-    const published = await tasks.draftPr(input(repaired, "publish"), current);
-    current();
-    message = "Draft PR opened: " + published.draftPr.url;
+    message = "Tests failed";
+    failure = { tests: failedTests(result.output), output: stripVTControlCharacters(result.output).trim().slice(-8000) };
   }
 
   function schedule() {
@@ -113,16 +79,21 @@ export function createTestWatcher(repo, tasks, available) {
     controller.abort();
     clearTimeout(timer);
     message = "Off";
+    failure = null;
   }
 
   return {
     status,
-    /** @param {boolean} value */
-    set(value) {
+    /** @param {boolean} value @param {string} [target] */
+    set(value, target = "repo") {
       if (typeof value !== "boolean") throw Object.assign(new Error("enabled must be a boolean"), { status: 400 });
-      if (value === enabled) return status();
+      if (value === enabled && (!value || root === target)) return status();
       if (value) {
-        if (!Object.values(available()).some(Boolean)) throw Object.assign(new Error("Enable agents and install Codex or Claude Code first."), { status: 409 });
+        const directory = target === "repo" ? checkout : /^run_\w+$/.test(target) && findWorktree(target);
+        if (!directory) throw Object.assign(new Error("The selected workspace is unavailable."), { status: 400 });
+        stop();
+        repo = directory;
+        root = target;
         controller = new AbortController();
         enabled = true;
         lastDigest = "";

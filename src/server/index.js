@@ -99,7 +99,7 @@ const CONTENT_TYPES = {
 export function createCanvasServer(options = {}) {
   const bus = options.bus ?? new EventBus({ logPath: options.logPath ?? null, buffer: SERVER_BUFFER });
   const repo = path.resolve(options.repo ?? ".");
-  const checks = createRepositoryChecks(repo);
+  const checksByRepo = new Map([[repo, createRepositoryChecks(repo)]]);
   /** @type {ReturnType<typeof createAgentManager>|null} */
   let agents = null;
   /** @type {Map<string, string>} */
@@ -117,11 +117,12 @@ export function createCanvasServer(options = {}) {
   });
   // Launching agents is opt-in: no manager, no launch endpoint that does anything.
   agents = options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo, sessionKey: (agent) => sessionKeys.get(agent) }) : null);
-  const watcher = createTestWatcher(repo, tasks, () => agents?.status().available ?? {});
+  const findWorktree = (/** @type {string} */ id) => agents?.worktree?.(id) ?? tasks.contextWorktree(id);
+  const watcher = createTestWatcher(repo, findWorktree);
   // Read-only views of the repository and of each launched run's worktree.
   const workspace = createWorkspace({
     repo,
-    worktree: (id) => agents?.worktree?.(id) ?? tasks.contextWorktree(id),
+    worktree: findWorktree,
     worktrees: () => agents?.worktrees?.() ?? [],
   });
   /** Off unless asked for, and never on without agents. */
@@ -344,13 +345,21 @@ export function createCanvasServer(options = {}) {
     if (url.pathname === "/repository-checks") {
       const refused = req.method === "GET" ? refuseCrossSiteRead(req) : refuseCrossSite(req);
       if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
-      if (req.method === "GET") return sendJson(res, 200, { ok: true, repo, checks: checks.list() });
+      const root = url.searchParams.get("root") ?? "repo";
+      const directory = root === "repo" ? repo : /^run_\w+$/.test(root) && findWorktree(root);
+      if (!directory) return sendJson(res, 404, { ok: false, error: "The selected checkout is unavailable." });
+      let checks = checksByRepo.get(directory);
+      if (!checks) {
+        checks = createRepositoryChecks(directory);
+        checksByRepo.set(directory, checks);
+      }
+      if (req.method === "GET") return sendJson(res, 200, { ok: true, repo: directory, checks: checks.list() });
       if (req.method === "POST")
         return readJson(req, res, (body) => {
           if (body.action === "connect") {
             for (const check of checks.list()) if (check.state === "Not run") checks.start(check.tool);
           } else checks.start(body.tool);
-          return sendJson(res, 202, { ok: true, repo, checks: checks.list() });
+          return sendJson(res, 202, { ok: true, repo: directory, checks: checks.list() });
         });
       return sendJson(res, 405, { ok: false, error: "Unsupported method" });
     }
@@ -388,7 +397,7 @@ export function createCanvasServer(options = {}) {
         else if (url.pathname === "/task-events" && req.method === "GET")
           result = await tasks.call("events", { after: Number(url.searchParams.get("after") ?? 0), limit: Number(url.searchParams.get("limit") ?? 100) });
         else if (url.pathname === "/test-watcher" && req.method === "GET") result = watcher.status();
-        else if (url.pathname === "/test-watcher" && req.method === "POST") result = watcher.set(body.enabled);
+        else if (url.pathname === "/test-watcher" && req.method === "POST") result = watcher.set(body.enabled, body.root);
         else if (url.pathname === "/settings" && req.method === "GET") result = { settings: await tasks.settings() };
         else if (url.pathname === "/settings" && req.method === "POST") result = { settings: await tasks.settings(body.values) };
         else if (url.pathname === "/storage" && req.method === "GET") result = await tasks.info();
@@ -682,7 +691,7 @@ export function createCanvasServer(options = {}) {
     },
     close() {
       const watcherClosed = watcher.close();
-      checks.close();
+      for (const checks of checksByRepo.values()) checks.close();
       agents?.stopAll();
       for (const stream of streams) {
         try {
