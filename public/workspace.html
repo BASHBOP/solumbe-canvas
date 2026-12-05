@@ -146,6 +146,7 @@
               </div>
             </details>
           </div>
+          <button id="history-toggle" type="button" class="subtle" aria-expanded="false" aria-controls="edit-stage" hidden>Edit history</button>
           <section id="live-edit" class="context-block" hidden aria-label="Live agent edit">
             <h2>Live edit</h2>
             <div class="edit-toolbar">
@@ -158,11 +159,14 @@
             <strong id="live-edit-file"></strong>
             <p id="live-edit-state" role="status"></p>
             <div class="edit-panes">
-              <div id="live-edit-text" role="region" aria-label="Live file lines" tabindex="0"></div>
-              <aside>
-                <p id="live-edit-reason"></p>
-                <button type="button" data-speak="live-edit-reason" hidden>Listen to reason</button>
-              </aside>
+              <div id="live-edit-text" role="region" aria-label="Live file lines" tabindex="0">
+                <div id="live-edit-text-lines"></div>
+                <details class="reason-balloon" hidden>
+                  <summary>Agent’s reason</summary>
+                  <p id="live-edit-reason"></p>
+                  <button type="button" data-speak="live-edit-reason">Listen to reason</button>
+                </details>
+              </div>
             </div>
           </section>
           <section id="edit-stage" hidden aria-label="Follow agent edits">
@@ -189,12 +193,15 @@
             </div>
             <small id="edit-state" role="status"></small>
             <div class="edit-panes">
-              <div id="edit-code" role="region" aria-label="File lines" tabindex="0"></div>
-              <aside>
-                <strong id="edit-note-label"></strong>
-                <p id="edit-note"></p>
-                <button type="button" data-speak="edit-note" hidden>Listen to reason</button>
-              </aside>
+              <div id="edit-code" role="region" aria-label="File lines" tabindex="0">
+                <div id="edit-code-lines"></div>
+                <details class="reason-balloon" hidden>
+                  <summary><span id="edit-note-label">Reason</span></summary>
+                  <p id="edit-note"></p>
+                  <button type="button" data-speak="edit-note">Listen to reason</button>
+                </details>
+                <div id="edit-code-after"></div>
+              </div>
             </div>
             <details id="edit-original">
               <summary>View unified diff</summary>

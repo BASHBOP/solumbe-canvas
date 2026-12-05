@@ -2793,3 +2793,44 @@ button.primary:hover:not(:disabled),
     filter: none;
   }
 }
+
+#history-toggle {
+  margin-block: 6px;
+}
+#history-toggle[aria-expanded="true"] ~ #live-edit,
+.request-view:has(#tab-context[aria-selected="true"]) #history-toggle {
+  display: none;
+}
+.edit-panes {
+  display: block;
+}
+.reason-balloon {
+  position: relative;
+  width: fit-content;
+  max-width: min(48ch, 85%);
+  margin: 8px 0 8px 3em;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--material-solid);
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font: 13px/1.5 var(--sans, system-ui);
+}
+.reason-balloon::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 12px;
+  width: 8px;
+  height: 8px;
+  background: inherit;
+  border-top: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  transform: rotate(45deg);
+}
+.reason-balloon summary {
+  cursor: pointer;
+  font-weight: 600;
+}

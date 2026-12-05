@@ -5,7 +5,7 @@ import { el } from "/dom.js";
 export function createLiveEditView(speed) {
   const get = (id) => document.getElementById(id);
   const panel = get("live-edit"),
-    text = get("live-edit-text"),
+    text = get("live-edit-text-lines"),
     state = get("live-edit-state");
   const pace = get("live-edit-speed"),
     pause = get("live-edit-pause");
@@ -67,10 +67,14 @@ export function createLiveEditView(speed) {
         .filter((s) => s.type === "message")
         .flatMap((s) => s.declarations ?? s.label.split("\n"))
         .findLast((m) => m.trim().startsWith(anchor));
-    document.querySelector('[data-speak="live-edit-reason"]').hidden = !reason;
-    get("live-edit-reason").textContent = reason
-      ? "Agent’s reason · Line " + line + "\n" + reason.trim().slice(anchor.length)
-      : "No stated reason for this line.";
+    const balloon = get("live-edit-reason").closest("details");
+    const key = JSON.stringify([run.id, draft.id, anchor, reason]);
+    if (balloon.dataset.reason !== key) {
+      balloon.dataset.reason = key;
+      balloon.hidden = !reason;
+      balloon.open = Boolean(reason);
+    }
+    get("live-edit-reason").textContent = reason ? reason.trim().slice(anchor.length) : "";
   }
   function advance() {
     timer = undefined;
