@@ -101,7 +101,7 @@ export function createTaskService(options) {
     const previous = [...body.runs].reverse().find((/** @type {any} */ run) => run.purpose === "execution" && run.outcome?.worktree);
     if (!previous) return { repo: body.base?.worktree ?? options.repo, workspaceId: body.base?.workspaceId };
     const workspaceId = previous.outcome.workspaceId ?? previous.id;
-    const repo = options.agents()?.worktree(workspaceId);
+    const repo = options.agents()?.worktree(workspaceId, previous.outcome.worktree);
     if (!repo) throw Object.assign(new Error("The saved task worktree is unavailable. Restore it before continuing."), { status: 409 });
     return { repo, workspaceId };
   }
@@ -184,6 +184,7 @@ export function createTaskService(options) {
       outcome = await agents.launch({
         id,
         workspaceId: workspace.workspaceId,
+        savedWorktree: workspace.repo,
         baseCommit: context.snapshot.head,
         request: [
           requestFor(detail),

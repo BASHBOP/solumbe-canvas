@@ -311,12 +311,36 @@ test("a later task attempt preserves earlier worktree edits across agent manager
     assert.ok(launch.ok);
     await waitFor(first.bus, (events) => events.some((e) => e.data.phase === "done"));
     fs.writeFileSync(path.join(launch.worktree, "note.txt"), "previous edit");
-    const later = manager();
-    const next = await later.manager.launch({ id: "run_task_" + "b".repeat(32), workspaceId: id, request: "Continue", agent: "codex" });
+    const later = managerWith({ child: () => fakeChild([]), options: { repo, git: runGit, worktreeRoot: undefined } });
+    assert.deepEqual(later.manager.worktrees(), [id]);
+    assert.equal(fs.realpathSync(later.manager.worktree(id)), fs.realpathSync(launch.worktree));
+    const next = await later.manager.launch({
+      id: "run_task_" + "b".repeat(32),
+      workspaceId: id,
+      savedWorktree: launch.worktree,
+      request: "Continue",
+      agent: "codex",
+    });
     assert.ok(next.ok);
     assert.equal(next.worktree, launch.worktree);
     assert.equal(fs.readFileSync(path.join(later.spawned[0].opts.cwd, "note.txt"), "utf8"), "previous edit");
     await waitFor(later.bus, (events) => events.some((e) => e.data.phase === "done"));
+
+    const fromLinked = managerWith({ child: () => fakeChild([]), options: { repo: launch.worktree, git: runGit, worktreeRoot: undefined } });
+    const newId = "run_task_" + "c".repeat(32);
+    const fresh = await fromLinked.manager.launch({ id: newId, request: "New task", agent: "codex" });
+    assert.ok(fresh.ok);
+    assert.equal(fs.realpathSync(fresh.worktree), path.join(fs.realpathSync(repo), ".solumbe", "worktrees", newId));
+    await waitFor(fromLinked.bus, (events) => events.some((e) => e.data.phase === "done"));
+    assert.equal(await runGit(["status", "--porcelain"], repo), "");
+    assert.ok(!(await runGit(["ls-files", "--others", "--exclude-standard"], repo)).includes(".solumbe/worktrees"));
+    assert.equal(later.manager.worktree(id, path.join(root, "missing")), null);
+    const otherRepo = path.join(root, "other", "repo");
+    fs.mkdirSync(otherRepo, { recursive: true });
+    await runGit(["init", "-q"], otherRepo);
+    const other = createAgentManager({ repo: otherRepo, bus: new EventBus() });
+    assert.equal(other.worktree(id, launch.worktree), null);
+    assert.deepEqual(other.worktrees(), []);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
