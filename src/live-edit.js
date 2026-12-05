@@ -36,18 +36,56 @@ function preview(cwd, file, line) {
     if (isBinary(bytes)) return null;
     const rows = bytes.toString("utf8").split(/\r?\n/);
     if (line !== null && (!Number.isSafeInteger(line) || line < 1 || line > rows.length)) return null;
-    const first = Math.max(1, (line ?? 1) - 3);
-    return { file: rel, first, line, rows: rows.slice(first - 1, line ?? 7).map((row) => row.slice(0, 2000)) };
+    if (rows.length > 1 && rows.at(-1) === "") rows.pop();
+    return { file: rel, first: 1, line, rows };
   } catch {
     return null;
   }
+}
+
+// Project a verified unified diff onto the current file. The tool may have
+// written it already when the first packet reaches us.
+/** @param {string[]} rows @param {string} diff @param {boolean} applied */
+function projectedRows(rows, diff, applied) {
+  const hunks = [];
+  for (const row of diff.split("\n")) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+    if (header) {
+      hunks.push({
+        oldStart: Number(header[1]) - (header[2] === "0" ? 0 : 1),
+        newStart: Number(header[3]) - (header[4] === "0" ? 0 : 1),
+        oldCount: Number(header[2] ?? 1),
+        newCount: Number(header[4] ?? 1),
+        oldRows: /** @type {string[]} */ ([]),
+        newRows: /** @type {string[]} */ ([]),
+      });
+      continue;
+    }
+    const h = hunks.at(-1);
+    if (!h) continue;
+    if (row.startsWith(" ") || row.startsWith("-")) h.oldRows.push(row.slice(1));
+    if (row.startsWith(" ") || row.startsWith("+")) h.newRows.push(row.slice(1));
+  }
+  if (!hunks.length || hunks.some((h) => h.oldRows.length !== h.oldCount || h.newRows.length !== h.newCount)) return null;
+  const isAfter = hunks.every((h) => h.newStart >= 0 && h.newStart + h.newCount <= rows.length && h.newRows.every((v, i) => v === rows[h.newStart + i]));
+  if (applied) return isAfter ? rows : null;
+  if (isAfter && hunks.every((h) => h.newCount > 0)) return rows;
+  const result = [];
+  let offset = 0;
+  for (const h of hunks) {
+    if (h.oldStart < offset || h.oldStart + h.oldCount > rows.length || !h.oldRows.every((v, i) => v === rows[h.oldStart + i])) return null;
+    for (let i = offset; i < h.oldStart; i++) result.push(rows[i]);
+    for (const value of h.newRows) result.push(value);
+    offset = h.oldStart + h.oldCount;
+  }
+  return result.concat(rows.slice(offset));
 }
 
 /** @param {string} cwd */
 export function createLiveEdit(cwd) {
   /** @type {Map<number,{id:string, tool:string, raw:string, line?:number|null, anchor?:string, file?:string}>} */
   const blocks = new Map();
-  /** @type {{id:string,file:string,line:number,text:string,phase:string,reason?:string}|null} */
+  /** @type {{id:string,file:string,line:number,text:string,phase:string,reason?:string,rows?:string[]}|null} */
   let patch = null;
   /** @type {{phase:string, id:string, file?:string, first?:number, line?:number|null, rows?:string[], reason?:string}|null} */
   let navigation = null;
@@ -112,12 +150,16 @@ export function createLiveEdit(cwd) {
                 : patch && patch.id === packet.item.id && patch.file === file && patch.line === first
                   ? patch.reason
                   : undefined;
+            const applied = packet.type === "item.completed" && packet.item.status === "completed";
+            const source = preview(cwd, file, null);
+            const rows = source ? projectedRows(source.rows, change.diff, applied) : null;
             planned = null;
             navigation = null;
             patch = {
               id: packet.item.id,
               file,
               ...(reason && { reason }),
+              ...(rows && { rows }),
               line: first,
               text: added.join("\n"),
               phase: packet.type === "item.completed" ? (packet.item.status === "completed" ? "applied" : "unconfirmed") : "proposed",

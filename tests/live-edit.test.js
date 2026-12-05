@@ -64,3 +64,20 @@ test("Codex scan, read, declared line and patch follow the same worktree", (t) =
   assert.equal(live.snapshot().phase, "applied");
   assert.equal(live.snapshot().reason, "Handle missing input.");
 });
+
+test("Codex keeps both sides of a live edit visible before and after the file changes", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "full-edit-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "sample.js");
+  const before = ["start", "old", "middle", "end"];
+  const after = ["start", "new", "extra", "middle", "end"];
+  fs.writeFileSync(file, before.join("\n") + "\n");
+  const live = createLiveEdit(dir);
+  const item = { id: "edit", type: "file_change", changes: [{ path: file, diff: "@@ -2 +2,2 @@\n-old\n+new\n+extra" }] };
+  live.ingest({ type: "item.started", item });
+  assert.deepEqual(live.snapshot().rows, after);
+  assert.equal(fs.readFileSync(file, "utf8"), before.join("\n") + "\n");
+  fs.writeFileSync(file, after.join("\n") + "\n");
+  live.ingest({ type: "item.completed", item: { ...item, status: "completed" } });
+  assert.deepEqual(live.snapshot().rows, after);
+});

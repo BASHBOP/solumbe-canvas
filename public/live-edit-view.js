@@ -26,6 +26,36 @@ export function createLiveEditView(speed) {
     node.append(el("span", "edit-no", line ? String(line) : ""), colourCode(el("code"), value, file));
     return node;
   }
+  let lastContext, lastTarget;
+  function context(snapshot, line, length) {
+    if (lastContext === snapshot) return;
+    lastContext = snapshot;
+    const rows = snapshot?.rows ?? [];
+    const start = line ? line - 1 : 0;
+    for (const [id, from, to] of [
+      ["live-edit-before", 0, start],
+      ["live-edit-after", start + length, rows.length],
+    ]) {
+      const container = get(id);
+      const values = rows.slice(from, to);
+      // Keep large files scrollable without a syntax tree for every token.
+      if (rows.length > 1000) container.textContent = values.map((v, i) => String(from + i + 1).padStart(6) + "  " + v).join("\n");
+      else container.replaceChildren(...values.map((v, i) => row(v, from + i + 1, snapshot.file, false)));
+    }
+  }
+  function follow(file, line) {
+    const target = JSON.stringify([run?.id, file, line]);
+    if (target === lastTarget) return;
+    lastTarget = target;
+    const viewport = get("live-edit-text");
+    const active = text.querySelector(".at-line");
+    if (!active) {
+      viewport.scrollTop = 0;
+      return;
+    }
+    const top = active.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+    if (top < 0 || top + active.offsetHeight > viewport.clientHeight) viewport.scrollTop += top - viewport.clientHeight / 3;
+  }
   function showReason(key, reason) {
     const note = get("live-edit-reason");
     const balloon = note.closest("details");
@@ -39,7 +69,7 @@ export function createLiveEditView(speed) {
 
   function render() {
     if (navigation) {
-      const { phase, file, rows = [], first, line, reason } = navigation;
+      const { phase, file, rows = [], line, reason } = navigation;
       panel.hidden = !stream;
       panel.classList.toggle("awaiting-patch", !file);
       const status = !connected
@@ -52,8 +82,10 @@ export function createLiveEditView(speed) {
       if (state.textContent !== status) state.textContent = status;
       pause.disabled = true;
       get("live-edit-file").textContent = file ?? "";
-      text.replaceChildren(...rows.map((value, i) => row(value, first + i, file, first + i === line)));
+      context(navigation, line, line ? 1 : 0);
+      text.replaceChildren(...(line ? [row(rows[line - 1] ?? "", line, file, true)] : []));
       showReason(JSON.stringify([run.id, file, line, reason]), reason);
+      follow(file, line);
       return;
     }
     const waiting = !draft?.text;
@@ -85,8 +117,8 @@ export function createLiveEditView(speed) {
     if (!draft) return;
     get("live-edit-file").textContent = draft.file;
     const lines = draft.text.slice(0, shown).split("\n");
-    const first = Math.max(0, lines.length - 4);
-    text.replaceChildren(...lines.slice(first).map((value, i) => row(value, draft.line && draft.line + first + i, draft.file, i + first === lines.length - 1)));
+    context(draft, draft.line, draft.text.split("\n").length);
+    text.replaceChildren(...lines.map((value, i) => row(value, draft.line && draft.line + i, draft.file, i === lines.length - 1)));
     const line = draft.line && draft.line + lines.length - 1;
     const anchor = draft.file + ":" + line + " — ";
     const start = steps.findIndex((s) => s.stepId === draft.id);
@@ -101,6 +133,7 @@ export function createLiveEditView(speed) {
         .findLast((m) => m.trim().startsWith(anchor));
     const explanation = line === draft.line && draft.reason ? draft.reason : reason ? reason.trim().slice(anchor.length) : "";
     showReason(JSON.stringify([run.id, draft.file, line, explanation]), explanation);
+    follow(draft.file, line);
   }
   function advance() {
     timer = undefined;
@@ -137,6 +170,8 @@ export function createLiveEditView(speed) {
       window.clearTimeout(timer);
       stream = null;
       draft = null;
+      context(null, null, 0);
+      lastTarget = null;
       navigation = pendingNavigation = null;
       timer = undefined;
       shown = 0;

@@ -2834,3 +2834,11 @@ button.primary:hover:not(:disabled),
   cursor: pointer;
   font-weight: 600;
 }
+
+#live-edit-text {
+  max-height: min(62vh, 48rem);
+  white-space: normal;
+}
+#live-edit-text :is(.edit-line, #live-edit-before, #live-edit-after) {
+  white-space: pre;
+}
