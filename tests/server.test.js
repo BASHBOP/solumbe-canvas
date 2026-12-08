@@ -444,7 +444,7 @@ test("a finished run can launch its picked agent; cross-site requests cannot", a
     assert.equal((await post(`/runs/${id}/launch`, { "content-type": "text/plain" })).status, 415, "a simple (no-preflight) request is refused");
     assert.equal((await post(`/runs/${id}/launch`, { ...json, origin: "http://evil.example" })).status, 403, "another origin is refused");
     assert.equal((await post(`/runs/run_nope/launch`, json)).status, 404);
-    assert.equal((await post(`/runs/${id}/launch`, json, JSON.stringify({ agent: "cursor" }))).status, 400);
+    assert.equal((await post(`/runs/${id}/launch`, json, JSON.stringify({ agent: "windsurf" }))).status, 400);
     assert.equal(launches.length, 0, "nothing launched for a refused request");
 
     const ok = await post(`/runs/${id}/launch`, { ...json, origin: url });

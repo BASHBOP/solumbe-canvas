@@ -277,6 +277,58 @@ test("an unexpected launcher error records a failed attempt instead of leaving a
   }
 });
 
+test("a task can be launched with Copilot or Cursor, and only a read-only agent takes a decision-first run", async () => {
+  /** @type {any[]} */
+  const launched = [];
+  const agentManager = {
+    status: () => ({ enabled: true, running: 0, available: { claude: true, codex: true, copilot: true, cursor: true } }),
+    launch: async (/** @type {any} */ input) => {
+      launched.push(input);
+      throw new Error("stop after the hand-off");
+    },
+    stopAll() {},
+  };
+  const server = createCanvasServer({ repo, agentManager });
+  try {
+    const { url } = await server.listen({ port: 0 });
+    for (const [agent, decisionMode, status] of /** @type {const} */ ([
+      ["copilot", "decision-first", 500],
+      ["cursor", "ask", 500],
+      ["cursor", "decision-first", 400],
+    ])) {
+      const created = await server.tasks.call("createTask", { request: `Fix session expiry with ${agent}`, mutationId: `create-${agent}-${decisionMode}` });
+      const taskId = created.task.id;
+      const runId = `run_${agent}_${decisionMode.replace("-", "_")}`;
+      const scoped = await server.tasks.call("updateTask", { taskId, version: 1, criteria: ["Verify expiry"], mutationId: `scope-${runId}` });
+      await server.tasks.call("beginRun", {
+        taskId,
+        version: scoped.task.version,
+        runId,
+        purpose: "context",
+        input: {},
+        mutationId: `context-${runId}`,
+      });
+      await server.tasks.call("recordBase", { taskId, runId, base: { worktree: repo, workspaceId: runId } });
+      const ready = await server.tasks.call("finishContext", {
+        taskId,
+        runId,
+        context: { pick: { agent: "codex" }, summary: {}, snapshot: await fingerprint(repo) },
+      });
+      const launch = await request(url, `/tasks/${taskId}/launch`, { version: ready.task.version, agent, decisionMode, mutationId: `launch-${runId}` });
+      assert.equal(launch.status, status, `${agent} ${decisionMode}`);
+    }
+    assert.deepEqual(
+      launched.map((input) => [input.agent, input.readOnly === true]),
+      [
+        ["copilot", true],
+        ["cursor", false],
+      ],
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 test("acceptance requires a real passing check on the current task content and records the human decision", async () => {
   const checkout = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-checks-"));
   const git = (...args) => execFileSync("git", args, { cwd: checkout });

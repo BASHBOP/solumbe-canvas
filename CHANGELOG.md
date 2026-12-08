@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Launch tasks and runs with GitHub Copilot and Cursor, beside Claude Code and Codex. Copilot can read, edit and run the project's checks, and can take a read-only decision. Cursor uses Grok Build's `grok` CLI when it is installed and the legacy `cursor-agent` otherwise.
+
 ## 0.2.6
 
 - Follow live agent edits at a chosen speed, see an existing reason beside its matching line, and answer a task decision before implementation.

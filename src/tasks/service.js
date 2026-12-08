@@ -1,6 +1,7 @@
 import { handoffMode } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 
+import { AGENT_NAMES, READ_ONLY_AGENTS } from "../agents.js";
 import { runPipeline } from "../pipeline.js";
 import { publishDraft, readPrState } from "./draft-pr.js";
 import { startWorkspace } from "./task-base.js";
@@ -159,12 +160,14 @@ export function createTaskService(options) {
     const prepared = [...detail.runs].reverse().find((/** @type {any} */ run) => run.purpose === "context" && run.status === "succeeded");
     const context = prepared?.context;
     const agent = body.agent ?? context?.pick?.agent;
-    if (!["claude", "codex"].includes(agent)) throw Object.assign(new Error("Choose Claude Code or Codex after preparing context."), { status: 400 });
+    if (!AGENT_NAMES.includes(agent))
+      throw Object.assign(new Error("Choose Claude Code, Codex, GitHub Copilot or Cursor after preparing context."), { status: 400 });
     const decisionMode = body.decisionMode;
     if (decisionMode !== undefined && !["ask", "delegate", "decision-first"].includes(decisionMode))
       throw Object.assign(new Error("Unknown decision mode"), { status: 400 });
     const readOnly = decisionMode === "decision-first";
-    if (readOnly && agent !== "codex") throw Object.assign(new Error("Choose Codex for a read-only decision."), { status: 400 });
+    if (readOnly && !READ_ONLY_AGENTS.includes(agent))
+      throw Object.assign(new Error("Choose Codex or GitHub Copilot for a read-only decision."), { status: 400 });
     const answer = detail.messages.findLast((/** @type {any} */ m) => m.role === "user" && m.runId);
     const question = answer && detail.runs.find((/** @type {any} */ r) => r.id === answer.runId)?.outcome?.decisionQuestion;
     const queued = await call("beginRun", {

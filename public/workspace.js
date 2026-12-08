@@ -24,7 +24,9 @@ let listingConfirmed = false;
 const prErrors = new Map();
 let taskDetail = null;
 let agentChoice = "";
-const agentLabels = { claude: "Claude Code", codex: "Codex CLI" };
+const agentLabels = { claude: "Claude Code", codex: "Codex CLI", copilot: "GitHub Copilot", cursor: "Cursor" };
+/** Agents that can run a read-only decision: Codex's read-only sandbox, Copilot with only its read tool. */
+const readOnlyAgents = ["codex", "copilot"];
 let eventCursor = 0;
 let pollingTasks = false;
 const pendingActions = new Map();
@@ -512,7 +514,7 @@ function renderTaskLaunch(actions, recommendation, disabled) {
   const manifest = el("div", "attachment-manifest");
   const files = currentRun()?.detail?.attachments ?? [];
   const syncLaunch = () => {
-    consultation.disabled = selector.value !== "codex";
+    consultation.disabled = !readOnlyAgents.includes(selector.value);
     if (consultation.disabled && mode.value === "decision-first") mode.value = "ask";
     manifest.replaceChildren();
     if (files.length) {
