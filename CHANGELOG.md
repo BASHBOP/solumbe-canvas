@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Launch tasks and runs with GitHub Copilot and Cursor, beside Claude Code and Codex. Copilot can read, edit and run the project's checks, and can take a read-only decision. Cursor uses Grok Build's `grok` CLI when it is installed and the legacy `cursor-agent` otherwise.
 - A web page open in your browser can no longer send the canvas a request, open its WebSocket, or read the event stream, the stage log or `/health`. With auto-launch on, such a request could start a coding agent. Local tools (curl, the prompt hook, solumbe's canvas tap) send no Origin and work as before.
 
 ## 0.2.6

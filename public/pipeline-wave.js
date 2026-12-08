@@ -1,6 +1,6 @@
 export const STAGES = ["received", "classify", "context", "capability", "route", "execute", "validate", "result"];
 
-export const AGENT_LABELS = { claude: "Claude Code", codex: "Codex" };
+export const AGENT_LABELS = { claude: "Claude Code", codex: "Codex", copilot: "GitHub Copilot", cursor: "Cursor" };
 export const STAGE_HELP = {
   received: "An event arrived from a transport",
   classify: "What is being asked for",

@@ -707,7 +707,7 @@ function renderAgent(run) {
         el(
           "div",
           "agent-note",
-          `From Claude Code session ${run.session.id.slice(0, 8)}. Claude Code resumes a fork of it (the whole conversation; the original is not touched); Codex gets its last turns.`,
+          `From Claude Code session ${run.session.id.slice(0, 8)}. Claude Code resumes a fork of it (the whole conversation; the original is not touched); Codex, Copilot and Cursor get its last turns.`,
         ),
       );
     }

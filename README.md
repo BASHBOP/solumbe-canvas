@@ -196,7 +196,7 @@ The split is a starting judgement, not a measured one. Every launch records what
 With `--agents`, the **Agent** panel offers to launch the pick (or the other agent) for a finished run. A launch asks for confirmation first. Then it:
 
 - cuts a git worktree from `HEAD` on branch `canvas/<run id>` under `.solumbe/worktrees/` in the primary checkout. Uncommitted changes in your checkout are not included, and nothing is committed or pushed;
-- runs `claude -p --output-format stream-json` (permission mode `acceptEdits`; shell limited to read-only git and the project's checks; `--setting-sources project,local`, so your user hooks, which restart this canvas when a session opens elsewhere, do not fire) or `codex exec --json --sandbox workspace-write`;
+- runs `claude -p --output-format stream-json` (permission mode `acceptEdits`; shell limited to read-only git and the project's checks; `--setting-sources project,local`, so your user hooks, which restart this canvas when a session opens elsewhere, do not fire), `codex exec --json --sandbox workspace-write`, `copilot -p … --output-format json --no-ask-user` (allowed to read, write and run the same read-only git and project checks; solumbe's `context_pack` is its only MCP tool), or Cursor (see below);
 - streams each step (messages, file reads and edits, commands, and their success or failure) to the canvas as `agent` records under the run's id, adds a ninth box to the flow diagram, and ends with the files changed and a `git diff` command to review them.
 
 New worktrees are excluded through Git’s local info/exclude file. Existing tasks resume in their recorded worktrees, including worktrees in the former home-directory layout.
@@ -206,18 +206,25 @@ New worktrees are excluded through Git’s local info/exclude file. Existing tas
 **From a Claude Code session.** The prompt hook sends the session along with each prompt (`{"request", "source", "session": {"id", "transcript"}}` on `/ingest`). A launched agent then gets the conversation, not just a guess from the last few prompts:
 
 - **Claude Code resumes a fork of the session** (`claude --resume <id> --fork-session -p …`). It starts with the whole conversation and is told it now works in the worktree, not the main checkout. The fork gets a new session id, so the original session is never written to. This works from the worktree because Claude Code finds sessions by id, not by directory.
-- **Codex gets the transcript's last turns** (up to 12 turns, 6,000 characters): what was typed and what Claude said. Tool calls, tool results and harness messages are left out. These turns replace the earlier-requests list.
+- **Codex, Copilot and Cursor get the transcript's last turns** (up to 12 turns, 6,000 characters): what was typed and what Claude said. Tool calls, tool results and harness messages are left out. These turns replace the earlier-requests list.
 - If the transcript file is gone, the launch falls back to the earlier requests.
 
 `/ingest` accepts only a session id with its own `<id>.jsonl` under `~/.claude/projects/`, so a caller can't point the canvas at any other file. The run publishes only the session id; the path stays on the server. The Agent panel shows where a run came from, plus a `forked session` or `transcript · N turns` badge on the agent. Two costs to know: a fork sends the whole session history again (about 150k tokens for a long session), and Claude Code's cost estimate for a fork also counts what the original session had already spent, so the panel labels it that way.
 
 **Auto-launch.** With `--auto-launch` (which implies `--agents`), or the **Auto-launch the router's pick** switch in the Agent panel, a finished run launches the agent the router picked with no click or confirmation. The router decides _which_ agent. Separate gates decide _whether_ to launch at all, because every prompt reaches the canvas and most are not tasks. A run is launched only if it has at least 4 words, doesn't read as a question (a leading "what/how/can/is…", or a trailing `?`), its action is `fix`, `add`, `migrate` or `remove` (not `explain`, `review`, or the default `change` when no verb matched), and solumbe ranked at least one file for it. Every run records this decision and its reason on the `route` stage as `autoLaunch`, whether the switch is on or off, and the Agent panel shows it. An auto-launched agent is marked `auto-launched`. If the manager refuses before starting (the two-agent limit, a missing CLI), the run gets an `agent` record with phase `auto-refused` and the reason, and can still be launched by hand. The switch starts off. `POST /agents/auto` with `{"on": true|false}` flips it, behind the same guards as the launch endpoint, and `/health` reports it as `agents.auto`. The switch does not survive a restart.
 
-Cancel stops the agent's whole process group. A launch times out after 30 minutes, and at most two run at once. Tokens are what the agent reported. Claude Code's own cost estimate is shown labelled as its estimate and never counted as cost. If a CLI is not on the server's `PATH`, set `SOLUMBE_CLAUDE_BIN` or `SOLUMBE_CODEX_BIN`.
+Cancel stops the agent's whole process group. A launch times out after 30 minutes, and at most two run at once. Tokens are what the agent reported. Claude Code's own cost estimate is shown labelled as its estimate and never counted as cost. Canvas also checks other nvm Node installations for Copilot. If a CLI is not on the server's `PATH`, set `SOLUMBE_CLAUDE_BIN`, `SOLUMBE_CODEX_BIN`, `SOLUMBE_COPILOT_BIN` or `SOLUMBE_CURSOR_BIN`.
+
+**Cursor.** Cursor's CLI became Grok Build's `grok` on 30 November 2026, and `cursor-agent` can still be switched back to the legacy build. Canvas uses `grok` when it is installed, otherwise `cursor-agent`, and reads `--version` to tell which build a `cursor-agent` is:
+
+- legacy: `cursor-agent -p --output-format stream-json --workspace <worktree> --force --sandbox enabled`. Without `--force` an edit is only proposed, so a read-only run leaves it out.
+- Grok Build: `grok -p … --output-format streaming-json --cwd <worktree> --always-approve`. Grok Build's event stream is not documented yet; Canvas reads messages, tool calls and the final result where they match the legacy names and ignores the rest, so a run may show fewer steps until that is pinned down.
+
+Copilot (read tool only) and Codex (read-only sandbox) can take a decision-first run; Claude Code and Cursor cannot. Copilot and Cursor take text and code attachments but not images.
 
 The desktop IDE streams Codex patches by default using an app-server-capable Codex CLI (tested with 0.171.0). Standalone workspace servers can opt in with `SOLUMBE_CODEX_LIVE=1`. Open the running task to follow a proposed patch at your chosen speed. The display marks the tool result as soon as it arrives. An existing agent declaration naming the file and line supplies the inline reason.
 
-The launch endpoints (`POST /runs/<id>/launch` with `{"agent"?: "claude"|"codex"}`, and `POST /runs/<id>/cancel`) edit files, so they refuse anything a page on another origin could send: they require a JSON body, a loopback `Host`, and no `Origin` or this server's own.
+The launch endpoints (`POST /runs/<id>/launch` with `{"agent"?: "claude"|"codex"|"copilot"|"cursor"}`, and `POST /runs/<id>/cancel`) edit files, so they refuse anything a page on another origin could send: they require a JSON body, a loopback `Host`, and no `Origin` or this server's own.
 
 ## Transports
 

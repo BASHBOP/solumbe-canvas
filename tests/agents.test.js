@@ -8,8 +8,10 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  ALLOWED_CHECKS,
   agentArgs,
   autoLaunchDecision,
+  cursorFlavor,
   claudeSession,
   buildAgentPrompt,
   createAgentManager,
@@ -17,6 +19,8 @@ import {
   linkDependencies,
   parseClaudeLine,
   parseCodexLine,
+  parseCopilotLine,
+  parseCursorLine,
   pickAgent,
   resolveAgentBin,
   solumbeMcpConfig,
@@ -480,7 +484,7 @@ test("both agent adapters receive labeled reference text on stdin only at launch
 });
 test("launch refuses an unknown agent, a missing CLI, and too many at once", async () => {
   const { manager } = managerWith({ child: () => fakeChild([], { hold: true }), options: { maxConcurrent: 1 } });
-  assert.equal((await manager.launch({ id: "run_a", request: "x", agent: /** @type {any} */ ("cursor") })).status, 400);
+  assert.equal((await manager.launch({ id: "run_a", request: "x", agent: /** @type {any} */ ("windsurf") })).status, 400);
   assert.equal((await manager.launch({ id: "run_b", request: "x", agent: "claude" })).ok, true);
   assert.equal((await manager.launch({ id: "run_c", request: "x", agent: "claude" })).status, 429);
   manager.stopAll();
@@ -727,4 +731,162 @@ test("the manager finds a run's worktree by id and lists the ones on disk, and n
 test("a Codex consultation requests a read-only workspace", () => {
   const args = agentArgs("codex", { prompt: "ask", model: null, cwd: "/work", readOnly: true });
   assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
+});
+
+test("Copilot launches in the worktree and reports tool activity, its final message and measured usage", async () => {
+  const lines = [
+    { type: "tool.execution_start", data: { toolCallId: "edit-1", toolName: "edit" } },
+    { type: "tool.execution_complete", data: { toolCallId: "edit-1", success: true } },
+    { type: "assistant.message", data: { content: "Edited the file.\nReady for review." } },
+    { type: "session.shutdown", data: { currentModel: "example", modelMetrics: { example: { usage: { inputTokens: 5, outputTokens: 2 } } } } },
+  ];
+  const { bus, manager, spawned } = managerWith({ child: () => fakeChild(lines.map((event) => JSON.stringify(event))) });
+  const outcome = await manager.launch({ id: "run_copilot", request: "Edit the file", agent: "copilot" });
+  assert.equal(outcome.ok, true);
+  assert.equal(spawned[0].bin, "/bin/copilot");
+  assert.equal(spawned[0].opts.cwd, outcome.worktree);
+  assert.ok(spawned[0].args.includes("--additional-mcp-config"));
+  assert.ok(!spawned[0].args.some((arg) => /allow-all/.test(arg)));
+  const events = await waitFor(bus, (all) => all.some((event) => event.data?.phase === "done"));
+  const steps = events.map((event) => event.data.step).filter((step) => step?.stepId === "edit-1");
+  assert.deepEqual(
+    steps.map((step) => step.status),
+    ["running", "ok"],
+  );
+  assert.equal(events.at(-1).data.result, "Edited the file.\nReady for review.");
+  assert.equal(events.at(-1).tokens, 7);
+});
+
+test("Copilot gets edits and the allowed checks, or only reads for a read-only run", () => {
+  const allow = (/** @type {string[]} */ args) => args.find((arg) => arg.startsWith("--allow-tool=") && !arg.includes("solumbe"));
+  const edit = agentArgs("copilot", { prompt: "p", model: null, cwd: "/w" });
+  assert.equal(allow(edit), `--allow-tool=read,write,${ALLOWED_CHECKS.map((command) => `shell(${command})`).join(",")}`);
+  assert.ok(edit.includes("--no-ask-user"));
+  assert.equal(allow(agentArgs("copilot", { prompt: "p", model: null, cwd: "/w", readOnly: true })), "--allow-tool=read");
+});
+
+test("parseCopilotLine leaves usage unmeasured when any model omits it, and reads errors", () => {
+  const [step] = parseCopilotLine({ type: "session.shutdown", data: { modelMetrics: { a: { usage: { inputTokens: 1, outputTokens: 1 } }, b: {} } } });
+  assert.equal(step.tokens, null);
+  assert.equal(step.usage, undefined);
+  assert.equal(parseCopilotLine({ type: "session.error", data: { message: "auth required" } })[0].type, "error");
+  assert.deepEqual(parseCopilotLine({ type: "something.new", data: {} }), []);
+  assert.deepEqual(parseCopilotLine(null), []);
+});
+
+test("resolveAgentBin finds Copilot in another nvm version after checking PATH", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-copilot-nvm-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const versions = path.join(root, "versions", "node");
+  for (const version of ["v22.9.0", "v22.12.0"]) fs.mkdirSync(path.join(versions, version), { recursive: true });
+  const newest = path.join(versions, "v22.12.0/bin/copilot");
+  const candidates = new Set([newest, path.join(versions, "v22.9.0/bin/copilot")]);
+  const options = { env: { NVM_DIR: root, PATH: "/preferred" }, exists: (/** @type {string} */ file) => candidates.has(file) };
+  assert.equal(resolveAgentBin("copilot", options), newest);
+  candidates.add("/preferred/copilot");
+  assert.equal(resolveAgentBin("copilot", options), "/preferred/copilot");
+});
+
+test("resolveAgentBin prefers grok to cursor-agent for Cursor, and honours SOLUMBE_CURSOR_BIN", () => {
+  const installed = new Set(["/a/cursor-agent", "/b/grok"]);
+  const exists = (/** @type {string} */ file) => installed.has(file);
+  assert.equal(resolveAgentBin("cursor", { env: { PATH: "/a:/b" }, exists }), "/b/grok");
+  installed.delete("/b/grok");
+  assert.equal(resolveAgentBin("cursor", { env: { PATH: "/a:/b" }, exists }), "/a/cursor-agent");
+  assert.equal(resolveAgentBin("cursor", { env: { PATH: "/a", SOLUMBE_CURSOR_BIN: "/a/cursor-agent" }, exists }), "/a/cursor-agent");
+});
+
+test("cursorFlavor reads grok by name or by a cursor-agent moved to the Grok channel", () => {
+  assert.equal(cursorFlavor("/usr/local/bin/grok"), "grok");
+  assert.equal(cursorFlavor("/x/cursor-agent", { version: () => "grok 2.0.3 (unified)" }), "grok");
+  assert.equal(cursorFlavor("/x/cursor-agent", { version: () => "2026.11.19-abc" }), "cursor-agent");
+  assert.equal(
+    cursorFlavor("/x/agent", {
+      version: () => {
+        throw new Error("no such file");
+      },
+    }),
+    "cursor-agent",
+  );
+});
+
+test("Cursor arguments: legacy edits need --force in a sandbox; grok approves up front; read-only applies nothing", () => {
+  const legacy = agentArgs("cursor", { prompt: "p", model: "gpt-5", cwd: "/w" });
+  assert.deepEqual(legacy, ["-p", "--output-format", "stream-json", "--workspace", "/w", "--force", "--sandbox", "enabled", "--model", "gpt-5", "p"]);
+  const legacyRead = agentArgs("cursor", { prompt: "p", model: null, cwd: "/w", readOnly: true });
+  assert.ok(!legacyRead.includes("--force"));
+  const grok = agentArgs("cursor", { prompt: "p", model: null, cwd: "/w", flavor: "grok" });
+  assert.deepEqual(grok, ["-p", "p", "--output-format", "streaming-json", "--cwd", "/w", "--no-auto-update", "--always-approve"]);
+  assert.ok(!agentArgs("cursor", { prompt: "p", model: null, cwd: "/w", flavor: "grok", readOnly: true }).includes("--always-approve"));
+});
+
+test("parseCursorLine reads the legacy stream-json events", () => {
+  assert.equal(parseCursorLine({ type: "system", subtype: "init", model: "Claude 4 Sonnet", session_id: "s" })[0].model, "Claude 4 Sonnet");
+  const [message] = parseCursorLine({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Reading the file." }] } });
+  assert.equal(message.type, "message");
+  const [started] = parseCursorLine(
+    { type: "tool_call", subtype: "started", call_id: "c1", tool_call: { writeToolCall: { args: { path: "/w/src/a.js", fileText: "x" } } } },
+    "/w",
+  );
+  assert.deepEqual({ tool: started.tool, status: started.status, label: started.label }, { tool: "write", status: "running", label: "write src/a.js" });
+  const [done] = parseCursorLine(
+    {
+      type: "tool_call",
+      subtype: "completed",
+      call_id: "c1",
+      tool_call: { writeToolCall: { args: { path: "src/a.js" }, result: { success: { linesCreated: 1 } } } },
+    },
+    "/w",
+  );
+  assert.deepEqual({ status: done.status, files: done.files }, { status: "ok", files: ["src/a.js"] });
+  const [failed] = parseCursorLine({
+    type: "tool_call",
+    subtype: "completed",
+    call_id: "c2",
+    tool_call: { shellToolCall: { args: { command: "rm -rf /" }, result: { error: { message: "denied" } } } },
+  });
+  assert.deepEqual({ status: failed.status, label: failed.label, files: failed.files }, { status: "error", label: "denied", files: undefined });
+  const [final] = parseCursorLine({ type: "result", subtype: "success", is_error: false, result: "Done.", session_id: "s" });
+  assert.deepEqual(
+    { type: final.type, status: final.status, label: final.label, tokens: final.tokens },
+    { type: "final", status: "ok", label: "Done.", tokens: null },
+  );
+  assert.equal(parseCursorLine({ type: "result", subtype: "error", is_error: true })[0].status, "error");
+  assert.deepEqual(parseCursorLine({ type: "user", message: {} }), []);
+});
+
+test("parseCursorLine takes usage when a result reports it, as grok may", () => {
+  const [final] = parseCursorLine({ type: "result", result: "ok", usage: { input_tokens: 10, output_tokens: 4 } });
+  assert.equal(final.tokens, 14);
+  assert.deepEqual(final.usage, { inputTokens: 10, outputTokens: 4 });
+});
+
+test("Cursor launches in the worktree with the flags for the CLI it found", async () => {
+  const lines = [
+    { type: "assistant", message: { content: [{ type: "text", text: "Changed it." }] } },
+    { type: "result", subtype: "success", is_error: false, result: "Changed it." },
+  ];
+  for (const flavor of /** @type {const} */ (["cursor-agent", "grok"])) {
+    const { bus, manager, spawned } = managerWith({
+      child: () => fakeChild(lines.map((event) => JSON.stringify(event))),
+      options: { cursorFlavor: () => flavor },
+    });
+    const outcome = await manager.launch({ id: `run_cursor_${flavor.replace("-", "_")}`, request: "Change it", agent: "cursor" });
+    assert.equal(outcome.ok, true);
+    assert.equal(spawned[0].opts.cwd, outcome.worktree);
+    assert.ok(spawned[0].args.includes(flavor === "grok" ? "--always-approve" : "--force"));
+    const events = await waitFor(bus, (all) => all.some((event) => event.data?.phase === "done"));
+    assert.equal(events.find((event) => event.data?.phase === "running").data.cursorCli, flavor);
+    assert.equal(events.at(-1).data.result, "Changed it.");
+  }
+});
+
+test("solumbe's MCP config offers Copilot only the context tool, labelled as Copilot", () => {
+  const config = JSON.parse(
+    /** @type {string} */ (solumbeMcpConfig({ env: { PATH: "" }, exists: () => true, realpath: (f) => f, fallback: "/s/cli.js", agent: "copilot" })),
+  );
+  assert.deepEqual(config.mcpServers.solumbe.tools, ["context_pack"]);
+  assert.equal(config.mcpServers.solumbe.env.SOLUMBE_HOST, "copilot");
+  const claude = JSON.parse(/** @type {string} */ (solumbeMcpConfig({ env: { PATH: "" }, exists: () => true, realpath: (f) => f, fallback: "/s/cli.js" })));
+  assert.equal(claude.mcpServers.solumbe.tools, undefined);
 });

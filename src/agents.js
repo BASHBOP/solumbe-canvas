@@ -1,4 +1,5 @@
-// Coding agents the canvas can hand a request to: Claude Code and Codex.
+// Coding agents the canvas can hand a request to: Claude Code, Codex, GitHub
+// Copilot and Cursor (the legacy `cursor-agent` CLI or its successor, `grok`).
 //
 // Two jobs live here, and they are kept apart on purpose:
 //
@@ -31,7 +32,7 @@
 import { EventEmitter } from "node:events";
 import { createLiveEdit } from "./live-edit.js";
 import { createEditReceipts } from "./edit-receipts.js";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -48,6 +49,9 @@ const prHandoff = fs
   .replace(/^---[\s\S]*?---\s*/, "")
   .trim();
 
+/** The shell commands a launched agent may run: read-only git and the project's own checks. */
+export const ALLOWED_CHECKS = ["git status", "git diff", "git log", "npm test", "npm run lint", "npm run typecheck", "npm run format", "npm run quality"];
+
 /** What each agent is, and the model it asks for at each routing tier. */
 export const AGENTS = {
   claude: { label: "Claude Code", bin: "claude", env: "SOLUMBE_CLAUDE_BIN", modelByTier: { cheap: "haiku", mid: "sonnet", premium: "opus" } },
@@ -55,11 +59,19 @@ export const AGENTS = {
   // second-guess it, so the requested model is null and the canvas shows the
   // model Codex reports.
   codex: { label: "Codex", bin: "codex", env: "SOLUMBE_CODEX_BIN", modelByTier: null },
+  // Copilot and Cursor choose their own models, like Codex.
+  copilot: { label: "GitHub Copilot", bin: "copilot", env: "SOLUMBE_COPILOT_BIN", modelByTier: null },
+  // Cursor's CLI became Grok Build's `grok` on 30 Nov 2026; `cursor-agent` can
+  // still be switched back to the legacy build. `grok` is preferred when both
+  // are installed, and cursorFlavor() reads which one a binary actually is.
+  cursor: { label: "Cursor", bin: "cursor-agent", bins: ["grok", "cursor-agent"], env: "SOLUMBE_CURSOR_BIN", modelByTier: null },
 };
 
 /** @typedef {keyof typeof AGENTS} AgentName */
 
 export const AGENT_NAMES = /** @type {AgentName[]} */ (Object.keys(AGENTS));
+/** Agents with a read-only mode the canvas trusts: Codex's read-only sandbox, and Copilot allowed only its read tool. */
+export const READ_ONLY_AGENTS = /** @type {AgentName[]} */ (["codex", "copilot"]);
 
 export const DEFAULT_AGENT_TIMEOUT_MS = 30 * 60_000;
 export const DEFAULT_MAX_AGENTS = 2;
@@ -314,12 +326,59 @@ export function buildAgentPrompt({ request, context, branch, earlier = [], resum
 /**
  * Command line for one agent. Exported so the tests can hold it still.
  * @param {AgentName} agent
- * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null, resume?: string|null, imagePaths?: string[], readOnly?: boolean, streamInput?: boolean }} input
+ * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null, resume?: string|null, imagePaths?: string[], readOnly?: boolean, streamInput?: boolean, flavor?: "grok" | "cursor-agent" }} input
  *   mcpConfig: the `--mcp-config` JSON that hands Claude the solumbe server (see solumbeMcpConfig)
  *   resume: a Claude Code session id to fork; the original session is never written to
  * @returns {string[]}
  */
-export function agentArgs(agent, { prompt, model, cwd, mcpConfig = null, resume = null, imagePaths = [], readOnly = false, streamInput = false }) {
+export function agentArgs(
+  agent,
+  { prompt, model, cwd, mcpConfig = null, resume = null, imagePaths = [], readOnly = false, streamInput = false, flavor = "cursor-agent" },
+) {
+  if (agent === "copilot") {
+    // Edits and the same read-only git and project checks Claude gets; no other shell.
+    const tools = readOnly ? ["read"] : ["read", "write", ...ALLOWED_CHECKS.map((command) => `shell(${command})`)];
+    return [
+      "-p",
+      prompt,
+      "--output-format",
+      "json",
+      "--no-ask-user",
+      "--no-auto-update",
+      `--allow-tool=${tools.join(",")}`,
+      ...(mcpConfig ? ["--additional-mcp-config", mcpConfig, "--allow-tool=solumbe(context_pack)"] : []),
+      ...(model ? ["--model", model] : []),
+    ];
+  }
+  if (agent === "cursor" && flavor === "grok") {
+    // Grok Build: tool calls are approved up front except for a read-only run,
+    // and the sandbox limits what an approved shell call can reach.
+    return [
+      "-p",
+      prompt,
+      "--output-format",
+      "streaming-json",
+      "--cwd",
+      cwd,
+      "--no-auto-update",
+      ...(readOnly ? [] : ["--always-approve"]),
+      ...(model ? ["-m", model] : []),
+    ];
+  }
+  if (agent === "cursor") {
+    // Without --force, print mode proposes edits and applies none: that is the
+    // read-only run. --sandbox keeps an approved shell call inside the worktree.
+    return [
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--workspace",
+      cwd,
+      ...(readOnly ? [] : ["--force", "--sandbox", "enabled"]),
+      ...(model ? ["--model", model] : []),
+      prompt,
+    ];
+  }
   if (agent === "claude") {
     return [
       ...(resume ? ["--resume", resume, "--fork-session"] : []),
@@ -334,14 +393,7 @@ export function agentArgs(agent, { prompt, model, cwd, mcpConfig = null, resume 
       "--permission-mode",
       "acceptEdits",
       "--allowedTools",
-      "Bash(git status:*)",
-      "Bash(git diff:*)",
-      "Bash(git log:*)",
-      "Bash(npm test:*)",
-      "Bash(npm run lint:*)",
-      "Bash(npm run typecheck:*)",
-      "Bash(npm run format:*)",
-      "Bash(npm run quality:*)",
+      ...ALLOWED_CHECKS.map((command) => `Bash(${command}:*)`),
       ...(mcpConfig ? ["mcp__solumbe"] : []),
       // User settings carry the hooks that re-pin this canvas to whatever
       // directory a session opens in. Inside the child that would kill the
@@ -507,6 +559,121 @@ export function parseClaudeLine(line, cwd = ".") {
 }
 
 /**
+ * GitHub Copilot CLI `-p --output-format json` lines to steps. Each line is
+ * `{ type, data }`; anything not listed here is ignored.
+ * @param {any} line
+ * @returns {AgentStep[]}
+ */
+export function parseCopilotLine(line) {
+  const data = line?.data;
+  if (!data || typeof data !== "object") return [];
+  switch (line.type) {
+    case "assistant.message":
+      return data.content ? [{ type: "message", label: clip(data.content), text: keepBlock(data.content), model: data.model ?? null }] : [];
+    case "tool.execution_start":
+      return [{ type: "tool", stepId: data.toolCallId, tool: data.toolName, label: clip(data.toolName), status: "running" }];
+    case "tool.execution_complete":
+      return [{ type: "tool", stepId: data.toolCallId, label: "", status: data.success ? "ok" : "error" }];
+    case "session.shutdown": {
+      const usage = Object.values(data.modelMetrics ?? {}).map((/** @type {any} */ metric) => metric?.usage);
+      const measured = usage.length > 0 && usage.every((u) => typeof u?.inputTokens === "number" && typeof u.outputTokens === "number");
+      const total = measured
+        ? usage.reduce((sum, u) => ({ inputTokens: sum.inputTokens + u.inputTokens, outputTokens: sum.outputTokens + u.outputTokens }), {
+            inputTokens: 0,
+            outputTokens: 0,
+          })
+        : null;
+      return [
+        {
+          type: "usage",
+          label: "session finished",
+          model: data.currentModel ?? null,
+          tokens: total ? total.inputTokens + total.outputTokens : null,
+          ...(total && { usage: total, cumulativeUsage: true }),
+        },
+      ];
+    }
+    case "session.error":
+      return [{ type: "error", label: clip(data.message ?? "Copilot session failed"), status: "error" }];
+    default:
+      return [];
+  }
+}
+
+/** A Cursor tool call's kind and arguments: `{ readToolCall: { args } }` becomes `["read", args]`. */
+function cursorTool(/** @type {any} */ call) {
+  if (!call || typeof call !== "object") return { name: "tool", args: {}, result: undefined };
+  if (call.function) return { name: String(call.function.name ?? "tool"), args: call.function.arguments ?? {}, result: call.result };
+  const [key] = Object.keys(call);
+  const body = key ? call[key] : {};
+  return { name: String(key ?? "tool").replace(/ToolCall$/, ""), args: body?.args ?? {}, result: body?.result };
+}
+
+/**
+ * Cursor CLI lines to steps. The legacy `cursor-agent -p --output-format
+ * stream-json` events are documented and read exactly. Grok Build's
+ * `streaming-json` events are not documented yet, so the same reader also
+ * takes the obvious names (`message`, `tool_call`, `result` with `usage`) and
+ * ignores anything else rather than guess.
+ * @param {any} line
+ * @param {string} [cwd] the worktree, to report edited files relative to it
+ * @returns {AgentStep[]}
+ */
+export function parseCursorLine(line, cwd = ".") {
+  if (!line || typeof line !== "object") return [];
+  const type = String(line.type ?? "");
+  if (type === "system" && line.subtype === "init")
+    return [{ type: "session", label: `session started · ${line.model ?? "model not reported"}`, model: line.model ?? null }];
+  if (type === "assistant" || type === "message" || type === "assistant_message") {
+    const content = line.message?.content ?? line.content ?? line.text;
+    const text = Array.isArray(content)
+      ? content
+          .filter((/** @type {any} */ block) => block?.type === "text")
+          .map((/** @type {any} */ block) => block.text ?? "")
+          .join("")
+      : String(content ?? "");
+    return text.trim() ? [{ type: "message", label: clip(text), text: keepBlock(text) }] : [];
+  }
+  if (type === "tool_call") {
+    const { name, args, result } = cursorTool(line.tool_call ?? line);
+    const writes = /^(edit|write|delete|multiEdit|searchReplace)/i.test(name);
+    const file = typeof args.path === "string" ? path.relative(cwd, path.resolve(cwd, args.path)) : null;
+    if (line.subtype === "completed") {
+      const failed = Boolean(result?.error) || result?.success === false || line.is_error === true;
+      return [
+        {
+          type: "tool",
+          stepId: line.call_id,
+          status: failed ? "error" : "ok",
+          label: failed ? clip(result?.error?.message ?? result?.error ?? "failed", 160) : "",
+          files: writes && file && !failed ? [file] : undefined,
+        },
+      ];
+    }
+    const detail = file ?? (typeof args.command === "string" ? args.command : "");
+    return [{ type: "tool", stepId: line.call_id, tool: name, status: "running", label: clip(detail ? `${name} ${detail}` : name) }];
+  }
+  if (type === "result") {
+    const usage = line.usage ?? {};
+    const inputTokens = usage.input_tokens ?? usage.inputTokens;
+    const outputTokens = usage.output_tokens ?? usage.outputTokens;
+    const measured = typeof inputTokens === "number" && typeof outputTokens === "number";
+    const failed = Boolean(line.is_error) || (line.subtype && line.subtype !== "success");
+    return [
+      {
+        type: "final",
+        status: failed ? "error" : "ok",
+        label: keepBlock(line.result ?? line.subtype ?? "finished"),
+        tokens: measured ? inputTokens + outputTokens : null,
+        ...(measured && { usage: { inputTokens, outputTokens } }),
+      },
+    ];
+  }
+  if (type === "error") return [{ type: "error", status: "error", label: clip(line.message ?? line.error ?? "Cursor failed") }];
+  return [];
+}
+
+/**
  * Codex `exec --json` lines to steps. Two event shapes exist across Codex
  * releases (`item.*` events, and the older `{ msg: { type } }` envelope); both
  * are read, and anything unrecognised is ignored rather than guessed at.
@@ -621,7 +788,7 @@ export function parseCodexLine(line) {
  * Find an agent's binary. The canvas is usually started by a hook outside any
  * login shell, so PATH may not include where npm or the installer put it.
  * @param {AgentName} agent
- * @param {{ env?: NodeJS.ProcessEnv, exists?: (file: string) => boolean }} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, exists?: (file: string) => boolean, readdir?: (dir: string) => string[] }} [options]
  * @returns {string|null}
  */
 export function resolveAgentBin(agent, options = {}) {
@@ -642,11 +809,56 @@ export function resolveAgentBin(agent, options = {}) {
     "/opt/homebrew/bin",
     "/usr/local/bin",
   ];
-  for (const dir of dirs) {
-    const candidate = path.join(dir, spec.bin);
-    if (exists(candidate)) return candidate;
+  const names = /** @type {{ bins?: string[] }} */ (spec).bins ?? [spec.bin];
+  for (const name of names) {
+    for (const dir of dirs) {
+      const candidate = path.join(dir, name);
+      if (exists(candidate)) return candidate;
+    }
+  }
+  // A globally installed Copilot CLI may belong to another nvm Node version.
+  if (agent === "copilot") {
+    const versions = path.join(env.NVM_DIR || path.join(home, ".nvm"), "versions", "node");
+    try {
+      const releases = (options.readdir ?? fs.readdirSync)(versions).filter((/** @type {string} */ name) => /^v\d+\.\d+\.\d+$/.test(name));
+      releases.sort((/** @type {string} */ a, /** @type {string} */ b) => b.localeCompare(a, "en", { numeric: true }));
+      for (const release of releases) {
+        const candidate = path.join(versions, release, "bin", spec.bin);
+        if (exists(candidate)) return candidate;
+      }
+    } catch {
+      // nvm is optional.
+    }
   }
   return null;
+}
+
+/** @type {Map<string, "grok" | "cursor-agent">} */
+const flavors = new Map();
+
+/**
+ * Which Cursor CLI a binary is. `grok` is Grok Build. `cursor-agent` (or
+ * `agent`) is Grok Build too once it was moved to that channel, which its
+ * `--version` says by starting with "grok"; otherwise it is the legacy CLI.
+ * @param {string} bin
+ * @param {{ version?: (bin: string) => string }} [options]
+ * @returns {"grok" | "cursor-agent"}
+ */
+export function cursorFlavor(bin, options = {}) {
+  if (path.basename(bin).replace(/\.(exe|cmd)$/i, "") === "grok") return "grok";
+  const known = options.version ? undefined : flavors.get(bin);
+  if (known) return known;
+  let version = "";
+  try {
+    version = options.version
+      ? options.version(bin)
+      : String(spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).stdout ?? "");
+  } catch {
+    // An unreadable version is the legacy CLI, the format that is documented.
+  }
+  const flavor = /^\s*grok\b/i.test(version) ? "grok" : "cursor-agent";
+  if (!options.version) flavors.set(bin, flavor);
+  return flavor;
 }
 
 /**
@@ -655,7 +867,7 @@ export function resolveAgentBin(agent, options = {}) {
  * rest of the user's settings. Prefers the solumbe the user installed (the one
  * their own sessions run), then the copy this package depends on. The script
  * runs under this node, so a bare PATH in the child cannot break it.
- * @param {{ env?: NodeJS.ProcessEnv, exists?: (file: string) => boolean, realpath?: (file: string) => string, fallback?: string|null }} [options]
+ * @param {{ env?: NodeJS.ProcessEnv, exists?: (file: string) => boolean, realpath?: (file: string) => string, fallback?: string|null, agent?: AgentName }} [options]
  * @returns {string|null} null when no solumbe can be found
  */
 export function solumbeMcpConfig(options = {}) {
@@ -675,7 +887,19 @@ export function solumbeMcpConfig(options = {}) {
   const installed = override ? (exists(override) ? override : null) : (dirs.map((dir) => path.join(dir, "solumbe")).find(exists) ?? null);
   const script = installed ? realpath(installed) : fallback && exists(fallback) ? fallback : null;
   if (!script) return null;
-  return JSON.stringify({ mcpServers: { solumbe: { type: "stdio", command: process.execPath, args: [script, "mcp"], env: { SOLUMBE_HOST: "claude-code" } } } });
+  const copilot = options.agent === "copilot";
+  return JSON.stringify({
+    mcpServers: {
+      solumbe: {
+        type: "stdio",
+        command: process.execPath,
+        args: [script, "mcp"],
+        // Copilot is allowed solumbe's context tool by name, so it is the only one offered.
+        ...(copilot ? { tools: ["context_pack"] } : {}),
+        env: { SOLUMBE_HOST: copilot ? "copilot" : "claude-code" },
+      },
+    },
+  });
 }
 
 function bundledSolumbeCli() {
@@ -738,7 +962,8 @@ export function linkDependencies(repo, worktree) {
  *   resolveBin?: (agent: AgentName) => string|null,
  *   env?: NodeJS.ProcessEnv,
  *   sessionKey?: (agent: AgentName) => string | undefined,
- *   mcpConfig?: () => string|null,
+ *   mcpConfig?: (agent?: AgentName) => string|null,
+ *   cursorFlavor?: (bin: string) => "grok" | "cursor-agent",
  *   linkDeps?: (repo: string, worktree: string) => number,
  * }} options
  */
@@ -756,7 +981,7 @@ export function createAgentManager(options) {
   const git = options.git ?? runGit;
   const resolveBin = options.resolveBin ?? ((/** @type {AgentName} */ agent) => resolveAgentBin(agent));
   const baseEnv = options.env ?? process.env;
-  const mcpConfigFor = options.mcpConfig ?? (() => solumbeMcpConfig({ env: baseEnv }));
+  const mcpConfigFor = options.mcpConfig ?? ((/** @type {AgentName} */ agent) => solumbeMcpConfig({ env: baseEnv, agent }));
   const linkDeps = options.linkDeps ?? linkDependencies;
 
   /** @type {Map<string, { agent: AgentName, child: any, cancelled: boolean, phase: string }>} */
@@ -868,8 +1093,10 @@ export function createAgentManager(options) {
     } catch {
       // Best-effort: without them the agent can still edit, only not run checks.
     }
-    // Codex reads its MCP servers from ~/.codex/config.toml; only Claude loses them.
-    const mcpConfig = agent === "claude" ? mcpConfigFor() : null;
+    // Codex and Cursor read their MCP servers from their own config; Claude
+    // (with --setting-sources) loses them, and Copilot is handed solumbe explicitly.
+    const mcpConfig = agent === "claude" || agent === "copilot" ? mcpConfigFor(agent) : null;
+    const flavor = agent === "cursor" ? (options.cursorFlavor ?? cursorFlavor)(bin) : undefined;
     // Claude forks the session when its transcript is still on disk (that is
     // where `--resume` finds it); anything else reads the transcript's tail.
     const session = input.session ?? null;
@@ -958,6 +1185,7 @@ export function createAgentManager(options) {
         imagePaths,
         streamInput,
         readOnly: input.readOnly,
+        flavor,
       });
       child = spawnImpl(
         codexLive ? process.execPath : bin,
@@ -986,13 +1214,14 @@ export function createAgentManager(options) {
       data: {
         phase: "running",
         baseCommit,
-        command: `${AGENTS[agent].bin} ${resume ? "--resume … --fork-session -p" : agent === "claude" ? "-p" : codexLive ? "app-server" : "exec"} …`,
+        command: `${path.basename(bin)} ${resume ? "--resume … --fork-session -p" : agent === "codex" ? (codexLive ? "app-server" : "exec") : "-p"} …`,
+        ...(flavor ? { cursorCli: flavor } : {}),
         // How the Claude Code conversation reached the agent: a forked session, its transcript's last turns, or not at all.
         session: session ? { id: session.id, mode: sessionMode, turns: transcript.length || null } : null,
         dependenciesLinked: dependencies,
         readOnly: input.readOnly === true,
         livePatchEvents: codexLive || agent === "claude",
-        solumbeMcp: agent === "claude" ? mcpConfig !== null : null,
+        solumbeMcp: agent === "claude" || agent === "copilot" ? mcpConfig !== null : null,
         ...(images.length ? { attachedImages: images.length } : {}),
       },
     });
@@ -1074,7 +1303,14 @@ export function createAgentManager(options) {
         liveEdit.ingest(parsed);
         liveEditChanges.emit(input.id);
       }
-      const steps = agent === "claude" ? parseClaudeLine(parsed, worktree) : parseCodexLine(parsed);
+      const steps =
+        agent === "claude"
+          ? parseClaudeLine(parsed, worktree)
+          : agent === "copilot"
+            ? parseCopilotLine(parsed)
+            : agent === "cursor"
+              ? parseCursorLine(parsed, worktree)
+              : parseCodexLine(parsed);
       for (const step of steps) {
         if (step.model) reportedModel = step.model;
         for (const file of step.files ?? []) touched.add(file);
