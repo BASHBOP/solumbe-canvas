@@ -12,6 +12,13 @@
 //   3. Concurrency is bounded. Each run does real work, so an unbounded queue
 //      turns one noisy producer into a hung machine.
 //
+// Every route that takes a request in or sends one out (`/ingest`, `/ws`,
+// `/events`, `/log`, `/health`) refuses a browser page on another site and a
+// non-loopback Host. A request can describe unreleased work, and with
+// auto-launch on an ingested request can start an agent, so a page the person
+// happens to have open must not be able to send one or read them back. Local
+// tools (curl, the prompt hook, solumbe's canvas tap) send no Origin and pass.
+//
 // With `agents` on, the canvas can also LAUNCH a coding agent for a finished
 // run. That endpoint edits files (in a worktree of its own), so it refuses
 // anything a browser on another origin could send: it wants a JSON body, a
@@ -434,6 +441,15 @@ export function createCanvasServer(options = {}) {
       return readJson(req, res, handle, acceptsFiles ? ATTACHMENT_BODY_LIMIT : 64000);
     }
 
+    // Requests in and out: closed to other sites and to a rebinding Host.
+    if (
+      (req.method === "GET" && (url.pathname === "/events" || url.pathname === "/health" || url.pathname === "/log")) ||
+      (req.method === "POST" && url.pathname === "/ingest")
+    ) {
+      const refused = refuseCrossSiteRead(req, "reach the canvas");
+      if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
+    }
+
     if (req.method === "GET" && url.pathname === "/events") {
       res.writeHead(200, {
         "content-type": "text/event-stream",
@@ -631,6 +647,12 @@ export function createCanvasServer(options = {}) {
       socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
       return;
     }
+    // A page on any site can open a WebSocket to loopback; the browser sends its
+    // Origin and leaves the decision to the server.
+    if (refuseCrossSiteRead(req, "reach the canvas")) {
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      return;
+    }
     const connection = handleUpgrade(req, socket, {
       onMessage: (text, conn) => {
         /** @type {any} */
@@ -731,15 +753,19 @@ export const loopbackHost = (req) => /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/
  * (or a local tool such as curl) may read them. The Host check stops DNS
  * rebinding. The Origin and Sec-Fetch-Site checks stop a page on another site
  * from loading a file as an image or a script, which needs no CORS answer.
+ * The same checks guard request ingestion and the event stream, where a page
+ * on another site could otherwise post a request with a "simple" content type
+ * that needs no preflight, or open a WebSocket.
  * @param {import('node:http').IncomingMessage} req
+ * @param {string} [what] what a refused caller cannot do, for the error
  * @returns {{ status: number, error: string }|null}
  */
-export function refuseCrossSiteRead(req) {
+export function refuseCrossSiteRead(req, what = "read the workspace") {
   if (!loopbackHost(req)) return { status: 403, error: "host must be a loopback address" };
   const origin = req.headers.origin;
-  if (origin && origin !== `http://${req.headers.host}`) return { status: 403, error: "cross-origin requests cannot read the workspace" };
+  if (origin && origin !== `http://${req.headers.host}`) return { status: 403, error: `cross-origin requests cannot ${what}` };
   const site = req.headers["sec-fetch-site"];
-  if (site && site !== "same-origin" && site !== "none") return { status: 403, error: "cross-site requests cannot read the workspace" };
+  if (site && site !== "same-origin" && site !== "none") return { status: 403, error: `cross-site requests cannot ${what}` };
   return null;
 }
 
