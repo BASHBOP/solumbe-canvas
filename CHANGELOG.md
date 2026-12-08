@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A web page open in your browser can no longer send the canvas a request, open its WebSocket, or read the event stream, the stage log or `/health`. With auto-launch on, such a request could start a coding agent. Local tools (curl, the prompt hook, solumbe's canvas tap) send no Origin and work as before.
+
 ## 0.2.6
 
 - Follow live agent edits at a chosen speed, see an existing reason beside its matching line, and answer a task decision before implementation.

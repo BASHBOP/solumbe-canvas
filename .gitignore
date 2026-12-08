@@ -14,3 +14,8 @@ src-tauri/target/
 src-tauri/gen/
 src-tauri/binaries/
 .playwright-mcp/
+
+# Local scratch: brag-video renders and built site output.
+brag-output*/
+sites/*/dist/
+.DS_Store

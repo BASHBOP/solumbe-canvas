@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -375,6 +376,81 @@ test("an unknown upgrade path is refused", async () => {
         socket.on("error", reject);
       });
     }, /refused/);
+  });
+});
+
+/** A raw HTTP request, so a test can send the Host and Origin a browser would. */
+function rawRequest(port, { method = "GET", path: target, headers = {}, body = "" }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: target, headers: { "content-length": Buffer.byteLength(body), ...headers } }, (res) => {
+      res.resume();
+      // The event stream never ends on its own; the status is all a test needs.
+      resolve(res.statusCode);
+      res.destroy();
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/** The status line an upgrade to /ws gets with the given extra header lines. */
+function upgradeStatus(port, extra) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1", () => {
+      socket.write(
+        [
+          "GET /ws HTTP/1.1",
+          `Host: 127.0.0.1:${port}`,
+          "Upgrade: websocket",
+          "Connection: Upgrade",
+          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+          "Sec-WebSocket-Version: 13",
+          ...extra,
+          "\r\n",
+        ].join("\r\n"),
+      );
+    });
+    socket.once("data", (chunk) => {
+      socket.destroy();
+      resolve(chunk.toString().split("\r\n")[0]);
+    });
+    socket.on("error", reject);
+  });
+}
+
+test("a page on another site cannot post a request, open the socket, or read requests back", async () => {
+  await withServer(async ({ canvas, port }) => {
+    const evil = { origin: "https://evil.example" };
+    const body = JSON.stringify({ request: "add a logout button to the settings page header" });
+    // A "simple" content type needs no preflight, so the server itself must refuse it.
+    assert.equal(await rawRequest(port, { method: "POST", path: "/ingest", headers: { ...evil, "content-type": "text/plain" }, body }), 403);
+    assert.equal(
+      await rawRequest(port, { method: "POST", path: "/ingest", headers: { "sec-fetch-site": "cross-site", "content-type": "text/plain" }, body }),
+      403,
+    );
+    assert.equal(canvas.stats.accepted, 0);
+    assert.match(await upgradeStatus(port, ["Origin: https://evil.example"]), /403/);
+
+    for (const target of ["/events", "/health", "/log"]) {
+      assert.equal(await rawRequest(port, { path: target, headers: evil }), 403, `${target} with a foreign Origin`);
+      // DNS rebinding: the page's own origin, but a Host that is not loopback.
+      assert.equal(await rawRequest(port, { path: target, headers: { host: `evil.example:${port}` } }), 403, `${target} with a rebound Host`);
+    }
+    assert.equal(await rawRequest(port, { method: "POST", path: "/ingest", headers: { host: `evil.example:${port}` }, body }), 403);
+  });
+});
+
+test("local tools and the canvas's own page still reach ingestion and the stream", async () => {
+  await withServer(async ({ port }) => {
+    const body = JSON.stringify({ request: "add a logout button to the settings page header" });
+    // A hook posting with curl sends no Origin and may not say JSON.
+    assert.equal(await rawRequest(port, { method: "POST", path: "/ingest", headers: { "content-type": "application/x-www-form-urlencoded" }, body }), 202);
+    const own = { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" };
+    assert.equal(await rawRequest(port, { method: "POST", path: "/ingest", headers: { ...own, "content-type": "application/json" }, body }), 202);
+    assert.equal(await rawRequest(port, { path: "/health", headers: own }), 200);
+    assert.equal(await rawRequest(port, { path: "/events", headers: own }), 200);
+    assert.match(await upgradeStatus(port, [`Origin: http://127.0.0.1:${port}`]), /101/);
+    assert.match(await upgradeStatus(port, []), /101/);
   });
 });
 
