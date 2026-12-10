@@ -42,6 +42,7 @@ import { runPipeline } from "../pipeline.js";
 import { newRunId, stageEvent } from "../schema.js";
 import { createTestWatcher } from "../tasks/test-watcher.js";
 import { createTaskService } from "../tasks/service.js";
+import { suggestForRequest } from "../tasks/suggest.js";
 import { ATTACHMENT_BODY_LIMIT } from "../tasks/attachments.js";
 import { WorkspaceError, createWorkspace } from "../workspace.js";
 import { handleUpgrade } from "./websocket.js";
@@ -401,7 +402,11 @@ export function createCanvasServer(options = {}) {
             offset: url.searchParams.get("offset"),
           });
         else if (url.pathname === "/tasks" && req.method === "POST") result = await tasks.create(body);
-        else if (url.pathname === "/task-events" && req.method === "GET")
+        else if (url.pathname === "/tasks/suggest" && req.method === "POST") {
+          if (typeof body.request !== "string" || !body.request.trim() || body.request.length > 16000)
+            throw Object.assign(new Error("request must contain 1–16000 characters"), { status: 400 });
+          result = { suggestions: await suggestForRequest(body.request, { repo }) };
+        } else if (url.pathname === "/task-events" && req.method === "GET")
           result = await tasks.call("events", { after: Number(url.searchParams.get("after") ?? 0), limit: Number(url.searchParams.get("limit") ?? 100) });
         else if (url.pathname === "/test-watcher" && req.method === "GET") result = watcher.status();
         else if (url.pathname === "/test-watcher" && req.method === "POST") result = watcher.set(body.enabled, body.root);
