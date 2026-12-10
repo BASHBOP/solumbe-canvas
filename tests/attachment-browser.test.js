@@ -80,8 +80,8 @@ test("instruction files persist in the workspace and reach only an explicit task
     });
     for (const file of detail.attachments) assert.equal((await fetch(url + "/tasks/" + other.task.id + "/files/" + file.id)).status, 404);
     await btn("Set run criteria").click();
-    await page.locator("#task-criteria-input").fill("Compare the four files");
-    await btn("Save task settings").click();
+    await page.locator(".criteria-block .criterion-new input").fill("Compare the four files");
+    await btn("Save criteria").click();
     const selector = page.getByRole("combobox", { name: "Coding agent" });
     await selector.waitFor();
     for (const [agent, label] of [
@@ -127,8 +127,8 @@ test("instruction files persist in the workspace and reach only an explicit task
     await page.locator("#request").fill("Inspect scanned brief");
     await page.locator("#send").click();
     await btn("Set run criteria").click();
-    await page.locator("#task-criteria-input").fill("Flag unreadable pages");
-    await btn("Save task settings").click();
+    await page.locator(".criteria-block .criterion-new input").fill("Flag unreadable pages");
+    await btn("Save criteria").click();
     await selector.selectOption("claude");
     await page
       .locator(".attachment-manifest")
