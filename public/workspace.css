@@ -2623,10 +2623,6 @@ button.primary:hover:not(:disabled),
   margin-block: 6px;
   overflow-wrap: anywhere;
 }
-#decision-checks {
-  font: 13px/1.6 var(--mono);
-  color: var(--muted);
-}
 
 #speech-status:empty {
   display: none;
