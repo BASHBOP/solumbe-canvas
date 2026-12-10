@@ -116,7 +116,7 @@ test("instruction files persist in the workspace and reach only an explicit task
     await screenshot.evaluate((image) => image.decode());
     assert.equal(await screenshot.evaluate((image) => image.naturalWidth), 12);
     await screenshot.click();
-    await page.locator("#document-view img").waitFor();
+    await page.locator("#inline-doc img").waitFor();
     await page.goto(url + "/?task=" + other.task.id);
     await input.setInputFiles(sample("scan.pdf"));
     await input.setInputFiles({

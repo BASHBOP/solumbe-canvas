@@ -66,6 +66,8 @@ let changesRequest = null;
 let changesRoot = null;
 let changesCache = "";
 let documentOpen = false;
+/** A file opened inside the task view: the tab it stands in for, and where that tab was scrolled. @type {{ tab: string, scroll: number }|null} */
+let inlineDoc = null;
 let reportsOpen = false;
 let sidebarOpen = !compactLayout.matches && pref.get("workspace-sidebar") !== "closed";
 
@@ -216,6 +218,7 @@ async function pick(id) {
   selectTask(id);
   pref.set("workspace-task", tasks.has(id) ? id : "");
   documentOpen = false;
+  inlineDoc = null;
   error(saveErrors.get(id) ?? "");
   if (compactLayout.matches && sidebarOpen) closeSidebar();
   if (!tasks.has(id)) return render();
@@ -461,6 +464,7 @@ function setTab(next, focus = false) {
   if (tasks.has(selected)) pref.set(`task-choice-${selected}`, next);
   tab = next;
   documentOpen = false;
+  inlineDoc = null;
   render();
   if (focus) byId(`tab-${next}`).focus();
 }
@@ -1375,9 +1379,10 @@ function render() {
     byId("decision-checks").hidden = !!question || !answered;
     byId("decision-checks").textContent = checks.length ? checks.map((c) => c.command + " · " + c.status).join("\n") : "Project checks pending";
     renderProgress(run);
-    byId("changes-status").hidden = tab !== "changes";
-    for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab;
-    if (!documentOpen) {
+    byId("changes-status").hidden = tab !== "changes" || Boolean(inlineDoc);
+    for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab || Boolean(inlineDoc);
+    byId("inline-doc").hidden = !inlineDoc;
+    if (!documentOpen && !inlineDoc) {
       if (tab === "activity") renderActivity(run);
       if (tab === "context" && !editingCriteria()) renderContext(run);
       if (tab === "changes") renderChanges(run);
@@ -1398,13 +1403,34 @@ function render() {
   }
 }
 
+const tabNames = { activity: "Activity", changes: "Changes and checks", context: "Context" };
+const docContext = { open: openDoc, rootLabel: (id) => (id === "repo" ? "Main checkout" : "Agent worktree") };
+
+/**
+ * Open a file, diff or image. Inside a task it takes the place of the current
+ * tab's panel, so the task header, tabs and composer stay put; with no task on
+ * screen it takes the whole work area.
+ */
 function openDoc(doc) {
+  if (inlineDoc || (currentRun() && !documentOpen && !byId("request-view").hidden)) {
+    const first = !inlineDoc;
+    if (first) inlineDoc = { tab, scroll: byId("main").scrollTop };
+    byId(`panel-${tab}`).hidden = true;
+    byId("changes-status").hidden = true;
+    byId("inline-doc").hidden = false;
+    byId("inline-doc-back").textContent = `← Back to ${tabNames[inlineDoc.tab] ?? "task"}`;
+    renderDoc(doc, byId("inline-doc-content"), docContext);
+    const nav = document.querySelector("#request-view .task-nav");
+    if (nav && nav.getBoundingClientRect().top < byId("main").getBoundingClientRect().top) nav.scrollIntoView({ block: "start" });
+    if (first) byId("inline-doc-back").focus({ preventScroll: true });
+    return;
+  }
   documentOpen = true;
   renderComposerTraces();
   byId("welcome").hidden = true;
   byId("request-view").hidden = true;
   byId("document-view").hidden = false;
-  renderDoc(doc, byId("document-content"), { open: openDoc, rootLabel: (id) => (id === "repo" ? "Main checkout" : "Agent worktree") });
+  renderDoc(doc, byId("document-content"), docContext);
   if (compactLayout.matches) setSidebar(false);
 }
 
@@ -1460,6 +1486,7 @@ function newRequest() {
   restoringTask = false;
   pref.set("workspace-task", "");
   documentOpen = false;
+  inlineDoc = null;
   error(saveErrors.get(null) ?? "");
   render();
   if (compactLayout.matches) setSidebar(false);
@@ -1786,6 +1813,15 @@ byId("document-back").addEventListener("click", () => {
   documentOpen = false;
   render();
 });
+function closeInlineDoc() {
+  if (!inlineDoc) return;
+  const { tab: from, scroll } = inlineDoc;
+  inlineDoc = null;
+  render();
+  byId("main").scrollTop = scroll;
+  byId(`tab-${from}`)?.focus({ preventScroll: true });
+}
+byId("inline-doc-back").addEventListener("click", closeInlineDoc);
 byId("search-open").addEventListener("click", () => {
   commands();
   openDialog("search");
@@ -1888,6 +1924,11 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "Escape" && compactLayout.matches && sidebarOpen && !document.querySelector("dialog[open]")) {
     closeSidebar();
+    return;
+  }
+  if (event.key === "Escape" && inlineDoc && !document.querySelector("dialog[open]") && !event.target.closest?.("input, textarea, select, [contenteditable]")) {
+    event.preventDefault();
+    closeInlineDoc();
     return;
   }
   const modifier = event.metaKey || event.ctrlKey;

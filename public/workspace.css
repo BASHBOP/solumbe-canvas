@@ -3074,3 +3074,24 @@ button.primary:hover:not(:disabled),
 .criteria-actions[hidden] {
   display: none;
 }
+
+/* A file opened inside the task view, in place of the current tab's panel. */
+.inline-doc {
+  padding: 16px 0 24px;
+  min-height: 240px;
+}
+.inline-doc[hidden] {
+  display: none;
+}
+.inline-doc .back {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-bottom: 8px;
+  background: var(--bg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .inline-doc:not([hidden]) {
+    animation: context-appear 180ms ease-out;
+  }
+}
