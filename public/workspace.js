@@ -4,6 +4,7 @@ import { drawPipeline } from "/pipeline-wave.js";
 import { checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
 import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
 import { api, el, pref } from "/dom.js";
+import { createComposerPlan, createCriteriaEditor } from "/composer-plan.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
 import { renderMarkdown } from "/markdown.js";
 
@@ -757,8 +758,9 @@ function renderHeader(run) {
         button(
           "Set run criteria",
           () => {
-            openTaskSettings();
-            byId("task-criteria-input").focus();
+            setTab("context");
+            render();
+            criteriaEditor?.editor.focus();
           },
           "primary",
         ),
@@ -1070,6 +1072,73 @@ function renderActivity(run) {
   byId("main").scrollTop = scroll;
 }
 
+/** @type {{ taskId: string, base: string[], editor: ReturnType<typeof createCriteriaEditor>, node: HTMLElement, dirty: boolean }|null} */
+let criteriaEditor = null;
+
+/** True while the criteria in the Context tab are being edited: re-rendering would lose the edit. */
+function editingCriteria() {
+  return Boolean(criteriaEditor && criteriaEditor.taskId === selected && (criteriaEditor.dirty || criteriaEditor.node.contains(document.activeElement)));
+}
+
+function criteriaBlock(task) {
+  const section = el("section", "context-block criteria-block");
+  const locked = task.archivedAt || task.state === "running" || task.blockedReason?.startsWith("Decision needed: ");
+  if (locked) {
+    section.append(el("h3", null, "Acceptance criteria"));
+    if (task.criteria.length) {
+      const list = el("ul");
+      for (const item of task.criteria) list.append(el("li", null, item));
+      section.append(list);
+    } else section.append(el("p", "quiet", "No acceptance criteria."));
+    if (task.state === "running") section.append(el("p", "quiet", "Criteria can be edited when the active attempt finishes."));
+    else if (!task.archivedAt) section.append(el("p", "quiet", "Answer the pending decision before changing criteria."));
+    criteriaEditor = null;
+    return section;
+  }
+  const actions = el("div", "criteria-actions");
+  const save = button(
+    "Save criteria",
+    async () => {
+      save.disabled = true;
+      try {
+        const saved = await taskAction("", { criteria: editor.value() }, "PATCH", task);
+        if (!saved) {
+          save.disabled = false;
+          return;
+        }
+        criteriaEditor = null;
+        render();
+        if (saved.task.id === selected && !saved.task.archivedAt) await taskAction("prepare", {}, "POST", saved.task);
+      } catch {
+        save.disabled = false;
+      }
+    },
+    "primary",
+  );
+  const discard = button(
+    "Discard",
+    () => {
+      criteriaEditor = null;
+      render();
+    },
+    "subtle",
+  );
+  actions.append(save, discard);
+  const editor = createCriteriaEditor({
+    label: "Acceptance criteria",
+    items: task.criteria,
+    onChange: (items) => {
+      if (!criteriaEditor) return;
+      criteriaEditor.dirty = JSON.stringify(items) !== JSON.stringify(criteriaEditor.base);
+      actions.hidden = !criteriaEditor.dirty;
+    },
+  });
+  actions.hidden = true;
+  section.append(editor.node, actions);
+  criteriaEditor = { taskId: task.id, base: [...task.criteria], editor, node: section, dirty: false };
+  return section;
+}
+
 function renderContext(run) {
   const panel = byId("panel-context");
   const evidenceOpen = panel.dataset.taskId === selected && panel.querySelector(".event-details")?.open;
@@ -1089,14 +1158,7 @@ function renderContext(run) {
       references.append(list);
       panel.append(references);
     }
-    const criteria = el("section", "context-block");
-    criteria.append(el("h3", null, "Acceptance criteria"));
-    if (run.task.criteria.length) {
-      const list = el("ul");
-      for (const item of run.task.criteria) list.append(el("li", null, item));
-      criteria.append(list);
-    } else criteria.append(el("p", "quiet", "Define what success looks like in Task settings."));
-    panel.append(criteria);
+    panel.append(criteriaBlock(run.task));
     const prepared = [...run.detail.runs].reverse().find((item) => item.purpose === "context");
     if (prepared?.context.snapshot) {
       const evidence = el("details", "event-details");
@@ -1322,7 +1384,7 @@ function render() {
     byId("inline-doc").hidden = !inlineDoc;
     if (!documentOpen && !inlineDoc) {
       if (tab === "activity") renderActivity(run);
-      if (tab === "context") renderContext(run);
+      if (tab === "context" && !editingCriteria()) renderContext(run);
       if (tab === "changes") renderChanges(run);
     }
   }
@@ -1584,6 +1646,23 @@ document.addEventListener("drop", (event) => {
   if (composer.contains(event.target)) attachFiles([...event.dataTransfer.files]);
 });
 
+const plan = createComposerPlan({
+  host: byId("composer-plan"),
+  async fetchSuggestions(request, signal) {
+    const response = await fetch("/tasks/suggest", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ request }),
+      signal,
+    });
+    const result = await response.json();
+    if (!response.ok || result.ok === false) throw new Error(result.error ?? `Request failed (${response.status})`);
+    return result.suggestions;
+  },
+});
+byId("request").addEventListener("input", () => {
+  if (!currentRun()?.task) plan.update(byId("request").value);
+});
 byId("ask").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = byId("request");
@@ -1606,8 +1685,17 @@ byId("ask").addEventListener("submit", async (event) => {
       saved = await taskAction("messages", { body: text, attachments, decisionRunId }, "POST", existingTask);
       if (!saved) return;
     } else {
-      saved = await post("/tasks", { request: text, attachments, prepare: true, mutationId: window.crypto.randomUUID() });
+      const { criteria, notes, open } = plan.collect();
+      const request = [
+        text,
+        notes.length ? `Notes:\n${notes.map((note) => `- ${note}`).join("\n")}` : "",
+        open.length ? `Left open by the author:\n${open.map((question) => `- ${question}`).join("\n")}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      saved = await post("/tasks", { request, criteria, attachments, prepare: true, mutationId: window.crypto.randomUUID() });
       tasks.set(saved.task.id, saved.task);
+      plan.reset();
     }
     draftText.delete(taskKey);
     if (selected === taskKey) input.value = "";
@@ -1791,7 +1879,6 @@ function openTaskSettings() {
   const task = currentRun()?.task;
   if (!task) return;
   byId("task-title-input").value = task.title;
-  byId("task-criteria-input").value = task.criteria.join("\n");
   byId("task-archive").textContent = task.archivedAt ? "Restore task" : "Archive task";
   byId("task-settings-error").textContent = "";
   openDialog("task-settings");
@@ -1800,16 +1887,8 @@ byId("task-options-open").addEventListener("click", openTaskSettings);
 byId("task-settings-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    const task = currentRun().task;
-    const criteria = byId("task-criteria-input")
-      .value.split("\n")
-      .map((item) => item.trim())
-      .filter(Boolean);
-    const values = { title: byId("task-title-input").value };
-    if (JSON.stringify(criteria) !== JSON.stringify(task.criteria)) values.criteria = criteria;
-    const saved = await taskAction("", values, "PATCH");
+    await taskAction("", { title: byId("task-title-input").value }, "PATCH");
     byId("task-settings").close();
-    if (values.criteria && saved?.task.id === selected && !saved.task.archivedAt) await taskAction("prepare");
   } catch (problem) {
     byId("task-settings-error").textContent = problem.message;
   }
@@ -1854,7 +1933,7 @@ document.addEventListener("keydown", (event) => {
   }
   const modifier = event.metaKey || event.ctrlKey;
   if (!modifier || event.altKey || document.querySelector("dialog[open]")) return;
-  if (event.key === "Enter" && event.target === byId("request") && !event.isComposing && !event.shiftKey) {
+  if (event.key === "Enter" && byId("ask").contains(event.target) && !event.isComposing && !event.shiftKey) {
     event.preventDefault();
     byId("ask").requestSubmit();
   }

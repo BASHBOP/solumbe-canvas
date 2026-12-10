@@ -275,3 +275,25 @@ for (const decisionMode of ["ask", "decision-first"])
       await fs.rm(context.directory, { recursive: true, force: true });
     }
   });
+
+test("a task can be created with its acceptance criteria, which are validated like an update", async () => {
+  const context = await fixture();
+  const store = await createTaskStore(context);
+  try {
+    const created = await store.call("createTask", {
+      request: "Add export",
+      criteria: ["  `npm test` passes ", "Export includes archived tasks"],
+      mutationId: "create",
+    });
+    assert.deepEqual(created.task.criteria, ["`npm test` passes", "Export includes archived tasks"]);
+    assert.deepEqual((await store.call("getTask", { taskId: created.task.id })).task.criteria, created.task.criteria);
+    await assert.rejects(store.call("createTask", { request: "Bad", criteria: [""], mutationId: "empty" }), /criteria/);
+    await assert.rejects(store.call("createTask", { request: "Bad", criteria: "one", mutationId: "string" }), /criteria/);
+    assert.equal((await store.call("listTasks", {})).tasks.length, 1, "a rejected create leaves nothing behind");
+    const plain = await store.call("createTask", { request: "No criteria", mutationId: "plain" });
+    assert.deepEqual(plain.task.criteria, []);
+  } finally {
+    await store.close();
+    await fs.rm(context.directory, { recursive: true, force: true });
+  }
+});

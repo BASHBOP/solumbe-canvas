@@ -27,6 +27,13 @@ function text(value, max, label) {
   return value.trim();
 }
 
+/** @param {unknown} value @returns {string[]} */
+function criteriaList(value) {
+  if (!Array.isArray(value) || value.length > 30 || value.some((/** @type {unknown} */ item) => typeof item !== "string" || !item.trim() || item.length > 500))
+    fail("criteria must contain up to 30 descriptions of at most 500 characters each");
+  return /** @type {string[]} */ (value).map((item) => item.trim());
+}
+
 /** @template T @param {() => T} action @returns {T} */
 function transaction(action) {
   db.exec("BEGIN IMMEDIATE");
@@ -354,18 +361,20 @@ const methods = {
     return mutation({ ...input, operation: "createTask" }, () => {
       const request = text(input.request, 16000, "request");
       const title = text(input.title ?? request.split("\n")[0].slice(0, 100), 160, "title");
+      const criteria = input.criteria === undefined ? [] : criteriaList(input.criteria);
       const id = `task_${uuid()}`;
       const at = now();
-      db.prepare("INSERT INTO tasks (id, repository_id, title, request, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?)").run(
+      db.prepare("INSERT INTO tasks (id, repository_id, title, request, criteria, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)").run(
         id,
         repository.id,
         title,
         request,
+        JSON.stringify(criteria),
         at,
         at,
       );
       saveUserMessage(id, request, input.attachments);
-      event(id, null, "task-created", { title });
+      event(id, null, "task-created", criteria.length ? { title, criteria } : { title });
       return detail(id);
     });
   },
@@ -498,18 +507,10 @@ const methods = {
         db.prepare("UPDATE tasks SET archived_at=? WHERE id=?").run(input.archived ? now() : null, task.id);
       }
       if (input.criteria !== undefined) {
-        if (
-          !Array.isArray(input.criteria) ||
-          input.criteria.length > 30 ||
-          input.criteria.some((/** @type {unknown} */ item) => typeof item !== "string" || !item.trim() || item.length > 500)
-        )
-          fail("criteria must contain up to 30 descriptions of at most 500 characters each");
+        const criteria = criteriaList(input.criteria);
         if (task.blocked_reason?.startsWith("Decision needed: ")) fail("Answer the pending decision before changing criteria", 409);
         if (task.state === "running") fail("Wait for the active attempt before changing its acceptance criteria", 409);
-        db.prepare("UPDATE tasks SET criteria=?, revision=revision+1, state='draft', blocked_reason=NULL WHERE id=?").run(
-          JSON.stringify(input.criteria),
-          task.id,
-        );
+        db.prepare("UPDATE tasks SET criteria=?, revision=revision+1, state='draft', blocked_reason=NULL WHERE id=?").run(JSON.stringify(criteria), task.id);
       }
       db.prepare("UPDATE tasks SET version=version+1, updated_at=? WHERE id=?").run(now(), task.id);
       event(task.id, null, "task-updated", { title: input.title, archived: input.archived, criteria: input.criteria });

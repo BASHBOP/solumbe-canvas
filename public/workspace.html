@@ -281,6 +281,7 @@
             required
           ></textarea>
           <div id="composer-files" class="instruction-images" aria-label="Attached files" hidden></div>
+          <div id="composer-plan" class="composer-plan" hidden></div>
           <input id="file-input" type="file" multiple hidden />
           <div class="composer-foot">
             <button id="attach-file" class="subtle" type="button">Attach files</button>
@@ -424,9 +425,9 @@
         <button class="subtle" type="button" data-close="task-settings" aria-label="Close task settings">×</button>
       </header>
       <form id="task-settings-form" class="task-settings-form">
-        <label for="task-title-input">Title</label><input id="task-title-input" required maxlength="160" /><label for="task-criteria-input"
-          >Acceptance criteria <span class="quiet">One per line</span></label
-        ><textarea id="task-criteria-input" rows="4" maxlength="15000"></textarea><button class="primary" type="submit">Save task settings</button>
+        <label for="task-title-input">Title</label><input id="task-title-input" required maxlength="160" />
+        <p class="quiet">Edit acceptance criteria in the task's Context tab.</p>
+        <button class="primary" type="submit">Save task settings</button>
       </form>
       <button id="task-archive" class="subtle" type="button">Archive task</button>
       <p id="task-settings-error" class="error-message" role="alert"></p>
