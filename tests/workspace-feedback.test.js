@@ -157,3 +157,44 @@ test("task feedback survives slow responses, failures and navigation", { skip: p
     await server.close();
   }
 });
+
+test("a saved decision clears the question and stays dismissed after reload", { skip: process.env.CANVAS_BROWSER_TESTS !== "1" }, async () => {
+  const server = createCanvasServer({ repo: process.cwd(), offline: true, dataDir: null });
+  const { url } = await server.listen({ port: 0 });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const store = server.tasks;
+    const { task } = await store.call("createTask", { request: "Handle missing profiles", criteria: ["Handle missing profiles"], mutationId: "create" });
+    const taskId = task.id;
+    await store.call("beginRun", { taskId, version: task.version, runId: "run_ctx", purpose: "context", input: {}, mutationId: "ctx" });
+    const ready = await store.call("finishContext", { taskId, runId: "run_ctx", context: {} });
+    await store.call("beginRun", {
+      taskId,
+      version: ready.task.version,
+      runId: "run_edit",
+      purpose: "execution",
+      input: { decisionMode: "decision-first" },
+      mutationId: "edit",
+    });
+    await store.call("recordStage", {
+      eventId: "done",
+      stage: { id: "run_edit", stage: "agent", data: { phase: "done", result: "Decision needed: Should a missing user return 404?" } },
+    });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(url + "/?task=" + taskId);
+    const prompt = page.locator("#edit-question");
+    await prompt.getByText("Should a missing user return 404?").waitFor();
+    await page.locator("#request").fill("Return 404.");
+    await page.locator("#send").click();
+    await prompt.waitFor({ state: "hidden" });
+    const saved = await store.call("getTask", { taskId });
+    assert.ok(saved.messages.some((m) => m.runId === "run_edit" && m.body === "Return 404."));
+    await page.reload();
+    await page.getByRole("heading", { name: task.title, exact: true }).waitFor();
+    assert.equal(await prompt.isVisible(), false);
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+});
