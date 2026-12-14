@@ -7,6 +7,7 @@
 // a run id to that run's worktree itself. A path inside a root is checked after
 // symlinks are resolved, so a link cannot lead out of it, and `.git` is refused.
 
+import { createRepositoryMap } from "./repository-map.js";
 import { repositoryOverview } from "./repository-overview.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -191,6 +192,7 @@ export function createWorkspace(options) {
   }
 
   return {
+    map: createRepositoryMap(repo),
     async overview() {
       const entries = await fs.promises.readdir(repo, { withFileTypes: true });
       return repositoryOverview(

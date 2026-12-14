@@ -37,3 +37,14 @@ declare module "@bashbop/solumbe/src/lib/mcp.js" {
 declare module "@bashbop/solumbe/src/lib/context-engine.js" {
   export function generateContextPack(query: string, options?: Record<string, any>): { data: any };
 }
+
+declare module "@bashbop/solumbe/src/lib/code-map.js" {
+  export function generateCodeMapFromSources(
+    repo: string,
+    sources: { path: string; text: string }[],
+    options: { maxSymbols: number },
+  ): { files: { path: string; isVendor: boolean; imports: string[]; exports: string[]; symbols: { type: string; name: string; line: number }[] }[] };
+}
+declare module "@bashbop/solumbe/src/lib/dependency-graph.js" {
+  export function buildDependencyGraph(files: { path: string }[]): { importersByPath: Map<string, Map<string, string>> };
+}
