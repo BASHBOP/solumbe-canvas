@@ -216,6 +216,7 @@ function loadDetail(id, foreground = false) {
 }
 
 async function pick(id) {
+  overview.open = false;
   selectTask(id);
   pref.set("workspace-task", tasks.has(id) ? id : "");
   documentOpen = false;
@@ -708,6 +709,84 @@ function renderPrStatus(pr, taskId) {
     host.append(refresh);
   }
 }
+
+const overview = document.querySelector(".task-tools");
+const overviewContent = byId("task-overview-content");
+overview.addEventListener("toggle", async () => {
+  overviewContent.replaceChildren();
+  const run = currentRun();
+  if (!overview.open || !run || (run.task && !run.detail)) return;
+  const target = root(run);
+  const section = (heading) => {
+    const group = el("section");
+    group.append(el("h3", null, heading));
+    overviewContent.append(group);
+    return group;
+  };
+  const changes = section("Changes");
+  const loading = el("small", "quiet", "Loading changes…");
+  changes.append(loading);
+  const pr = run.detail?.linkedPr;
+  if (pr) {
+    const prs = section("Pull requests");
+    const link = el("a", "overview-row", "PR #" + pr.number);
+    link.href = pr.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const head = pr.publishedAtRefresh === pr.commit && pr.headRefOid;
+    link.append(el("small", "quiet", [prStatusLabel(pr), head && head.slice(0, 7)].filter(Boolean).join(" · ")));
+    prs.append(link);
+  }
+  const prepared = run.detail?.runs.findLast((attempt) => attempt.purpose === "context" && attempt.status === "succeeded");
+  const files = prepared?.context?.summary?.topFiles ?? [];
+  const attachments = run.detail?.attachments ?? [];
+  if (files.length || attachments.length) {
+    const sources = section("Sources");
+    for (const file of attachments) {
+      const link = el("a", "overview-row", file.name);
+      link.href = "/tasks/" + run.task.id + "/files/" + file.id;
+      link.download = file.name;
+      link.append(el("small", "quiet", "Attachment"));
+      sources.append(link);
+    }
+    for (const file of files.slice(0, 3)) {
+      const path = typeof file === "string" ? file : file.path;
+      if (path) sources.append(button(path, () => openDoc({ kind: "file", root: target, path }), "overview-row"));
+    }
+    if (files.length > 3) sources.append(button("View all in Context", () => setTab("context", true), "overview-more"));
+  }
+  try {
+    const diff = await api("/workspace/changes", { root: target });
+    if (!loading.isConnected) return;
+    const row = button("", () => setTab("changes", true), "overview-row");
+    const name = [health?.repo.split("/").pop(), diff.branch].filter(Boolean).join(" · ");
+    const label = el("span", "overview-branch", name);
+    label.title = name;
+    row.append(label);
+    if (diff.files.length && diff.files.every((file) => Number.isFinite(file.added) && Number.isFinite(file.deleted))) {
+      row.append(
+        el("span", "overview-added", "+" + diff.files.reduce((sum, file) => sum + file.added, 0).toLocaleString()),
+        el("span", "overview-removed", "−" + diff.files.reduce((sum, file) => sum + file.deleted, 0).toLocaleString()),
+      );
+    } else row.append(el("small", "quiet", diff.files.length ? diff.files.length + " changed files" : "No changes"));
+    loading.replaceWith(row);
+  } catch (problem) {
+    loading.textContent = "Changes unavailable · " + problem.message;
+  }
+});
+overview.addEventListener("click", (event) => {
+  if (event.target.closest("button, a")) overview.open = false;
+});
+document.addEventListener("pointerdown", (event) => {
+  if (overview.open && !overview.contains(event.target)) overview.open = false;
+});
+overview.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    overview.open = false;
+    overview.querySelector("summary").focus();
+    event.stopPropagation();
+  }
+});
 
 function activeAgentTask(run) {
   return run?.task?.state === "running" && Boolean(run.agent);
@@ -1637,6 +1716,7 @@ function details() {
 }
 
 function newRequest() {
+  overview.open = false;
   selectTask(null);
   restoringTask = false;
   pref.set("workspace-task", "");

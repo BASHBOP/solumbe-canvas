@@ -3216,3 +3216,75 @@ button.primary:hover:not(:disabled),
 .changes-heading {
   padding: 14px 0 4px;
 }
+
+.task-tools .view-tools {
+  grid-template-columns: minmax(0, 1fr);
+  width: min(350px, calc(100vw - 40px));
+  max-height: min(60vh, 480px);
+  overflow: auto;
+  padding: 4px 14px;
+}
+#task-overview-content section,
+.overview-tools {
+  padding: 9px 0;
+}
+#task-overview-content section + section,
+#task-overview-content:not(:empty) + .overview-tools {
+  border-top: 1px solid var(--border);
+}
+#task-overview-content h3 {
+  margin: 0 6px 4px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.overview-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.overview-row:hover {
+  background: var(--selection);
+}
+.overview-row small {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.overview-branch {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.overview-added,
+.overview-removed {
+  font: 12px var(--mono);
+}
+.overview-added {
+  color: var(--success);
+}
+.overview-removed {
+  color: var(--danger);
+}
+.overview-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.overview-tools button,
+.overview-more {
+  font-size: 12px;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
