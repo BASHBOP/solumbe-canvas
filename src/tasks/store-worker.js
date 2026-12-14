@@ -566,7 +566,8 @@ const methods = {
       if (task.archived_at || task.state === "running") fail("This task cannot start another attempt yet", 409);
       if (task.state === "blocked" && task.blocked_reason?.startsWith("Decision needed: ")) fail("Answer the pending decision in task instructions first", 409);
       if (!["context", "execution"].includes(input.purpose)) fail("Unknown attempt purpose");
-      if (input.purpose === "execution" && !JSON.parse(task.criteria).length) fail("Define acceptance criteria before starting an agent", 409);
+      if (input.purpose === "execution" && !input.input?.fromComposer && !JSON.parse(task.criteria).length)
+        fail("Define acceptance criteria before starting an agent", 409);
       if (input.purpose === "execution" && task.state !== "ready") fail("Prepare current context before starting an agent", 409);
       const attempt = Number(db.prepare("SELECT COALESCE(MAX(attempt), 0)+1 AS next FROM runs WHERE task_id=?").get(task.id)?.next);
       db.prepare("INSERT INTO runs (id, task_id, attempt, purpose, status, owner, input, created_at) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)").run(
@@ -646,6 +647,14 @@ const methods = {
       changeState(task.id, state, input.error ?? null);
       event(task.id, run.id, "context-finished", { ready: state === "ready", error: input.error ?? null });
       return detail(task.id);
+    });
+  },
+  composerLaunchFailed(input) {
+    return transaction(() => {
+      const task = taskRow(input.taskId);
+      if (task.version !== input.version || task.state !== "ready") return;
+      changeState(task.id, "blocked", input.error);
+      event(task.id, null, "launch-failed", { error: input.error });
     });
   },
   failRun(input) {

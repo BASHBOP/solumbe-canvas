@@ -48,6 +48,43 @@ async function waitForPreparation(read) {
   return detail;
 }
 
+test("one composer submission prepares context and launches Codex only once across retries", async () => {
+  const launches = [];
+  const server = createCanvasServer({
+    repo,
+    offline: true,
+    agentManager: {
+      ...fixtureManager(),
+      status: () => ({ enabled: true, available: { codex: true } }),
+      launch: async (input) => {
+        launches.push(input);
+        return { ok: true };
+      },
+    },
+  });
+  try {
+    const { url } = await server.listen({ port: 0 });
+    const body = { request: "Describe the session middleware", prepare: true, startCodex: true, mutationId: "composer-once" };
+    const first = await request(url, "/tasks", body);
+    assert.equal(first.status, 200);
+    const deadline = Date.now() + 60000;
+    while (!launches.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+    const replay = await request(url, "/tasks", body);
+    assert.equal(replay.body.task.id, first.body.task.id);
+    assert.deepEqual(
+      launches.map((launch) => launch.agent),
+      ["codex"],
+    );
+    assert.deepEqual(
+      replay.body.runs.map((run) => run.purpose),
+      ["context", "execution"],
+    );
+    assert.equal(replay.body.runs[0].status, "succeeded");
+  } finally {
+    await server.close();
+  }
+});
+
 test("task APIs persist context and conversation across server restart and reject cross-site or stale mutations", async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-task-server-"));
   let server = createCanvasServer({ repo, dataDir, agentManager: fixtureManager() });

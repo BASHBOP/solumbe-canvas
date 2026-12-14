@@ -87,12 +87,12 @@ Open **Reports** in the status bar to review Bouncer compliance controls and AIG
 - **Settings** offers System, Light, and Dark appearance, applied before first paint. **Search** (`⌘K` / `Ctrl+K`) finds requests and commands.
 - **Help** covers the task workflow, reports, shortcuts, and FAQ. Its feedback form can copy or download Markdown or open a GitHub issue draft.
 - **Details** holds stage records and measured usage. The original pipeline dashboard is available at `/diagnostics` for deeper inspection.
-- The file viewer is read-only. Starting an agent is a separate explicit action. An agent finishing does not establish that project checks passed or that its change was accepted.
+- The file viewer is read-only. An agent finishing does not establish that project checks passed or that its change was accepted.
 - Tasks retain instructions, acceptance criteria, attempts, and results across restarts. Follow-ups use the saved task worktree. Task settings lets you rename, archive, and restore tasks. Host observations stay under Unassigned activity.
 
 ### Saved tasks
 
-Describe the task and choose **Start task**. Solumbe prepares context and lists the relevant files in Activity. To run an agent, set its success criteria and explicitly start it. Reopening Solumbe IDE restores the selected task and tab. [First task](docs/screenshots/first-task-light.png) · [Prepared context](docs/screenshots/task-context-dark.png) · [Review and checks](docs/screenshots/task-review-dark.png)
+Describe the task, add any success criteria, and choose **Start with Codex**. Solumbe prepares context and starts Codex in the task worktree. Choose **Prepare only** to inspect the context before selecting an agent. When Codex is unavailable, **Start task** prepares context. Reopening Solumbe IDE restores the selected task and tab. [First task](docs/screenshots/first-task-light.png) · [Prepared context](docs/screenshots/task-context-dark.png) · [Review and checks](docs/screenshots/task-review-dark.png)
 
 New tasks prepare context in an isolated worktree at the fetched remote default branch. Set `git config solumbe.baseRemote upstream` or `git config solumbe.baseBranch develop` to override the defaults. The task header records the remote, branch and starting commit. Follow-ups continue in that worktree.
 

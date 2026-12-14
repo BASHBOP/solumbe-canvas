@@ -119,14 +119,16 @@ export function createTaskService(options) {
   }
 
   /** @param {any} body */
-  async function prepare(body) {
+  async function prepare(body, startCodex = false) {
     if (stopping) throw Object.assign(new Error("The task service is stopping"), { status: 503 });
     if (jobs.size >= 2) throw Object.assign(new Error("Two tasks are already preparing context. Try again when one finishes."), { status: 429 });
+    if (startCodex && !options.agents()?.status().available?.codex)
+      throw Object.assign(new Error("Codex is unavailable. Check the Codex CLI in Settings."), { status: 409 });
     const id = runId(body, "context");
     const before = await call("getTask", body);
     const request = requestFor(before);
 
-    const queued = await call("beginRun", { ...body, runId: id, purpose: "context", input: { request, online } });
+    const queued = await call("beginRun", { ...body, runId: id, purpose: "context", input: { request, online, ...(startCodex && { launchAgent: "codex" }) } });
     if (queued.replayed) return queued;
     owned.add(id);
     const job = (async () => {
@@ -143,7 +145,7 @@ export function createTaskService(options) {
         await writes.get(id);
         const route = result.events.find((stage) => stage.stage === "route");
         const context = result.events.find((stage) => stage.stage === "context");
-        await call("finishContext", {
+        const finished = await call("finishContext", {
           taskId: body.taskId,
           runId: id,
           context: { pick: route?.data.agent ?? null, summary: context?.data ?? {}, request, snapshot, commands },
@@ -153,6 +155,17 @@ export function createTaskService(options) {
               ? "Repository inputs changed during analysis. Prepare context again."
               : null,
         });
+        if (startCodex && finished.task.state === "ready") {
+          try {
+            await launch({ taskId: body.taskId, version: finished.task.version, mutationId: "launch-" + id, agent: "codex", decisionMode: "ask" }, true);
+          } catch (error) {
+            await call("composerLaunchFailed", {
+              taskId: body.taskId,
+              version: finished.task.version,
+              error: String(/** @type {Error} */ (error).message ?? error),
+            });
+          }
+        }
       } catch (error) {
         if (!failure) await call("failRun", { taskId: body.taskId, runId: id, error: String(/** @type {Error} */ (error).message ?? error) });
       }
@@ -162,7 +175,7 @@ export function createTaskService(options) {
   }
 
   /** @param {any} body */
-  async function launch(body) {
+  async function launch(body, fromComposer = false) {
     if (stopping) throw Object.assign(new Error("The task service is stopping"), { status: 503 });
     const agents = options.agents();
     if (!agents) throw Object.assign(new Error("Agent launching is disabled. Start Canvas with --agents."), { status: 403 });
@@ -185,7 +198,14 @@ export function createTaskService(options) {
       ...body,
       runId: id,
       purpose: "execution",
-      input: { request: requestFor(detail), agent, context, decisionMode, ...(question && { decisionRunId: answer.runId }) },
+      input: {
+        request: requestFor(detail),
+        agent,
+        context,
+        decisionMode,
+        ...(fromComposer && { fromComposer: true }),
+        ...(question && { decisionRunId: answer.runId }),
+      },
     });
     if (queued.replayed) return queued;
     owned.add(id);
@@ -367,7 +387,7 @@ export function createTaskService(options) {
       const saved = await call("getTask", { taskId });
       if (saved.runs.length || saved.task.version !== created.task.version) return saved;
       try {
-        return await prepare({ taskId, version: created.task.version, mutationId: `initial-${taskId}` });
+        return await prepare({ taskId, version: created.task.version, mutationId: `initial-${taskId}` }, body.startCodex === true);
       } catch (problem) {
         return { ...(await call("getTask", { taskId })), preparationError: String(/** @type {Error} */ (problem).message) };
       }

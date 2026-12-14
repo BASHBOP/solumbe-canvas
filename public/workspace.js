@@ -1471,9 +1471,13 @@ function render() {
   if (input.readOnly !== Boolean(saving)) input.readOnly = Boolean(saving);
   composer.setAttribute("aria-busy", String(Boolean(saving)));
   const awaitingDecision = run?.task?.blockedReason?.startsWith("Decision needed: ");
-  byId("send-label").textContent = saving ?? (awaitingDecision ? "Save answer" : run?.task ? "Add instructions" : "Start task");
+  const quick = byId("start-codex");
+  quick.hidden = Boolean(run) || !health?.agents?.enabled || !health.agents.available?.codex;
+  quick.disabled = byId("send").disabled;
+  byId("send").setAttribute("aria-keyshortcuts", quick.hidden ? "Meta+Enter Control+Enter" : "");
+  byId("send-label").textContent = saving ?? (awaitingDecision ? "Save answer" : run?.task ? "Add instructions" : quick.hidden ? "Start task" : "Prepare only");
   composer.classList.toggle("follow-up", Boolean(run?.task));
-  byId("send").classList.toggle("primary", !run?.task);
+  byId("send").classList.toggle("primary", !run?.task && quick.hidden);
   byId("composer-caption").textContent = run?.task
     ? run.task.state === "running"
       ? "Saved for the next attempt"
@@ -1725,6 +1729,11 @@ function renderComposerFiles() {
     remove.disabled = savingInstructions.has(selected);
     if (fileFormat(image.file.name)?.reader === "image") figure.append(preview);
     figure.append(el("span", null, fileLabel(image.file.name, image.file.size)), remove);
+    if (!byId("start-codex").hidden) {
+      const format = fileFormat(image.file.name);
+      const sharing = format?.reader === "image" ? (format.native?.includes("codex") ? "original image" : "skipped") : "text if readable";
+      figure.append(el("small", null, "Codex · " + sharing));
+    }
     previews.append(figure);
   }
 }
@@ -1806,6 +1815,7 @@ byId("ask").addEventListener("submit", async (event) => {
   const input = byId("request");
   const text = input.value.trim();
   if (!text || byId("send").disabled) return;
+  const startCodex = event.submitter === byId("start-codex");
   const taskKey = selected;
   const images = draftFiles.get(taskKey) ?? [];
   const current = currentRun();
@@ -1831,7 +1841,14 @@ byId("ask").addEventListener("submit", async (event) => {
       ]
         .filter(Boolean)
         .join("\n\n");
-      saved = await post("/tasks", { request, criteria, attachments, prepare: true, mutationId: window.crypto.randomUUID() });
+      saved = await post("/tasks", {
+        request,
+        criteria,
+        attachments,
+        prepare: true,
+        ...(startCodex && { startCodex }),
+        mutationId: window.crypto.randomUUID(),
+      });
       tasks.set(saved.task.id, saved.task);
       plan.reset();
     }
@@ -2073,7 +2090,7 @@ document.addEventListener("keydown", (event) => {
   if (!modifier || event.altKey || document.querySelector("dialog[open]")) return;
   if (event.key === "Enter" && byId("ask").contains(event.target) && !event.isComposing && !event.shiftKey) {
     event.preventDefault();
-    byId("ask").requestSubmit();
+    byId("ask").requestSubmit(byId("start-codex").hidden ? byId("send") : byId("start-codex"));
   }
   if (event.key.toLowerCase() === "k") {
     event.preventDefault();
@@ -2158,6 +2175,7 @@ async function refreshHealth() {
     byId("storage-backup").disabled = !storage.durable || !storage.healthy;
     byId("storage-export").disabled = !storage.durable || !storage.healthy;
     if (currentRun()) renderHeader(currentRun());
+    else if (byId("start-codex").hidden === Boolean(health.agents?.enabled && health.agents.available?.codex)) render();
   } catch {
     byId("connection").textContent = "Disconnected · Reconnecting";
   }
