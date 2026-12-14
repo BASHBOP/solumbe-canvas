@@ -177,11 +177,11 @@ export function prIdentity(url) {
 /** @param {string} url */
 export async function readPrState(url) {
   const { repository, number } = prIdentity(url);
-  const { stdout } = await exec("gh", ["pr", "view", String(number), "--repo", repository, "--json", "state,isDraft,mergedAt"], {
+  const { stdout } = await exec("gh", ["pr", "view", String(number), "--repo", repository, "--json", "state,isDraft,mergedAt,headRefOid"], {
     timeout: 15000,
     env: { ...process.env, GH_PROMPT_DISABLED: "1" },
   });
-  const { state, isDraft, mergedAt } = JSON.parse(stdout);
+  const { state, isDraft, mergedAt, headRefOid } = JSON.parse(stdout);
   if (!["OPEN", "CLOSED", "MERGED"].includes(state)) throw new Error("GitHub returned an unknown PR state.");
   return {
     repository,
@@ -189,6 +189,7 @@ export async function readPrState(url) {
     state,
     isDraft: state === "OPEN" && isDraft === true,
     mergedAt: state === "MERGED" ? mergedAt : null,
+    headRefOid: /^[a-f0-9]{40}$/i.test(headRefOid) ? headRefOid : null,
     checkedAt: new Date().toISOString(),
   };
 }

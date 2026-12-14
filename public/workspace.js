@@ -692,7 +692,20 @@ function renderPrStatus(pr, taskId) {
     link.href = pr.url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    host.append(el("span", "", label.join(" · ")), link, refresh);
+    host.append(el("span", "", label.join(" · ")), link);
+    const head = pr.publishedAtRefresh === pr.commit && pr.headRefOid;
+    const sha = head || pr.commit;
+    if (/^[a-f0-9]{40}$/i.test(sha)) {
+      const description = head ? "PR head" : "Published";
+      const commit = el("a", "pr-commit", description + " " + sha.slice(0, 7));
+      commit.href = pr.url + "/commits/" + sha;
+      commit.target = "_blank";
+      commit.rel = "noopener noreferrer";
+      commit.title = description + " " + sha;
+      host.append(commit);
+      if (head && pr.commit && head !== pr.commit) host.append(el("small", null, "Task published " + pr.commit.slice(0, 7)));
+    }
+    host.append(refresh);
   }
 }
 

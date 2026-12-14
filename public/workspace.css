@@ -1753,6 +1753,11 @@ dialog::backdrop {
   color: var(--on-accent);
   text-decoration: none;
 }
+.pr-commit {
+  font: 12px var(--mono, monospace);
+  color: inherit;
+  white-space: nowrap;
+}
 .task-progress small,
 .task-progress strong {
   display: block;

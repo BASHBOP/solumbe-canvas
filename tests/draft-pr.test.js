@@ -115,7 +115,7 @@ esac
       if (!state) return fs.rm(path.join(tmp, "status"), { force: true });
       await fs.writeFile(
         path.join(tmp, "status"),
-        JSON.stringify({ state, isDraft: state === "OPEN", mergedAt: state === "MERGED" ? "2026-01-01T10:00:00Z" : null }),
+        JSON.stringify({ state, headRefOid: saved.draftPr.commit, isDraft: state === "OPEN", mergedAt: state === "MERGED" ? "2026-01-01T10:00:00Z" : null }),
       );
     };
     const approve = () => post("messages", { body: "Ok approved now open PR" });
@@ -137,11 +137,13 @@ esac
       await updateStatus(state);
       const confirmed = (await (await post("pr-status", {})).json()).linkedPr;
       assert.equal(confirmed.state, state);
+      assert.equal(confirmed.headRefOid, saved.draftPr.commit);
       assert.equal(Boolean(confirmed.mergedAt), state === "MERGED");
       await updateStatus(null);
       const failed = (await (await post("pr-status", {})).json()).linkedPr;
       assert.equal(failed.state, state);
       assert.equal(failed.checkedAt, confirmed.checkedAt);
+      assert.equal(failed.headRefOid, confirmed.headRefOid);
       assert.ok(failed.error);
     }
     assert.equal(saved.task.state, "review");

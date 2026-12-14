@@ -410,7 +410,7 @@ export function createTaskService(options) {
       const attemptedAt = new Date().toISOString();
       let status;
       try {
-        status = await readPrState(url);
+        status = { ...(await readPrState(url)), publishedAtRefresh: detail.linkedPr.commit };
       } catch (error) {
         status = { error: /** @type {Error} */ (error).message };
       }

@@ -424,6 +424,8 @@ const methods = {
         isDraft: prior.isDraft,
         mergedAt: prior.mergedAt,
         checkedAt: prior.checkedAt,
+        headRefOid: prior.headRefOid,
+        publishedAtRefresh: prior.publishedAtRefresh,
         error: null,
         ...input.status,
       });
