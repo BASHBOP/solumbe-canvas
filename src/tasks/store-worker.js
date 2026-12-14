@@ -1,3 +1,4 @@
+import { requestsDraftPr } from "../../public/pr-criterion.js";
 import { validateAttachments } from "./attachments.js";
 import { fileLimit } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
@@ -206,6 +207,20 @@ function detail(taskId) {
     base: JSON.parse(
       String(db.prepare("SELECT payload FROM events WHERE task_id=? AND type='task-base' ORDER BY sequence LIMIT 1").get(taskId)?.payload ?? "null"),
     ),
+    criterionLinks: JSON.parse(
+      String(
+        db
+          .prepare("SELECT payload FROM events WHERE task_id=? AND run_id=? AND type='criterion-links' ORDER BY sequence DESC LIMIT 1")
+          .get(taskId, latest?.id ?? null)?.payload ?? "{}",
+      ),
+    ),
+    draftError: JSON.parse(
+      String(
+        db
+          .prepare("SELECT payload FROM events WHERE task_id=? AND run_id=? AND type IN ('draft-pr-failed','draft-pr-opened') ORDER BY sequence DESC LIMIT 1")
+          .get(taskId, latest?.id ?? null)?.payload ?? "{}",
+      ),
+    ).error,
     canOpenDraft,
     draftPr,
     linkedPr,
@@ -418,10 +433,19 @@ const methods = {
   recordBase(input) {
     event(input.taskId, input.runId, "task-base", input.base);
   },
+  recordDraftFailure(input) {
+    event(input.taskId, input.runId, "draft-pr-failed", { error: input.error });
+  },
   recordDraft(input) {
     return transaction(() => {
       const saved = detail(input.taskId);
-      if (saved.draftPr?.url === input.draft.url && saved.draftPr?.commit === input.draft.commit) return saved;
+      if (
+        saved.draftPr?.url === input.draft.url &&
+        saved.draftPr?.commit === input.draft.commit &&
+        saved.draftPr?.fingerprint === input.draft.fingerprint &&
+        !saved.draftError
+      )
+        return saved;
       event(input.taskId, input.runId, "draft-pr-opened", input.draft);
       return detail(input.taskId);
     });
@@ -602,7 +626,7 @@ const methods = {
         } else db.prepare("UPDATE runs SET status='running', outcome=? WHERE id=?").run(JSON.stringify(stage.data), run.id);
       } else if (stage.stage === "received") db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);
       const position = event(run.task_id, run.id, "stage", stage, input.eventId);
-      return { cursor: position };
+      return { cursor: position, reviewTaskId: stage.stage === "agent" && stage.data.phase === "done" ? run.task_id : null };
     });
   },
   finishContext(input) {
@@ -636,6 +660,26 @@ const methods = {
       );
       changeState(task.id, "blocked", String(input.error));
       event(task.id, input.runId, "attempt-failed", { error: input.error });
+      return detail(task.id);
+    });
+  },
+  linkCriterion(input) {
+    return mutation({ ...input, operation: "linkCriterion" }, () => {
+      const task = editable(input);
+      const saved = detail(task.id);
+      const run = saved.runs.at(-1);
+      if (task.archived_at || task.state !== "review" || run?.purpose !== "execution" || input.runId !== run.id)
+        return fail("Refresh the current review before linking evidence.", 409);
+      const { criterion, commandIndex } = input;
+      if (!Number.isInteger(criterion) || criterion < 0 || criterion >= saved.task.criteria.length) fail("Unknown acceptance criterion.");
+      const commands = run.input.context?.commands ?? [];
+      if (commandIndex !== null && (!Number.isInteger(commandIndex) || commandIndex < 0 || commandIndex >= commands.length))
+        fail("Choose a captured project check.");
+      const links = saved.criterionLinks;
+      if (commandIndex === null) delete links[criterion];
+      else links[criterion] = commandIndex;
+      event(task.id, input.runId, "criterion-links", links);
+      changeState(task.id, task.state);
       return detail(task.id);
     });
   },
@@ -684,6 +728,8 @@ const methods = {
           fail("Prepare current analysis before accepting", 409);
         changeState(task.id, "done");
       } else if (input.action === "accept" && task.state === "review") {
+        if (JSON.parse(task.criteria).some(requestsDraftPr) && detail(task.id).draftPr?.fingerprint !== input.digest)
+          fail("Publish the current changes to the task’s draft PR before accepting.", 409);
         const check = db.prepare("SELECT * FROM checks WHERE task_id=? ORDER BY rowid DESC LIMIT 1").get(task.id);
         if (
           !check ||

@@ -1,3 +1,4 @@
+import { requestsDraftPr } from "../../public/pr-criterion.js";
 import { handoffMode } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 
@@ -40,6 +41,17 @@ export function createTaskService(options) {
     try {
       const result = await (await storePromise).call(method, input);
       if (result?.base?.workspaceId) contextTrees.set(result.base.workspaceId, result.base.worktree);
+      if (method === "recordStage" && result.reviewTaskId) {
+        const detail = await (await storePromise).call("getTask", { taskId: result.reviewTaskId });
+        if (detail.task.state === "review" && detail.runs.at(-1)?.id === input.stage.id && detail.task.criteria.some(requestsDraftPr)) {
+          const body = { taskId: detail.task.id, version: detail.task.version };
+          track(
+            draftPr(body).catch(async (error) => {
+              await call("recordDraftFailure", { ...body, runId: input.stage.id, error: String(error.message ?? error) });
+            }),
+          );
+        }
+      }
       return result;
     } catch (error) {
       const problem = /** @type {any} */ (error);
@@ -55,8 +67,7 @@ export function createTaskService(options) {
     const eventId = crypto.randomUUID();
     const previous = writes.get(stage.id) ?? Promise.resolve();
     const write = previous.then(async () => {
-      const store = await storePromise;
-      await store.call("recordStage", { stage, eventId });
+      await call("recordStage", { stage, eventId });
       options.bus.publish(stage);
     });
     write.catch((error) => {
@@ -191,6 +202,7 @@ export function createTaskService(options) {
         baseCommit: context.snapshot.head,
         request: [
           requestFor(detail),
+          detail.task.criteria.some(requestsDraftPr) && "Solumbe will publish this task to its draft PR after checks. Leave GitHub publication to the IDE.",
           question && "Recorded human decision:\nQuestion: " + question + "\nAnswer: " + answer.body,
           decisionMode &&
             [
@@ -304,8 +316,9 @@ export function createTaskService(options) {
       const run = detail.runs.at(-1);
       if (detail.task.version !== body.version || !detail.canOpenDraft)
         throw Object.assign(new Error("Refresh and approve a completed task worktree."), { status: 409 });
-      if (detail.draftPr) return detail;
+
       const workspace = taskWorkspace(detail);
+      if (detail.draftPr?.fingerprint === (await fingerprint(workspace.repo)).digest) return detail;
       const draft = await publishDraft(workspace.repo, detail, workspace.workspaceId, async () => {
         guard?.();
         if ((await call("getTask", body)).task.version !== body.version) throw new Error("Task changed. Review it again.");
@@ -321,12 +334,16 @@ export function createTaskService(options) {
     const detail = await call("getTask", input);
     const check = detail.checks.at(-1);
     const execution = detail.runs.at(-1);
-    if (!check || !execution?.outcome?.worktree || execution.purpose !== "execution" || check.run_id !== execution.id) return detail;
+    if ((!check && !detail.draftPr) || !execution?.outcome?.worktree || execution.purpose !== "execution") return detail;
     try {
       const workspace = taskWorkspace(detail);
       if (!workspace.workspaceId) return detail;
       const snapshot = await fingerprint(workspace.repo);
-      return { ...detail, checkFreshness: check.fingerprint === snapshot.digest ? "current" : "stale" };
+      return {
+        ...detail,
+        draftCurrent: Boolean(detail.draftPr && detail.draftPr.fingerprint === snapshot.digest),
+        checkFreshness: check?.run_id === execution.id && check.fingerprint === snapshot.digest ? "current" : "stale",
+      };
     } catch {
       return { ...detail, checkFreshness: "unavailable" };
     }

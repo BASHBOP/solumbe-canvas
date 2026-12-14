@@ -216,11 +216,6 @@
             <button type="button" data-speak="edit-question-text">Listen to question</button>
             <button id="edit-answer" type="button">Write your answer</button>
           </section>
-          <details id="review-detail" hidden>
-            <summary>Review evidence</summary>
-            <p id="review-statuses" hidden></p>
-            <section id="review-evidence" aria-label="Review evidence" hidden></section>
-          </details>
           <section id="task-progress" class="task-progress" hidden>
             <div class="progress-copy">
               <small id="progress-phase"></small>
@@ -246,6 +241,11 @@
             <button id="inline-doc-back" class="subtle back" type="button" aria-keyshortcuts="Escape">← Back</button>
             <div id="inline-doc-content"></div>
           </section>
+          <details id="review-detail" hidden>
+            <summary>Task summary and release status</summary>
+            <p id="review-statuses" hidden></p>
+            <section id="review-evidence" aria-label="Review evidence" hidden></section>
+          </details>
           <details id="task-usage" class="output-details" hidden>
             <summary>Task usage</summary>
             <dl id="usage-values"></dl>

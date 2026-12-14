@@ -83,6 +83,7 @@ export async function openPrBrowser(url) {
       await (await popup).waitForLoadState();
       assert.equal(context.pages().length, 2);
       assert.equal(submissions, before);
+      await page.locator("#review-detail > summary").click();
       for (const [state, label] of [
         ["MERGED", "GitHub · Merged"],
         ["OPEN", "GitHub · Open (Draft)"],

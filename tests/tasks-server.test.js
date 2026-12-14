@@ -350,7 +350,15 @@ test("acceptance requires a real passing check on the current task content and r
     let detail = await server.tasks.call("getTask", { taskId });
     const action = (name, id) => request(url, `${endpoint}/${name}`, { version: detail.task.version, mutationId: id });
     assert.equal((await action("accept", "early")).status, 409);
+    const link = { version: detail.task.version, runId: "agent", criterion: 0, commandIndex: 0, mutationId: "link" };
+    assert.equal((await request(url, endpoint + "/criterion-link", { ...link, commandIndex: 4 })).status, 400);
+    assert.equal((await request(url, endpoint + "/criterion-link", { ...link, runId: "context" })).status, 409);
+    detail = (await request(url, endpoint + "/criterion-link", link)).body;
+    assert.deepEqual(detail.criterionLinks, { 0: 0 });
+    assert.equal((await request(url, endpoint + "/criterion-link", link)).body.replayed, true);
+    assert.equal((await action("accept", "link-alone")).status, 409);
     detail = (await action("validate", "check")).body;
+    assert.deepEqual(detail.criterionLinks, { 0: 0 });
     assert.equal(detail.checks.at(-1).verdict, "passed");
     assert.equal(detail.checks.at(-1).evidence.results[0].output, "verified");
     await fs.writeFile(path.join(checkout, "notes.txt"), "a");

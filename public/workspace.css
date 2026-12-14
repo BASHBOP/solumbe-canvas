@@ -3091,3 +3091,101 @@ button.primary:hover:not(:disabled),
     animation: context-appear 180ms ease-out;
   }
 }
+
+.criterion-review {
+  border-block: 1px solid var(--border);
+}
+.criterion-review header,
+.criterion-review summary {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.criterion-review header {
+  justify-content: space-between;
+  padding: 12px 0;
+}
+.criterion-review h3,
+.changes-heading {
+  font-size: 15px;
+  margin: 0;
+}
+.criterion-review details {
+  border-top: 1px solid var(--border);
+}
+.criterion-review summary {
+  cursor: pointer;
+  padding: 12px 0;
+  flex-wrap: nowrap;
+}
+.criterion-review summary::before {
+  content: "▸";
+  color: var(--muted);
+}
+.criterion-review details[open] summary::before {
+  content: "▾";
+}
+.criterion-review summary strong {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.criterion-check {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 10px;
+  max-width: 55%;
+}
+.criterion-check code {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 650px) {
+  .criterion-review summary {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 4px 8px;
+  }
+  .criterion-check {
+    grid-column: 2;
+    justify-content: flex-start;
+    max-width: none;
+  }
+}
+.criterion-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.criterion-status[data-status="Passed"] {
+  color: var(--success, #247444);
+}
+.criterion-status[data-status="Failed"] {
+  color: var(--danger, #b63038);
+}
+.criterion-body {
+  border-left: 2px solid var(--border);
+  padding: 0 10px;
+  margin: 0 0 14px 16px;
+  overflow-wrap: anywhere;
+}
+.criterion-body select {
+  max-width: 100%;
+}
+.criterion-body pre,
+.project-results pre {
+  max-height: 13em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.criterion-body label {
+  display: block;
+  margin-top: 8px;
+}
+.changes-heading {
+  padding: 14px 0 4px;
+}

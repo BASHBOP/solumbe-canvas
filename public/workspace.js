@@ -1,3 +1,4 @@
+import { requestsDraftPr } from "/pr-criterion.js";
 import { setupSpeech } from "/speech.js";
 import { createEditView } from "/edit-view.js";
 import { drawPipeline } from "/pipeline-wave.js";
@@ -424,7 +425,7 @@ async function taskAction(action, values = {}, method = "POST", task = currentRu
   if (!task || pendingActions.has(task.id)) return;
   const taskId = task.id;
   if (action === "draft-pr") {
-    if (publishingTasks.has(taskId) || currentRun()?.detail?.draftPr) return;
+    if (publishingTasks.has(taskId)) return;
     publishingTasks.add(taskId);
   }
   pendingActions.set(taskId, action);
@@ -775,23 +776,30 @@ function renderHeader(run) {
     } else if (task.state === "running" && run.agent) actions.append(button("Cancel", () => runTaskAction("cancel")));
     else if (!task.archivedAt && task.state === "review" && tab === "changes") {
       const passed = checkEvidence(run.detail).passed;
+      const needsPublish = passed && task.criteria.some(requestsDraftPr) && !run.detail.draftCurrent;
       actions.append(
         button(
-          pending === "validate" || pending === "draft-pr" ? "Running checks…" : passed ? "Accept changes" : "Run checks",
+          pending === "validate" || pending === "draft-pr"
+            ? "Running checks…"
+            : needsPublish
+              ? "Awaiting PR handoff"
+              : passed
+                ? "Accept changes"
+                : "Run checks",
           () => runTaskAction(passed ? "accept" : "validate"),
           "primary",
         ),
       );
+      if (needsPublish) actions.lastElementChild.disabled = true;
     } else if (!task.archivedAt && task.state === "done") actions.append(button("Reopen task", () => runTaskAction("reopen")));
     else if (task.state === "review") actions.append(button("Review changes", () => setTab("changes"), "primary"));
     else if (!task.archivedAt && task.state === "ready" && !run.detail.runs.some((item) => item.purpose === "execution"))
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
     for (const node of actions.querySelectorAll("button")) node.disabled ||= (busyTask && task.state !== "running") || storage?.healthy === false;
-    if (run.detail?.canOpenDraft && !run.detail.draftPr) {
-      actions.querySelector("button.primary")?.classList.remove("primary");
+    if (run.detail?.canOpenDraft && !run.detail.draftCurrent && !["CLOSED", "MERGED"].includes(run.detail.linkedPr?.state)) {
       const pending = publishingTasks.has(task.id);
-      const create = button(pending ? "Opening PR…" : "Open PR", () => runTaskAction("draft-pr"), "primary");
+      const create = button(pending ? "Opening PR…" : run.detail.linkedPr ? "Update PR" : "Open PR", () => runTaskAction("draft-pr"), "subtle");
       create.disabled = pending || busyTask || storage?.healthy === false;
       actions.append(create);
     }
@@ -1202,6 +1210,115 @@ function renderContext(run) {
   }
 }
 
+function renderCriterionReview(run, panel, rows, check) {
+  const group = el("section", "criterion-review");
+  const header = el("header");
+  const criteria = run.task.criteria;
+  const links = run.detail.criterionLinks ?? {};
+  const covered = criteria.filter((criterion, index) =>
+    requestsDraftPr(criterion) ? run.detail.draftCurrent : rows[links[index]]?.status === "Passed",
+  ).length;
+  header.append(
+    el("h3", null, "Acceptance criteria"),
+    el("span", "quiet", covered + " of " + criteria.length + (criteria.some(requestsDraftPr) ? " with current evidence" : " with a passing check")),
+  );
+  group.append(header);
+  for (const [index, criterion] of criteria.entries()) {
+    if (requestsDraftPr(criterion)) {
+      const item = el("details");
+      const title = el("summary");
+      title.append(
+        el("strong", null, criterion),
+        el(
+          "span",
+          "criterion-status",
+          run.detail.draftCurrent ? "Published to PR #" + run.detail.draftPr.number : run.detail.draftError ? "Publication failed" : "Awaiting publication",
+        ),
+      );
+      item.append(
+        title,
+        el(
+          "p",
+          "criterion-body",
+          run.detail.draftError || run.detail.linkedPr?.url || "Solumbe opens a draft after the execution succeeds and publication checks pass.",
+        ),
+      );
+      group.append(item);
+      continue;
+    }
+    const linked = links[index];
+    const row = rows[linked];
+    const status = row?.status ?? "Needs verification";
+    const item = el("details");
+    item.dataset.criterion = String(index);
+    const title = el("summary");
+    const badge = el("span", "criterion-status", status === "Passed" ? "Check passed" : status);
+    badge.dataset.status = status;
+    const evidence = el("span", "criterion-check");
+    if (row) evidence.append(el("code", null, row.command));
+    evidence.append(badge);
+    title.append(el("strong", null, criterion), evidence);
+    item.append(title);
+    const body = el("div", "criterion-body");
+    if (row) {
+      const result = check?.evidence?.results?.[linked];
+      if (
+        result &&
+        check.run_id === run.detail.runs.at(-1)?.id &&
+        JSON.stringify(result.command) === JSON.stringify(run.detail.runs.at(-1)?.input.context?.commands?.[linked])
+      ) {
+        body.append(
+          el(
+            "p",
+            "quiet",
+            [
+              check.created_at && new Date(check.created_at).toLocaleString(),
+              "Exit " + (result.exitCode ?? "unknown"),
+              check.fingerprint && "Snapshot " + check.fingerprint.slice(0, 12),
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+        );
+        if (result.output) body.append(el("pre", null, result.output));
+      }
+    } else body.append(el("p", "quiet", "No project check linked to this criterion."));
+    if (rows.length && run.task.state === "review" && !run.task.archivedAt) {
+      const label = el("label", null, "Linked check ");
+      const select = el("select");
+      const empty = el("option", null, "Choose a check…");
+      empty.value = "";
+      select.append(empty);
+      rows.forEach((r, n) => {
+        const option = el("option", null, r.command);
+        option.value = String(n);
+        select.append(option);
+      });
+      select.value = linked == null ? "" : String(linked);
+      select.onchange = () => {
+        select.disabled = true;
+        taskAction(
+          "criterion-link",
+          { runId: run.detail.runs.at(-1).id, criterion: index, commandIndex: select.value === "" ? null : Number(select.value) },
+          "POST",
+          run.task,
+        )
+          .catch(() => {
+            select.value = linked == null ? "" : String(linked);
+          })
+          .finally(() => {
+            select.disabled = false;
+          });
+      };
+      label.append(select);
+      body.append(label);
+    }
+    item.append(body);
+    group.append(item);
+  }
+  panel.append(group);
+}
+
 async function renderChanges(run, retry = false) {
   if (!run || (run.task && !taskDetail)) return;
   const selectedRoot = root(run);
@@ -1232,33 +1349,59 @@ async function renderChanges(run, retry = false) {
     run = currentRun();
     feedback.hidden = true;
     const check = run.detail?.checks?.at(-1);
-    const serialized = JSON.stringify([selectedRoot, run.id, answer, check, run.detail?.checkFreshness, run.task?.state]);
+    const serialized = JSON.stringify([
+      selectedRoot,
+      run.id,
+      answer,
+      check,
+      run.detail?.checkFreshness,
+      run.task?.version,
+      run.detail?.criterionLinks,
+      run.detail?.draftCurrent,
+      run.detail?.draftPr,
+      run.detail?.draftError,
+    ]);
     if (serialized === changesCache) return;
+    const checksOpen = panel.querySelector(".project-results")?.open;
+    const expanded = new Set(Array.from(panel.querySelectorAll("details[open][data-criterion]"), (d) => d.dataset.criterion));
     changesCache = serialized;
-    panel.replaceChildren(el("p", "quiet", selectedRoot === "repo" ? "Main checkout · Changes against HEAD" : "Agent worktree · Changes against HEAD"));
-    if (run.task?.state === "review") {
-      const commands = run.detail.runs.at(-1)?.input.context?.commands ?? [];
-      panel.append(
+    panel.replaceChildren();
+    const rows = run.task ? checkEvidence(run.detail).rows : [];
+    if (run.task?.criteria.length && run.detail.runs.at(-1)?.purpose === "execution" && ["review", "done"].includes(run.task.state)) {
+      renderCriterionReview(run, panel, rows, check);
+      for (const d of panel.querySelectorAll("[data-criterion]")) d.open = expanded.has(d.dataset.criterion);
+    }
+    if (rows.length || check) {
+      const details = el("details", "event-details project-results");
+      details.append(
         el(
-          "p",
-          "quiet",
-          commands.length
-            ? `Required checks · ${commands.map((command) => command.join(" ")).join(", ")}`
-            : "No project checks were captured. Configure checks and prepare context again.",
+          "summary",
+          null,
+          "Project checks · " +
+            (check
+              ? run.detail.checkFreshness === "stale"
+                ? "Stale evidence"
+                : check.verdict === "passed" && !checkEvidence(run.detail).passed
+                  ? "Unverified snapshot"
+                  : check.verdict
+              : "Not run"),
         ),
       );
-    }
-    if (check) {
-      const details = el("details", "event-details");
-      details.append(el("summary", null, "Recorded check details"), el("pre", null, JSON.stringify(check.evidence, null, 2)));
-      panel.append(details);
-      if (!run.task.archivedAt && run.task.state === "review" && checkEvidence(run.detail).passed) {
-        const repeat = button(pendingActions.get(selected) === "validate" ? "Running checks…" : "Run checks again", () => runTaskAction("validate"));
-        repeat.dataset.repeatChecks = "";
-        repeat.disabled = pendingActions.has(selected);
-        panel.append(repeat);
+      details.open = Boolean(checksOpen);
+      for (const row of rows) details.append(el("p", null, row.command + " · " + row.status));
+      if (check) {
+        const record = el("details", "event-details");
+        record.append(el("summary", null, "Full check record"), el("pre", null, JSON.stringify(check.evidence, null, 2)));
+        details.append(record);
       }
-    }
+      if (!run.task.archivedAt && run.task.state === "review" && checkEvidence(run.detail).passed) {
+        const repeat = button("Run checks again", () => runTaskAction("validate"));
+        repeat.dataset.repeatChecks = "";
+        details.append(repeat);
+      }
+      panel.append(details);
+    } else if (run.task?.state === "review") panel.append(el("p", "quiet", "No project checks captured. Configure checks and prepare context again."));
+    panel.append(el("h3", "changes-heading", selectedRoot === "repo" ? "Changes in main checkout" : "Changes in task worktree"));
     if (!answer.files.length) panel.append(el("p", "doc-note", "No changes against HEAD."));
     for (const file of answer.files) {
       const row = button("", () => openDoc({ kind: "diff", root: selectedRoot, path: file.path, status: file.status }), "file-row");
