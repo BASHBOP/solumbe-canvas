@@ -1245,14 +1245,13 @@ function renderCriterionReview(run, panel, rows, check) {
     if (requestsDraftPr(criterion)) {
       const item = el("details");
       const title = el("summary");
-      title.append(
-        el("strong", null, criterion),
-        el(
-          "span",
-          "criterion-status",
-          run.detail.draftCurrent ? "Published to PR #" + run.detail.draftPr.number : run.detail.draftError ? "Publication failed" : "Awaiting publication",
-        ),
+      const badge = el(
+        "span",
+        "criterion-status",
+        run.detail.draftCurrent ? "Published to PR #" + run.detail.draftPr.number : run.detail.draftError ? "Publication failed" : "Awaiting publication",
       );
+      badge.dataset.status = run.detail.draftCurrent ? "published" : run.detail.draftError ? "Failed" : "pending";
+      title.append(el("strong", null, criterion), badge);
       item.append(
         title,
         el(
@@ -1391,20 +1390,15 @@ async function renderChanges(run, retry = false) {
     }
     if (rows.length || check) {
       const details = el("details", "event-details project-results");
-      details.append(
-        el(
-          "summary",
-          null,
-          "Project checks · " +
-            (check
-              ? run.detail.checkFreshness === "stale"
-                ? "Stale evidence"
-                : check.verdict === "passed" && !checkEvidence(run.detail).passed
-                  ? "Unverified snapshot"
-                  : check.verdict
-              : "Not run"),
-        ),
-      );
+      const status = !check
+        ? "Not run"
+        : run.detail.checkFreshness === "stale"
+          ? "Stale evidence"
+          : check.verdict === "passed" && !checkEvidence(run.detail).passed
+            ? "Unverified snapshot"
+            : check.verdict;
+      details.dataset.status = status;
+      details.append(el("summary", null, "Project checks · " + status));
       details.open = Boolean(checksOpen);
       for (const row of rows) details.append(el("p", null, row.command + " · " + row.status));
       if (check) {

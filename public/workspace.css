@@ -21,7 +21,7 @@
   --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
-/* Neutral controls for the desktop workbench; task state also has text and shape. */
+/* Neutral workbench surfaces with the shared brand and evidence colors. */
 :root,
 :root[data-theme="light"] {
   --sl-bg: #f2f2f3;
@@ -31,11 +31,6 @@
   --sl-muted: #545457;
   --sl-border: #d5d5d7;
   --sl-control: #828286;
-  --sl-accent: #28282a;
-  --sl-accent-hover: #101011;
-  --sl-on-accent: #fff;
-  --sl-selected: #e6e6e8;
-  --sl-focus: #222224;
 }
 :root[data-theme="dark"] {
   --sl-bg: #181819;
@@ -45,11 +40,6 @@
   --sl-muted: #c2c2c5;
   --sl-border: #49494c;
   --sl-control: #8b8b90;
-  --sl-accent: #ededee;
-  --sl-accent-hover: #fff;
-  --sl-on-accent: #181819;
-  --sl-selected: #39393c;
-  --sl-focus: #f6f6f6;
 }
 * {
   box-sizing: border-box;
@@ -1754,8 +1744,12 @@ dialog::backdrop {
   text-decoration: none;
 }
 .pr-commit {
+  border-radius: 5px;
+  padding: 3px 6px;
+  background: var(--selection);
   font: 12px var(--mono, monospace);
-  color: inherit;
+  color: var(--accent);
+  text-underline-offset: 2px;
   white-space: nowrap;
 }
 .task-progress small,
@@ -2362,8 +2356,9 @@ body {
   line-height: 1.3;
 }
 #tabs [role="tab"][aria-selected="true"] {
-  background: var(--surface);
-  border-color: var(--material-line);
+  color: var(--accent);
+  background: var(--selection);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--surface));
   box-shadow: 0 1px 3px color-mix(in srgb, var(--text) 9%, transparent);
 }
 #tabs [role="tab"]:hover:not([aria-selected="true"]) {
@@ -2474,9 +2469,6 @@ body {
 }
 
 /* Window chrome uses a translucent fill and an inset edge for definition. */
-.brand img {
-  filter: grayscale(1);
-}
 #edit-follow,
 input[type="checkbox"] {
   accent-color: var(--accent);
@@ -3180,8 +3172,23 @@ button.primary:hover:not(:disabled),
   font-weight: 600;
   color: var(--muted);
 }
-.criterion-status[data-status="Passed"] {
-  color: var(--success, #247444);
+.criterion-status[data-status="published"] {
+  color: var(--accent);
+}
+.criterion-status[data-status="Passed"],
+.project-results[data-status="passed"] > summary {
+  color: var(--success);
+}
+.project-results[data-status="passed"] {
+  border-inline-start: 3px solid var(--success);
+  background: var(--sl-success-bg);
+  padding-inline: 10px;
+}
+.project-results[data-status="failed"] > summary {
+  color: var(--danger);
+}
+.project-results[data-status="Stale evidence"] > summary {
+  color: var(--working);
 }
 .criterion-status[data-status="Failed"] {
   color: var(--danger, #b63038);
