@@ -127,7 +127,7 @@ function status(run) {
         ? `${agentLabels[run.agent.agent] ?? "Coding agent"} ${run.agent.phase === "preparing" ? "is starting" : "is working"}`
         : "Preparing context",
       blocked: run.task.blockedReason ?? "Needs attention",
-      review: "Ready to review · Project checks and acceptance are separate",
+      review: "Ready to review",
       done: "Accepted",
       cancelled: "Cancelled · Changes are preserved",
     }[run.task.state];
@@ -504,7 +504,8 @@ function renderTaskLaunch(actions, recommendation, disabled) {
   }
   const preferred =
     recommendation && available[recommendation] !== false ? recommendation : Object.keys(agentLabels).find((agent) => available[agent] !== false);
-  selector.value = agentChoice || preferred || recommendation || "";
+  const previousAgent = currentRun()?.detail?.runs.findLast((attempt) => attempt.purpose === "execution")?.input.agent;
+  selector.value = [agentChoice, previousAgent, preferred].find((agent) => agentLabels[agent] && available[agent] !== false) ?? "";
   const mode = el("select");
   mode.setAttribute("aria-label", "Decision mode");
   const owner = selected;
@@ -710,7 +711,11 @@ function renderHeader(run) {
   byId("tab-activity").classList.toggle("in-progress", working);
   byId("tab-activity").setAttribute("aria-label", working ? "Activity, work in progress" : "Activity");
   renderPrStatus(run.detail?.linkedPr, run.task?.id);
-  byId("request-title").textContent = run.task?.title ?? run.request;
+  const title = run.task?.title ?? run.request;
+  const generated = run.task && title === run.task.request.split("\n")[0].slice(0, 100);
+  const heading = byId("request-title");
+  heading.textContent = (generated && title.match(/^.+?[.!?](?=\s|$)/)?.[0]) || title;
+  heading.title = generated ? run.task.request : title;
   byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
   const base = run.detail?.base;
   if (base) byId("request-source").textContent = base.remote + "/" + base.branch + " · " + base.commit.slice(0, 8);

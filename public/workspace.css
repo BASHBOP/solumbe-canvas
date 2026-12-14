@@ -2121,14 +2121,19 @@ body[data-finding-severity]::after {
 }
 .request-view:has(#review-evidence:not([hidden])) .request-header,
 .request-header {
-  padding: 26px 0 18px;
+  padding: 12px 0 8px;
 }
 .heading-copy h1 {
-  font-size: clamp(23px, 2.25vw, 32px);
-  margin: 4px 0;
+  font-size: clamp(18px, 1.6vw, 22px);
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  margin: 2px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .task-nav {
-  margin-bottom: 18px;
+  margin-bottom: 6px;
   gap: 6px;
 }
 .task-tools .view-tools {
@@ -2283,8 +2288,8 @@ body[data-finding-severity]::after {
   }
   .request-view:has(#review-evidence:not([hidden])) .request-header,
   .request-header {
-    padding: 18px 0 12px;
-    gap: 8px;
+    padding: 8px 0 6px;
+    gap: 6px;
   }
   .composer.follow-up {
     margin-block: 5px;
@@ -3090,6 +3095,16 @@ button.primary:hover:not(:disabled),
   .inline-doc:not([hidden]) {
     animation: context-appear 180ms ease-out;
   }
+}
+
+.heading-copy {
+  max-width: 100%;
+}
+.request-header > .request-action {
+  flex-shrink: 0;
+}
+#panel-changes {
+  padding-top: 8px;
 }
 
 .criterion-review {
