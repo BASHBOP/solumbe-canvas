@@ -138,11 +138,14 @@
               </button>
             </nav>
             <details class="task-tools">
-              <summary aria-label="Task tools">Tools</summary>
+              <summary>Task overview</summary>
               <div class="view-tools">
-                <button id="task-pipeline" type="button">Pipeline</button><button id="task-replay" type="button">Pipeline replay</button>
-                <button id="task-options-open" class="subtle" type="button" hidden>Task settings</button
-                ><button id="file-open" class="subtle" type="button">Open file</button>
+                <div id="task-overview-content"></div>
+                <div class="overview-tools">
+                  <button id="task-pipeline" type="button">Pipeline</button><button id="task-replay" type="button">Pipeline replay</button>
+                  <button id="task-options-open" class="subtle" type="button" hidden>Task settings</button
+                  ><button id="file-open" class="subtle" type="button">Open file</button>
+                </div>
               </div>
             </details>
           </div>
@@ -216,11 +219,6 @@
             <button type="button" data-speak="edit-question-text">Listen to question</button>
             <button id="edit-answer" type="button">Write your answer</button>
           </section>
-          <details id="review-detail" hidden>
-            <summary>Review evidence</summary>
-            <p id="review-statuses" hidden></p>
-            <section id="review-evidence" aria-label="Review evidence" hidden></section>
-          </details>
           <section id="task-progress" class="task-progress" hidden>
             <div class="progress-copy">
               <small id="progress-phase"></small>
@@ -246,6 +244,11 @@
             <button id="inline-doc-back" class="subtle back" type="button" aria-keyshortcuts="Escape">← Back</button>
             <div id="inline-doc-content"></div>
           </section>
+          <details id="review-detail" hidden>
+            <summary>Task summary and release status</summary>
+            <p id="review-statuses" hidden></p>
+            <section id="review-evidence" aria-label="Review evidence" hidden></section>
+          </details>
           <details id="task-usage" class="output-details" hidden>
             <summary>Task usage</summary>
             <dl id="usage-values"></dl>
@@ -285,10 +288,11 @@
             <button id="attach-file" class="subtle" type="button">Attach files</button>
             <span id="composer-caption">Solumbe will find the relevant files.</span>
             <div class="composer-actions">
-              <kbd id="submit-shortcut" aria-hidden="true">⌘ ↵</kbd>
               <button id="send" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter">
                 <span id="send-label">Start task</span><span class="send-arrow" aria-hidden="true">↑</span>
               </button>
+              <kbd id="submit-shortcut" aria-hidden="true">⌘ ↵</kbd>
+              <button id="start-codex" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" hidden>Start with Codex</button>
             </div>
           </div>
         </form>

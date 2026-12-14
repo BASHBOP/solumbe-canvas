@@ -48,6 +48,63 @@ async function waitForPreparation(read) {
   return detail;
 }
 
+test("one composer submission prepares context and launches Codex only once across retries", async () => {
+  const launches = [];
+  const server = createCanvasServer({
+    repo,
+    offline: true,
+    agentManager: {
+      ...fixtureManager(),
+      status: () => ({ enabled: true, available: { codex: true } }),
+      launch: async (input) => {
+        launches.push(input);
+        return { ok: true };
+      },
+    },
+  });
+  try {
+    const { url } = await server.listen({ port: 0 });
+    const body = { request: "Describe the session middleware", prepare: true, startCodex: true, mutationId: "composer-once" };
+    const first = await request(url, "/tasks", body);
+    assert.equal(first.status, 200);
+    const deadline = Date.now() + 60000;
+    while (!launches.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+    const replay = await request(url, "/tasks", body);
+    assert.equal(replay.body.task.id, first.body.task.id);
+    assert.deepEqual(
+      launches.map((launch) => launch.agent),
+      ["codex"],
+    );
+    assert.deepEqual(
+      replay.body.runs.map((run) => run.purpose),
+      ["context", "execution"],
+    );
+    assert.equal(replay.body.runs[0].status, "succeeded");
+    const firstLaunch = launches[0];
+    const taskId = first.body.task.id;
+    await server.tasks.call("recordStage", {
+      eventId: "composer-completed",
+      stage: { id: firstLaunch.id, stage: "agent", data: { phase: "done", worktree: firstLaunch.savedWorktree, workspaceId: firstLaunch.workspaceId } },
+    });
+    const completed = await server.tasks.call("getTask", { taskId });
+    const follow = { version: completed.task.version, body: "Also describe logout", startCodex: true, mutationId: "follow-once" };
+    const endpoint = "/tasks/" + taskId + "/messages";
+    assert.equal((await request(url, endpoint, follow)).status, 200);
+    const followDeadline = Date.now() + 60000;
+    while (launches.length < 2 && Date.now() < followDeadline) await new Promise((resolve) => setTimeout(resolve, 100));
+    const repeated = await request(url, endpoint, follow);
+    assert.equal(repeated.status, 200);
+    assert.equal(launches.length, 2);
+    assert.equal(launches[1].agent, "codex");
+    assert.equal(launches[1].workspaceId, firstLaunch.workspaceId);
+    assert.match(launches[1].request, /Also describe logout/);
+    assert.equal(repeated.body.messages.filter((message) => message.body === follow.body).length, 1);
+    assert.equal(repeated.body.runs.length, 4);
+  } finally {
+    await server.close();
+  }
+});
+
 test("task APIs persist context and conversation across server restart and reject cross-site or stale mutations", async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-task-server-"));
   let server = createCanvasServer({ repo, dataDir, agentManager: fixtureManager() });
@@ -350,7 +407,15 @@ test("acceptance requires a real passing check on the current task content and r
     let detail = await server.tasks.call("getTask", { taskId });
     const action = (name, id) => request(url, `${endpoint}/${name}`, { version: detail.task.version, mutationId: id });
     assert.equal((await action("accept", "early")).status, 409);
+    const link = { version: detail.task.version, runId: "agent", criterion: 0, commandIndex: 0, mutationId: "link" };
+    assert.equal((await request(url, endpoint + "/criterion-link", { ...link, commandIndex: 4 })).status, 400);
+    assert.equal((await request(url, endpoint + "/criterion-link", { ...link, runId: "context" })).status, 409);
+    detail = (await request(url, endpoint + "/criterion-link", link)).body;
+    assert.deepEqual(detail.criterionLinks, { 0: 0 });
+    assert.equal((await request(url, endpoint + "/criterion-link", link)).body.replayed, true);
+    assert.equal((await action("accept", "link-alone")).status, 409);
     detail = (await action("validate", "check")).body;
+    assert.deepEqual(detail.criterionLinks, { 0: 0 });
     assert.equal(detail.checks.at(-1).verdict, "passed");
     assert.equal(detail.checks.at(-1).evidence.results[0].output, "verified");
     await fs.writeFile(path.join(checkout, "notes.txt"), "a");

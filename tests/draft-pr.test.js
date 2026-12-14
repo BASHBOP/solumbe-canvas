@@ -49,7 +49,7 @@ if [ ! -e "${tmp}/attempt" ]; then touch "${tmp}/attempt"; exit 1; fi
 while [ "$1" != --body-file ]; do shift; done
 cp "$2" "${tmp}/body"
 oid=$("${realGit}" --git-dir="${bare}" for-each-ref --format='%(objectname)' refs/heads/solumbe/)
-echo "[{\\"url\\":\\"https://github.com/test/task/pull/1\\",\\"headRefOid\\":\\"$oid\\"}]" > "${tmp}/response"
+echo "[{\\"state\\":\\"OPEN\\",\\"url\\":\\"https://github.com/test/task/pull/1\\",\\"headRefOid\\":\\"$oid\\"}]" > "${tmp}/response"
 echo "timeout after provider accepted request" >&2
 exit 1 ;;
 *) exit 1 ;;
@@ -115,7 +115,7 @@ esac
       if (!state) return fs.rm(path.join(tmp, "status"), { force: true });
       await fs.writeFile(
         path.join(tmp, "status"),
-        JSON.stringify({ state, isDraft: state === "OPEN", mergedAt: state === "MERGED" ? "2026-01-01T10:00:00Z" : null }),
+        JSON.stringify({ state, headRefOid: saved.draftPr.commit, isDraft: state === "OPEN", mergedAt: state === "MERGED" ? "2026-01-01T10:00:00Z" : null }),
       );
     };
     const approve = () => post("messages", { body: "Ok approved now open PR" });
@@ -137,11 +137,13 @@ esac
       await updateStatus(state);
       const confirmed = (await (await post("pr-status", {})).json()).linkedPr;
       assert.equal(confirmed.state, state);
+      assert.equal(confirmed.headRefOid, saved.draftPr.commit);
       assert.equal(Boolean(confirmed.mergedAt), state === "MERGED");
       await updateStatus(null);
       const failed = (await (await post("pr-status", {})).json()).linkedPr;
       assert.equal(failed.state, state);
       assert.equal(failed.checkedAt, confirmed.checkedAt);
+      assert.equal(failed.headRefOid, confirmed.headRefOid);
       assert.ok(failed.error);
     }
     assert.equal(saved.task.state, "review");
@@ -160,7 +162,7 @@ esac
     const nextContext = await call("beginRun", { version: detail.task.version, purpose: "context", runId: "next-context", input: {}, mutationId: "next" });
     assert.equal(nextContext.linkedPr.state, "CLOSED");
     assert.equal(nextContext.linkedPr.url, saved.draftPr.url);
-    const retryContext = { snapshot: checked, commands: [] };
+    const retryContext = { snapshot: checked, commands: [["npm", "run", "test"]] };
     const nextReady = await call("finishContext", { runId: nextContext.runs.at(-1).id, context: retryContext });
     await call("beginRun", { version: nextReady.task.version, purpose: "execution", runId: "retry", input: { context: retryContext }, mutationId: "retry" });
     await call("recordStage", { eventId: "failed", stage: { id: "retry", stage: "agent", data: { phase: "failed", workspaceId: "agent", worktree: repo } } });
@@ -173,6 +175,64 @@ esac
     assert.equal((await post("messages", { body: "Open Pr now" })).status, 200);
     assert.equal((await fingerprint(repo)).digest, checked.digest);
     assert.equal((await call("events", {})).events.filter((e) => e.type === "draft-pr-opened").length, 2);
+    const follow = await call("updateTask", { version: detail.task.version, criteria: ["Open PR"], mutationId: "follow" });
+    const ctx = await call("beginRun", { version: follow.task.version, purpose: "context", runId: "more-context", input: {}, mutationId: "more-context" });
+    const more = await call("finishContext", { runId: ctx.runs.at(-1).id, context: retryContext });
+    await call("beginRun", { version: more.task.version, purpose: "execution", runId: "more", input: { context: retryContext }, mutationId: "more" });
+    await fs.writeFile(path.join(repo, "notes.md"), "Follow-up changes");
+    await call("recordStage", { eventId: "more-done", stage: { id: "more", stage: "agent", data: { phase: "done", workspaceId: "agent", worktree: repo } } });
+    async function waitForPublication(id) {
+      const deadline = Date.now() + 60000;
+      while (Date.now() < deadline) {
+        const current = await server.tasks.call("getTask", { taskId: id });
+        if (current.draftError) assert.fail(current.draftError);
+        if (current.draftPr) return current;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.fail("Draft publication timed out");
+    }
+    detail = await waitForPublication(taskId);
+    assert.equal(detail.draftPr?.url, saved.draftPr.url, detail.draftError);
+    assert.equal(git("--git-dir", bare, "rev-parse", detail.draftPr.branch + "^"), saved.draftPr.commit);
+    assert.equal(git("--git-dir", bare, "show", detail.draftPr.branch + ":notes.md"), "Follow-up changes");
+    assert.equal((await fs.readFile(path.join(tmp, "calls"), "utf8")).trim(), "create\ncreate");
+    assert.equal(detail.task.state, "review");
+    const validate = await post("validate", { mutationId: "final-checks" });
+    assert.equal(validate.status, 200);
+    detail = await validate.json();
+    assert.equal(detail.checks.at(-1).verdict, "passed");
+    const accepted = await post("accept", { mutationId: "final-accept" });
+    assert.equal((await accepted.json()).task.state, "done");
+    // A new task with an explicit publishing criterion needs no button click.
+    const fresh = await server.tasks.call("createTask", { request: "Publish the gallery notes", criteria: ["Open a draft PR."], mutationId: "fresh-task" });
+    const freshId = fresh.task.id;
+    const freshCall = (name, fields) => server.tasks.call(name, { taskId: freshId, ...fields });
+    const freshContext = await freshCall("beginRun", {
+      version: fresh.task.version,
+      purpose: "context",
+      runId: "fresh-context",
+      input: {},
+      mutationId: "fresh-context",
+    });
+    const prepared = await freshCall("finishContext", { runId: freshContext.runs.at(-1).id, context: retryContext });
+    await freshCall("beginRun", {
+      version: prepared.task.version,
+      purpose: "execution",
+      runId: "fresh-execution",
+      input: { context: retryContext },
+      mutationId: "fresh-execution",
+    });
+    await fs.writeFile(
+      path.join(bin, "gh"),
+      '#!/bin/sh\ncase "$1 $2" in\n"repo view") echo main ;;\n"pr list") echo "[]" ;;\n"pr create") test "$3" = --draft && echo https://github.com/test/task/pull/2 ;;\n*) exit 1 ;;\nesac\n',
+    );
+    await freshCall("recordStage", {
+      eventId: "fresh-done",
+      stage: { id: "fresh-execution", stage: "agent", data: { phase: "done", workspaceId: "agent", worktree: repo } },
+    });
+    const auto = await waitForPublication(freshId);
+    assert.equal(auto.draftPr.number, 2);
+    assert.equal(auto.task.state, "review");
     await ui?.close();
     ui = null;
     const linked = (await call("getTask", {})).linkedPr;

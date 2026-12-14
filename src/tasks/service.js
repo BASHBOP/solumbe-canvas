@@ -1,3 +1,4 @@
+import { requestsDraftPr } from "../../public/pr-criterion.js";
 import { handoffMode } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 
@@ -40,6 +41,22 @@ export function createTaskService(options) {
     try {
       const result = await (await storePromise).call(method, input);
       if (result?.base?.workspaceId) contextTrees.set(result.base.workspaceId, result.base.worktree);
+      if (method === "recordStage" && result.reviewTaskId) {
+        const detail = await (await storePromise).call("getTask", { taskId: result.reviewTaskId });
+        const run = detail.runs.at(-1);
+        if (
+          detail.task.state === "review" &&
+          run?.id === input.stage.id &&
+          (detail.task.criteria.some(requestsDraftPr) || (run.input?.fromComposer && detail.linkedPr))
+        ) {
+          const body = { taskId: detail.task.id, version: detail.task.version };
+          track(
+            draftPr(body).catch(async (error) => {
+              await call("recordDraftFailure", { ...body, runId: input.stage.id, error: String(error.message ?? error) });
+            }),
+          );
+        }
+      }
       return result;
     } catch (error) {
       const problem = /** @type {any} */ (error);
@@ -55,8 +72,7 @@ export function createTaskService(options) {
     const eventId = crypto.randomUUID();
     const previous = writes.get(stage.id) ?? Promise.resolve();
     const write = previous.then(async () => {
-      const store = await storePromise;
-      await store.call("recordStage", { stage, eventId });
+      await call("recordStage", { stage, eventId });
       options.bus.publish(stage);
     });
     write.catch((error) => {
@@ -108,14 +124,16 @@ export function createTaskService(options) {
   }
 
   /** @param {any} body */
-  async function prepare(body) {
+  async function prepare(body, startCodex = false) {
     if (stopping) throw Object.assign(new Error("The task service is stopping"), { status: 503 });
     if (jobs.size >= 2) throw Object.assign(new Error("Two tasks are already preparing context. Try again when one finishes."), { status: 429 });
+    if (startCodex && !options.agents()?.status().available?.codex)
+      throw Object.assign(new Error("Codex is unavailable. Check the Codex CLI in Settings."), { status: 409 });
     const id = runId(body, "context");
     const before = await call("getTask", body);
     const request = requestFor(before);
 
-    const queued = await call("beginRun", { ...body, runId: id, purpose: "context", input: { request, online } });
+    const queued = await call("beginRun", { ...body, runId: id, purpose: "context", input: { request, online, ...(startCodex && { launchAgent: "codex" }) } });
     if (queued.replayed) return queued;
     owned.add(id);
     const job = (async () => {
@@ -132,7 +150,7 @@ export function createTaskService(options) {
         await writes.get(id);
         const route = result.events.find((stage) => stage.stage === "route");
         const context = result.events.find((stage) => stage.stage === "context");
-        await call("finishContext", {
+        const finished = await call("finishContext", {
           taskId: body.taskId,
           runId: id,
           context: { pick: route?.data.agent ?? null, summary: context?.data ?? {}, request, snapshot, commands },
@@ -142,6 +160,17 @@ export function createTaskService(options) {
               ? "Repository inputs changed during analysis. Prepare context again."
               : null,
         });
+        if (startCodex && finished.task.state === "ready") {
+          try {
+            await launch({ taskId: body.taskId, version: finished.task.version, mutationId: "launch-" + id, agent: "codex", decisionMode: "ask" }, true);
+          } catch (error) {
+            await call("composerLaunchFailed", {
+              taskId: body.taskId,
+              version: finished.task.version,
+              error: String(/** @type {Error} */ (error).message ?? error),
+            });
+          }
+        }
       } catch (error) {
         if (!failure) await call("failRun", { taskId: body.taskId, runId: id, error: String(/** @type {Error} */ (error).message ?? error) });
       }
@@ -151,7 +180,7 @@ export function createTaskService(options) {
   }
 
   /** @param {any} body */
-  async function launch(body) {
+  async function launch(body, fromComposer = false) {
     if (stopping) throw Object.assign(new Error("The task service is stopping"), { status: 503 });
     const agents = options.agents();
     if (!agents) throw Object.assign(new Error("Agent launching is disabled. Start Canvas with --agents."), { status: 403 });
@@ -174,7 +203,14 @@ export function createTaskService(options) {
       ...body,
       runId: id,
       purpose: "execution",
-      input: { request: requestFor(detail), agent, context, decisionMode, ...(question && { decisionRunId: answer.runId }) },
+      input: {
+        request: requestFor(detail),
+        agent,
+        context,
+        decisionMode,
+        ...(fromComposer && { fromComposer: true }),
+        ...(question && { decisionRunId: answer.runId }),
+      },
     });
     if (queued.replayed) return queued;
     owned.add(id);
@@ -191,6 +227,8 @@ export function createTaskService(options) {
         baseCommit: context.snapshot.head,
         request: [
           requestFor(detail),
+          (detail.task.criteria.some(requestsDraftPr) || (fromComposer && detail.linkedPr)) &&
+            "Solumbe will publish this task to its draft PR after checks. Leave GitHub publication to the IDE.",
           question && "Recorded human decision:\nQuestion: " + question + "\nAnswer: " + answer.body,
           decisionMode &&
             [
@@ -304,8 +342,9 @@ export function createTaskService(options) {
       const run = detail.runs.at(-1);
       if (detail.task.version !== body.version || !detail.canOpenDraft)
         throw Object.assign(new Error("Refresh and approve a completed task worktree."), { status: 409 });
-      if (detail.draftPr) return detail;
+
       const workspace = taskWorkspace(detail);
+      if (detail.draftPr?.fingerprint === (await fingerprint(workspace.repo)).digest) return detail;
       const draft = await publishDraft(workspace.repo, detail, workspace.workspaceId, async () => {
         guard?.();
         if ((await call("getTask", body)).task.version !== body.version) throw new Error("Task changed. Review it again.");
@@ -321,12 +360,16 @@ export function createTaskService(options) {
     const detail = await call("getTask", input);
     const check = detail.checks.at(-1);
     const execution = detail.runs.at(-1);
-    if (!check || !execution?.outcome?.worktree || execution.purpose !== "execution" || check.run_id !== execution.id) return detail;
+    if ((!check && !detail.draftPr) || !execution?.outcome?.worktree || execution.purpose !== "execution") return detail;
     try {
       const workspace = taskWorkspace(detail);
       if (!workspace.workspaceId) return detail;
       const snapshot = await fingerprint(workspace.repo);
-      return { ...detail, checkFreshness: check.fingerprint === snapshot.digest ? "current" : "stale" };
+      return {
+        ...detail,
+        draftCurrent: Boolean(detail.draftPr && detail.draftPr.fingerprint === snapshot.digest),
+        checkFreshness: check?.run_id === execution.id && check.fingerprint === snapshot.digest ? "current" : "stale",
+      };
     } catch {
       return { ...detail, checkFreshness: "unavailable" };
     }
@@ -350,7 +393,7 @@ export function createTaskService(options) {
       const saved = await call("getTask", { taskId });
       if (saved.runs.length || saved.task.version !== created.task.version) return saved;
       try {
-        return await prepare({ taskId, version: created.task.version, mutationId: `initial-${taskId}` });
+        return await prepare({ taskId, version: created.task.version, mutationId: `initial-${taskId}` }, body.startCodex === true);
       } catch (problem) {
         return { ...(await call("getTask", { taskId })), preparationError: String(/** @type {Error} */ (problem).message) };
       }
@@ -367,7 +410,7 @@ export function createTaskService(options) {
       const attemptedAt = new Date().toISOString();
       let status;
       try {
-        status = await readPrState(url);
+        status = { ...(await readPrState(url)), publishedAtRefresh: detail.linkedPr.commit };
       } catch (error) {
         status = { error: /** @type {Error} */ (error).message };
       }
@@ -381,7 +424,17 @@ export function createTaskService(options) {
       if (!body.attachments?.length && typeof body.body === "string" && (openPR.test(body.body.trim()) || approvalOnly.test(body.body.trim()))) {
         return draftPr(body);
       }
-      return call("addMessage", body);
+      if (body.startCodex === true && (publishing.has(body.taskId) || checking.has(body.taskId)))
+        throw Object.assign(new Error("Wait for the current checks or PR update to finish."), { status: 409 });
+      const saved = await call("addMessage", body);
+      if (body.startCodex !== true || saved.task.state !== "draft") return saved;
+      const current = await call("getTask", body);
+      if (current.task.version !== saved.task.version) return current;
+      try {
+        return await prepare({ taskId: body.taskId, version: saved.task.version, mutationId: "follow-" + body.taskId + "-" + saved.task.version }, true);
+      } catch (error) {
+        return { ...(await call("getTask", body)), preparationError: String(/** @type {Error} */ (error).message ?? error) };
+      }
     },
     decide,
     online: () => online,

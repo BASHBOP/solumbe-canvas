@@ -1,3 +1,4 @@
+import { requestsDraftPr } from "/pr-criterion.js";
 import { setupSpeech } from "/speech.js";
 import { createEditView } from "/edit-view.js";
 import { drawPipeline } from "/pipeline-wave.js";
@@ -126,7 +127,7 @@ function status(run) {
         ? `${agentLabels[run.agent.agent] ?? "Coding agent"} ${run.agent.phase === "preparing" ? "is starting" : "is working"}`
         : "Preparing context",
       blocked: run.task.blockedReason ?? "Needs attention",
-      review: "Ready to review · Project checks and acceptance are separate",
+      review: "Ready to review",
       done: "Accepted",
       cancelled: "Cancelled · Changes are preserved",
     }[run.task.state];
@@ -215,6 +216,7 @@ function loadDetail(id, foreground = false) {
 }
 
 async function pick(id) {
+  overview.open = false;
   selectTask(id);
   pref.set("workspace-task", tasks.has(id) ? id : "");
   documentOpen = false;
@@ -424,7 +426,7 @@ async function taskAction(action, values = {}, method = "POST", task = currentRu
   if (!task || pendingActions.has(task.id)) return;
   const taskId = task.id;
   if (action === "draft-pr") {
-    if (publishingTasks.has(taskId) || currentRun()?.detail?.draftPr) return;
+    if (publishingTasks.has(taskId)) return;
     publishingTasks.add(taskId);
   }
   pendingActions.set(taskId, action);
@@ -503,7 +505,8 @@ function renderTaskLaunch(actions, recommendation, disabled) {
   }
   const preferred =
     recommendation && available[recommendation] !== false ? recommendation : Object.keys(agentLabels).find((agent) => available[agent] !== false);
-  selector.value = agentChoice || preferred || recommendation || "";
+  const previousAgent = currentRun()?.detail?.runs.findLast((attempt) => attempt.purpose === "execution")?.input.agent;
+  selector.value = [agentChoice, previousAgent, preferred].find((agent) => agentLabels[agent] && available[agent] !== false) ?? "";
   const mode = el("select");
   mode.setAttribute("aria-label", "Decision mode");
   const owner = selected;
@@ -690,9 +693,100 @@ function renderPrStatus(pr, taskId) {
     link.href = pr.url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    host.append(el("span", "", label.join(" · ")), link, refresh);
+    host.append(el("span", "", label.join(" · ")), link);
+    const head = pr.publishedAtRefresh === pr.commit && pr.headRefOid;
+    const sha = head || pr.commit;
+    if (/^[a-f0-9]{40}$/i.test(sha)) {
+      const description = head ? "PR head" : "Published";
+      const commit = el("a", "pr-commit", description + " " + sha.slice(0, 7));
+      commit.href = pr.url + "/commits/" + sha;
+      commit.target = "_blank";
+      commit.rel = "noopener noreferrer";
+      commit.title = description + " " + sha;
+      host.append(commit);
+      if (head && pr.commit && head !== pr.commit) host.append(el("small", null, "Task published " + pr.commit.slice(0, 7)));
+    }
+    host.append(refresh);
   }
 }
+
+const overview = document.querySelector(".task-tools");
+const overviewContent = byId("task-overview-content");
+overview.addEventListener("toggle", async () => {
+  overviewContent.replaceChildren();
+  const run = currentRun();
+  if (!overview.open || !run || (run.task && !run.detail)) return;
+  const target = root(run);
+  const section = (heading) => {
+    const group = el("section");
+    group.append(el("h3", null, heading));
+    overviewContent.append(group);
+    return group;
+  };
+  const changes = section("Changes");
+  const loading = el("small", "quiet", "Loading changes…");
+  changes.append(loading);
+  const pr = run.detail?.linkedPr;
+  if (pr) {
+    const prs = section("Pull requests");
+    const link = el("a", "overview-row", "PR #" + pr.number);
+    link.href = pr.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const head = pr.publishedAtRefresh === pr.commit && pr.headRefOid;
+    link.append(el("small", "quiet", [prStatusLabel(pr), head && head.slice(0, 7)].filter(Boolean).join(" · ")));
+    prs.append(link);
+  }
+  const prepared = run.detail?.runs.findLast((attempt) => attempt.purpose === "context" && attempt.status === "succeeded");
+  const files = prepared?.context?.summary?.topFiles ?? [];
+  const attachments = run.detail?.attachments ?? [];
+  if (files.length || attachments.length) {
+    const sources = section("Sources");
+    for (const file of attachments) {
+      const link = el("a", "overview-row", file.name);
+      link.href = "/tasks/" + run.task.id + "/files/" + file.id;
+      link.download = file.name;
+      link.append(el("small", "quiet", "Attachment"));
+      sources.append(link);
+    }
+    for (const file of files.slice(0, 3)) {
+      const path = typeof file === "string" ? file : file.path;
+      if (path) sources.append(button(path, () => openDoc({ kind: "file", root: target, path }), "overview-row"));
+    }
+    if (files.length > 3) sources.append(button("View all in Context", () => setTab("context", true), "overview-more"));
+  }
+  try {
+    const diff = await api("/workspace/changes", { root: target });
+    if (!loading.isConnected) return;
+    const row = button("", () => setTab("changes", true), "overview-row");
+    const name = [health?.repo.split("/").pop(), diff.branch].filter(Boolean).join(" · ");
+    const label = el("span", "overview-branch", name);
+    label.title = name;
+    row.append(label);
+    if (diff.files.length && diff.files.every((file) => Number.isFinite(file.added) && Number.isFinite(file.deleted))) {
+      row.append(
+        el("span", "overview-added", "+" + diff.files.reduce((sum, file) => sum + file.added, 0).toLocaleString()),
+        el("span", "overview-removed", "−" + diff.files.reduce((sum, file) => sum + file.deleted, 0).toLocaleString()),
+      );
+    } else row.append(el("small", "quiet", diff.files.length ? diff.files.length + " changed files" : "No changes"));
+    loading.replaceWith(row);
+  } catch (problem) {
+    loading.textContent = "Changes unavailable · " + problem.message;
+  }
+});
+overview.addEventListener("click", (event) => {
+  if (event.target.closest("button, a")) overview.open = false;
+});
+document.addEventListener("pointerdown", (event) => {
+  if (overview.open && !overview.contains(event.target)) overview.open = false;
+});
+overview.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    overview.open = false;
+    overview.querySelector("summary").focus();
+    event.stopPropagation();
+  }
+});
 
 function activeAgentTask(run) {
   return run?.task?.state === "running" && Boolean(run.agent);
@@ -709,7 +803,11 @@ function renderHeader(run) {
   byId("tab-activity").classList.toggle("in-progress", working);
   byId("tab-activity").setAttribute("aria-label", working ? "Activity, work in progress" : "Activity");
   renderPrStatus(run.detail?.linkedPr, run.task?.id);
-  byId("request-title").textContent = run.task?.title ?? run.request;
+  const title = run.task?.title ?? run.request;
+  const generated = run.task && title === run.task.request.split("\n")[0].slice(0, 100);
+  const heading = byId("request-title");
+  heading.textContent = (generated && title.match(/^.+?[.!?](?=\s|$)/)?.[0]) || title;
+  heading.title = generated ? run.task.request : title;
   byId("request-source").textContent = run.agent?.branch ?? (run.task ? "" : "Unassigned activity");
   const base = run.detail?.base;
   if (base) byId("request-source").textContent = base.remote + "/" + base.branch + " · " + base.commit.slice(0, 8);
@@ -775,23 +873,30 @@ function renderHeader(run) {
     } else if (task.state === "running" && run.agent) actions.append(button("Cancel", () => runTaskAction("cancel")));
     else if (!task.archivedAt && task.state === "review" && tab === "changes") {
       const passed = checkEvidence(run.detail).passed;
+      const needsPublish = passed && task.criteria.some(requestsDraftPr) && !run.detail.draftCurrent;
       actions.append(
         button(
-          pending === "validate" || pending === "draft-pr" ? "Running checks…" : passed ? "Accept changes" : "Run checks",
+          pending === "validate" || pending === "draft-pr"
+            ? "Running checks…"
+            : needsPublish
+              ? "Awaiting PR handoff"
+              : passed
+                ? "Accept changes"
+                : "Run checks",
           () => runTaskAction(passed ? "accept" : "validate"),
           "primary",
         ),
       );
+      if (needsPublish) actions.lastElementChild.disabled = true;
     } else if (!task.archivedAt && task.state === "done") actions.append(button("Reopen task", () => runTaskAction("reopen")));
     else if (task.state === "review") actions.append(button("Review changes", () => setTab("changes"), "primary"));
     else if (!task.archivedAt && task.state === "ready" && !run.detail.runs.some((item) => item.purpose === "execution"))
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
     for (const node of actions.querySelectorAll("button")) node.disabled ||= (busyTask && task.state !== "running") || storage?.healthy === false;
-    if (run.detail?.canOpenDraft && !run.detail.draftPr) {
-      actions.querySelector("button.primary")?.classList.remove("primary");
+    if (run.detail?.canOpenDraft && !run.detail.draftCurrent && !["CLOSED", "MERGED"].includes(run.detail.linkedPr?.state)) {
       const pending = publishingTasks.has(task.id);
-      const create = button(pending ? "Opening PR…" : "Open PR", () => runTaskAction("draft-pr"), "primary");
+      const create = button(pending ? "Opening PR…" : run.detail.linkedPr ? "Update PR" : "Open PR", () => runTaskAction("draft-pr"), "subtle");
       create.disabled = pending || busyTask || storage?.healthy === false;
       actions.append(create);
     }
@@ -1202,6 +1307,114 @@ function renderContext(run) {
   }
 }
 
+function renderCriterionReview(run, panel, rows, check) {
+  const group = el("section", "criterion-review");
+  const header = el("header");
+  const criteria = run.task.criteria;
+  const links = run.detail.criterionLinks ?? {};
+  const covered = criteria.filter((criterion, index) =>
+    requestsDraftPr(criterion) ? run.detail.draftCurrent : rows[links[index]]?.status === "Passed",
+  ).length;
+  header.append(
+    el("h3", null, "Acceptance criteria"),
+    el("span", "quiet", covered + " of " + criteria.length + (criteria.some(requestsDraftPr) ? " with current evidence" : " with a passing check")),
+  );
+  group.append(header);
+  for (const [index, criterion] of criteria.entries()) {
+    if (requestsDraftPr(criterion)) {
+      const item = el("details");
+      const title = el("summary");
+      const badge = el(
+        "span",
+        "criterion-status",
+        run.detail.draftCurrent ? "Published to PR #" + run.detail.draftPr.number : run.detail.draftError ? "Publication failed" : "Awaiting publication",
+      );
+      badge.dataset.status = run.detail.draftCurrent ? "published" : run.detail.draftError ? "Failed" : "pending";
+      title.append(el("strong", null, criterion), badge);
+      item.append(
+        title,
+        el(
+          "p",
+          "criterion-body",
+          run.detail.draftError || run.detail.linkedPr?.url || "Solumbe opens a draft after the execution succeeds and publication checks pass.",
+        ),
+      );
+      group.append(item);
+      continue;
+    }
+    const linked = links[index];
+    const row = rows[linked];
+    const status = row?.status ?? "Needs verification";
+    const item = el("details");
+    item.dataset.criterion = String(index);
+    const title = el("summary");
+    const badge = el("span", "criterion-status", status === "Passed" ? "Check passed" : status);
+    badge.dataset.status = status;
+    const evidence = el("span", "criterion-check");
+    if (row) evidence.append(el("code", null, row.command));
+    evidence.append(badge);
+    title.append(el("strong", null, criterion), evidence);
+    item.append(title);
+    const body = el("div", "criterion-body");
+    if (row) {
+      const result = check?.evidence?.results?.[linked];
+      if (
+        result &&
+        check.run_id === run.detail.runs.at(-1)?.id &&
+        JSON.stringify(result.command) === JSON.stringify(run.detail.runs.at(-1)?.input.context?.commands?.[linked])
+      ) {
+        body.append(
+          el(
+            "p",
+            "quiet",
+            [
+              check.created_at && new Date(check.created_at).toLocaleString(),
+              "Exit " + (result.exitCode ?? "unknown"),
+              check.fingerprint && "Snapshot " + check.fingerprint.slice(0, 12),
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+        );
+        if (result.output) body.append(el("pre", null, result.output));
+      }
+    } else body.append(el("p", "quiet", "No project check linked to this criterion."));
+    if (rows.length && run.task.state === "review" && !run.task.archivedAt) {
+      const label = el("label", null, "Linked check ");
+      const select = el("select");
+      const empty = el("option", null, "Choose a check…");
+      empty.value = "";
+      select.append(empty);
+      rows.forEach((r, n) => {
+        const option = el("option", null, r.command);
+        option.value = String(n);
+        select.append(option);
+      });
+      select.value = linked == null ? "" : String(linked);
+      select.onchange = () => {
+        select.disabled = true;
+        taskAction(
+          "criterion-link",
+          { runId: run.detail.runs.at(-1).id, criterion: index, commandIndex: select.value === "" ? null : Number(select.value) },
+          "POST",
+          run.task,
+        )
+          .catch(() => {
+            select.value = linked == null ? "" : String(linked);
+          })
+          .finally(() => {
+            select.disabled = false;
+          });
+      };
+      label.append(select);
+      body.append(label);
+    }
+    item.append(body);
+    group.append(item);
+  }
+  panel.append(group);
+}
+
 async function renderChanges(run, retry = false) {
   if (!run || (run.task && !taskDetail)) return;
   const selectedRoot = root(run);
@@ -1232,33 +1445,54 @@ async function renderChanges(run, retry = false) {
     run = currentRun();
     feedback.hidden = true;
     const check = run.detail?.checks?.at(-1);
-    const serialized = JSON.stringify([selectedRoot, run.id, answer, check, run.detail?.checkFreshness, run.task?.state]);
+    const serialized = JSON.stringify([
+      selectedRoot,
+      run.id,
+      answer,
+      check,
+      run.detail?.checkFreshness,
+      run.task?.version,
+      run.detail?.criterionLinks,
+      run.detail?.draftCurrent,
+      run.detail?.draftPr,
+      run.detail?.draftError,
+    ]);
     if (serialized === changesCache) return;
+    const checksOpen = panel.querySelector(".project-results")?.open;
+    const expanded = new Set(Array.from(panel.querySelectorAll("details[open][data-criterion]"), (d) => d.dataset.criterion));
     changesCache = serialized;
-    panel.replaceChildren(el("p", "quiet", selectedRoot === "repo" ? "Main checkout · Changes against HEAD" : "Agent worktree · Changes against HEAD"));
-    if (run.task?.state === "review") {
-      const commands = run.detail.runs.at(-1)?.input.context?.commands ?? [];
-      panel.append(
-        el(
-          "p",
-          "quiet",
-          commands.length
-            ? `Required checks · ${commands.map((command) => command.join(" ")).join(", ")}`
-            : "No project checks were captured. Configure checks and prepare context again.",
-        ),
-      );
+    panel.replaceChildren();
+    const rows = run.task ? checkEvidence(run.detail).rows : [];
+    if (run.task?.criteria.length && run.detail.runs.at(-1)?.purpose === "execution" && ["review", "done"].includes(run.task.state)) {
+      renderCriterionReview(run, panel, rows, check);
+      for (const d of panel.querySelectorAll("[data-criterion]")) d.open = expanded.has(d.dataset.criterion);
     }
-    if (check) {
-      const details = el("details", "event-details");
-      details.append(el("summary", null, "Recorded check details"), el("pre", null, JSON.stringify(check.evidence, null, 2)));
-      panel.append(details);
-      if (!run.task.archivedAt && run.task.state === "review" && checkEvidence(run.detail).passed) {
-        const repeat = button(pendingActions.get(selected) === "validate" ? "Running checks…" : "Run checks again", () => runTaskAction("validate"));
-        repeat.dataset.repeatChecks = "";
-        repeat.disabled = pendingActions.has(selected);
-        panel.append(repeat);
+    if (rows.length || check) {
+      const details = el("details", "event-details project-results");
+      const status = !check
+        ? "Not run"
+        : run.detail.checkFreshness === "stale"
+          ? "Stale evidence"
+          : check.verdict === "passed" && !checkEvidence(run.detail).passed
+            ? "Unverified snapshot"
+            : check.verdict;
+      details.dataset.status = status;
+      details.append(el("summary", null, "Project checks · " + status));
+      details.open = Boolean(checksOpen);
+      for (const row of rows) details.append(el("p", null, row.command + " · " + row.status));
+      if (check) {
+        const record = el("details", "event-details");
+        record.append(el("summary", null, "Full check record"), el("pre", null, JSON.stringify(check.evidence, null, 2)));
+        details.append(record);
       }
-    }
+      if (!run.task.archivedAt && run.task.state === "review" && checkEvidence(run.detail).passed) {
+        const repeat = button("Run checks again", () => runTaskAction("validate"));
+        repeat.dataset.repeatChecks = "";
+        details.append(repeat);
+      }
+      panel.append(details);
+    } else if (run.task?.state === "review") panel.append(el("p", "quiet", "No project checks captured. Configure checks and prepare context again."));
+    panel.append(el("h3", "changes-heading", selectedRoot === "repo" ? "Changes in main checkout" : "Changes in task worktree"));
     if (!answer.files.length) panel.append(el("p", "doc-note", "No changes against HEAD."));
     for (const file of answer.files) {
       const row = button("", () => openDoc({ kind: "diff", root: selectedRoot, path: file.path, status: file.status }), "file-row");
@@ -1323,13 +1557,23 @@ function render() {
   if (input.readOnly !== Boolean(saving)) input.readOnly = Boolean(saving);
   composer.setAttribute("aria-busy", String(Boolean(saving)));
   const awaitingDecision = run?.task?.blockedReason?.startsWith("Decision needed: ");
-  byId("send-label").textContent = saving ?? (awaitingDecision ? "Save answer" : run?.task ? "Add instructions" : "Start task");
+  const quick = byId("start-codex");
+  quick.hidden =
+    Boolean(run && (!run.task || run.task.state === "running" || run.task.archivedAt)) || !health?.agents?.enabled || !health.agents.available?.codex;
+  quick.textContent = run?.task ? "Continue with Codex" : "Start with Codex";
+  byId("send").hidden = Boolean(run?.task && !quick.hidden);
+  quick.disabled = byId("send").disabled;
+  byId("send").setAttribute("aria-keyshortcuts", quick.hidden ? "Meta+Enter Control+Enter" : "");
+  byId("send-label").textContent = saving ?? (awaitingDecision ? "Save answer" : run?.task ? "Add instructions" : quick.hidden ? "Start task" : "Prepare only");
   composer.classList.toggle("follow-up", Boolean(run?.task));
-  byId("send").classList.toggle("primary", !run?.task);
+  byId("send").classList.toggle("primary", !run?.task && quick.hidden);
+  byId("composer-caption").classList.toggle("linked-follow-up", Boolean(!quick.hidden && run?.detail?.linkedPr));
   byId("composer-caption").textContent = run?.task
     ? run.task.state === "running"
       ? "Saved for the next attempt"
-      : "Instructions stay with this task"
+      : !quick.hidden && run.detail?.linkedPr
+        ? "Updates PR #" + run.detail.linkedPr.number + " after checks"
+        : "Instructions stay with this task"
     : "Solumbe will find the relevant files.";
   byId("request-search").hidden = tasks.size < 2 && !runs.size;
   byId("task-filter").hidden = ![...tasks.values()].some((task) => task.archivedAt);
@@ -1472,6 +1716,7 @@ function details() {
 }
 
 function newRequest() {
+  overview.open = false;
   selectTask(null);
   restoringTask = false;
   pref.set("workspace-task", "");
@@ -1557,7 +1802,12 @@ function renderComposerFiles() {
   const previews = byId("composer-files");
   const images = draftFiles.get(selected) ?? [];
   previews.replaceChildren();
-  previews.hidden = images.length === 0;
+  const savedFiles = byId("start-codex").hidden ? [] : (currentRun()?.detail?.attachments ?? []);
+  previews.hidden = !images.length && !savedFiles.length;
+  for (const file of savedFiles) {
+    const mode = handoffMode(file, "codex");
+    previews.append(el("small", null, file.name + " · Codex · " + (mode === "original" ? "original image" : mode === "text" ? "extracted text" : "skipped")));
+  }
   for (const image of images) {
     const figure = el("div", "instruction-image");
     const preview = el("img");
@@ -1577,6 +1827,11 @@ function renderComposerFiles() {
     remove.disabled = savingInstructions.has(selected);
     if (fileFormat(image.file.name)?.reader === "image") figure.append(preview);
     figure.append(el("span", null, fileLabel(image.file.name, image.file.size)), remove);
+    if (!byId("start-codex").hidden) {
+      const format = fileFormat(image.file.name);
+      const sharing = format?.reader === "image" ? (format.native?.includes("codex") ? "original image" : "skipped") : "text if readable";
+      figure.append(el("small", null, "Codex · " + sharing));
+    }
     previews.append(figure);
   }
 }
@@ -1658,6 +1913,7 @@ byId("ask").addEventListener("submit", async (event) => {
   const input = byId("request");
   const text = input.value.trim();
   if (!text || byId("send").disabled) return;
+  const startCodex = event.submitter === byId("start-codex");
   const taskKey = selected;
   const images = draftFiles.get(taskKey) ?? [];
   const current = currentRun();
@@ -1672,7 +1928,7 @@ byId("ask").addEventListener("submit", async (event) => {
     const attachments = await Promise.all(images.map(({ file }) => readFile(file)));
     let saved;
     if (existingTask) {
-      saved = await taskAction("messages", { body: text, attachments, decisionRunId }, "POST", existingTask);
+      saved = await taskAction("messages", { body: text, attachments, decisionRunId, ...(startCodex && { startCodex }) }, "POST", existingTask);
       if (!saved) return;
     } else {
       const { criteria, notes, open } = plan.collect();
@@ -1683,7 +1939,14 @@ byId("ask").addEventListener("submit", async (event) => {
       ]
         .filter(Boolean)
         .join("\n\n");
-      saved = await post("/tasks", { request, criteria, attachments, prepare: true, mutationId: window.crypto.randomUUID() });
+      saved = await post("/tasks", {
+        request,
+        criteria,
+        attachments,
+        prepare: true,
+        ...(startCodex && { startCodex }),
+        mutationId: window.crypto.randomUUID(),
+      });
       tasks.set(saved.task.id, saved.task);
       plan.reset();
     }
@@ -1695,7 +1958,9 @@ byId("ask").addEventListener("submit", async (event) => {
       if (selected !== taskKey) return;
       await pick(saved.task.id);
       if (selected === saved.task.id && saved.preparationError) error(saved.preparationError);
-    } else if (saved.task.state === "draft") {
+    } else if (saved.preparationError) {
+      if (selected === taskKey) error(saved.preparationError);
+    } else if (!startCodex && saved.task.state === "draft") {
       savingInstructions.set(taskKey, "Preparing context…");
       await taskAction("prepare", {}, "POST", saved.task);
     }
@@ -1925,7 +2190,7 @@ document.addEventListener("keydown", (event) => {
   if (!modifier || event.altKey || document.querySelector("dialog[open]")) return;
   if (event.key === "Enter" && byId("ask").contains(event.target) && !event.isComposing && !event.shiftKey) {
     event.preventDefault();
-    byId("ask").requestSubmit();
+    byId("ask").requestSubmit(byId("start-codex").hidden ? byId("send") : byId("start-codex"));
   }
   if (event.key.toLowerCase() === "k") {
     event.preventDefault();
@@ -1988,6 +2253,7 @@ watcherInput.addEventListener("change", async () => {
 
 async function refreshHealth() {
   try {
+    const codexWasAvailable = Boolean(health?.agents?.enabled && health.agents.available?.codex);
     health = await api("/health");
     byId("repo").textContent = `${health.repo.split(/[/\\]/).at(-1)}${health.branch ? ` / ${health.branch}` : ""}`;
     byId("analysis-mode").textContent = health.online ? "Model-assisted routing" : "Deterministic analysis";
@@ -2009,7 +2275,8 @@ async function refreshHealth() {
       : storage.error;
     byId("storage-backup").disabled = !storage.durable || !storage.healthy;
     byId("storage-export").disabled = !storage.durable || !storage.healthy;
-    if (currentRun()) renderHeader(currentRun());
+    if (codexWasAvailable !== Boolean(health.agents?.enabled && health.agents.available?.codex)) render();
+    else if (currentRun()) renderHeader(currentRun());
   } catch {
     byId("connection").textContent = "Disconnected · Reconnecting";
   }
