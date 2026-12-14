@@ -80,6 +80,26 @@ test("one composer submission prepares context and launches Codex only once acro
       ["context", "execution"],
     );
     assert.equal(replay.body.runs[0].status, "succeeded");
+    const firstLaunch = launches[0];
+    const taskId = first.body.task.id;
+    await server.tasks.call("recordStage", {
+      eventId: "composer-completed",
+      stage: { id: firstLaunch.id, stage: "agent", data: { phase: "done", worktree: firstLaunch.savedWorktree, workspaceId: firstLaunch.workspaceId } },
+    });
+    const completed = await server.tasks.call("getTask", { taskId });
+    const follow = { version: completed.task.version, body: "Also describe logout", startCodex: true, mutationId: "follow-once" };
+    const endpoint = "/tasks/" + taskId + "/messages";
+    assert.equal((await request(url, endpoint, follow)).status, 200);
+    const followDeadline = Date.now() + 60000;
+    while (launches.length < 2 && Date.now() < followDeadline) await new Promise((resolve) => setTimeout(resolve, 100));
+    const repeated = await request(url, endpoint, follow);
+    assert.equal(repeated.status, 200);
+    assert.equal(launches.length, 2);
+    assert.equal(launches[1].agent, "codex");
+    assert.equal(launches[1].workspaceId, firstLaunch.workspaceId);
+    assert.match(launches[1].request, /Also describe logout/);
+    assert.equal(repeated.body.messages.filter((message) => message.body === follow.body).length, 1);
+    assert.equal(repeated.body.runs.length, 4);
   } finally {
     await server.close();
   }

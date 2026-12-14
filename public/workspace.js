@@ -1472,16 +1472,22 @@ function render() {
   composer.setAttribute("aria-busy", String(Boolean(saving)));
   const awaitingDecision = run?.task?.blockedReason?.startsWith("Decision needed: ");
   const quick = byId("start-codex");
-  quick.hidden = Boolean(run) || !health?.agents?.enabled || !health.agents.available?.codex;
+  quick.hidden =
+    Boolean(run && (!run.task || run.task.state === "running" || run.task.archivedAt)) || !health?.agents?.enabled || !health.agents.available?.codex;
+  quick.textContent = run?.task ? "Continue with Codex" : "Start with Codex";
+  byId("send").hidden = Boolean(run?.task && !quick.hidden);
   quick.disabled = byId("send").disabled;
   byId("send").setAttribute("aria-keyshortcuts", quick.hidden ? "Meta+Enter Control+Enter" : "");
   byId("send-label").textContent = saving ?? (awaitingDecision ? "Save answer" : run?.task ? "Add instructions" : quick.hidden ? "Start task" : "Prepare only");
   composer.classList.toggle("follow-up", Boolean(run?.task));
   byId("send").classList.toggle("primary", !run?.task && quick.hidden);
+  byId("composer-caption").classList.toggle("linked-follow-up", Boolean(!quick.hidden && run?.detail?.linkedPr));
   byId("composer-caption").textContent = run?.task
     ? run.task.state === "running"
       ? "Saved for the next attempt"
-      : "Instructions stay with this task"
+      : !quick.hidden && run.detail?.linkedPr
+        ? "Updates PR #" + run.detail.linkedPr.number + " after checks"
+        : "Instructions stay with this task"
     : "Solumbe will find the relevant files.";
   byId("request-search").hidden = tasks.size < 2 && !runs.size;
   byId("task-filter").hidden = ![...tasks.values()].some((task) => task.archivedAt);
@@ -1709,7 +1715,12 @@ function renderComposerFiles() {
   const previews = byId("composer-files");
   const images = draftFiles.get(selected) ?? [];
   previews.replaceChildren();
-  previews.hidden = images.length === 0;
+  const savedFiles = byId("start-codex").hidden ? [] : (currentRun()?.detail?.attachments ?? []);
+  previews.hidden = !images.length && !savedFiles.length;
+  for (const file of savedFiles) {
+    const mode = handoffMode(file, "codex");
+    previews.append(el("small", null, file.name + " · Codex · " + (mode === "original" ? "original image" : mode === "text" ? "extracted text" : "skipped")));
+  }
   for (const image of images) {
     const figure = el("div", "instruction-image");
     const preview = el("img");
@@ -1830,7 +1841,7 @@ byId("ask").addEventListener("submit", async (event) => {
     const attachments = await Promise.all(images.map(({ file }) => readFile(file)));
     let saved;
     if (existingTask) {
-      saved = await taskAction("messages", { body: text, attachments, decisionRunId }, "POST", existingTask);
+      saved = await taskAction("messages", { body: text, attachments, decisionRunId, ...(startCodex && { startCodex }) }, "POST", existingTask);
       if (!saved) return;
     } else {
       const { criteria, notes, open } = plan.collect();
@@ -1860,7 +1871,9 @@ byId("ask").addEventListener("submit", async (event) => {
       if (selected !== taskKey) return;
       await pick(saved.task.id);
       if (selected === saved.task.id && saved.preparationError) error(saved.preparationError);
-    } else if (saved.task.state === "draft") {
+    } else if (saved.preparationError) {
+      if (selected === taskKey) error(saved.preparationError);
+    } else if (!startCodex && saved.task.state === "draft") {
       savingInstructions.set(taskKey, "Preparing context…");
       await taskAction("prepare", {}, "POST", saved.task);
     }
@@ -2153,6 +2166,7 @@ watcherInput.addEventListener("change", async () => {
 
 async function refreshHealth() {
   try {
+    const codexWasAvailable = Boolean(health?.agents?.enabled && health.agents.available?.codex);
     health = await api("/health");
     byId("repo").textContent = `${health.repo.split(/[/\\]/).at(-1)}${health.branch ? ` / ${health.branch}` : ""}`;
     byId("analysis-mode").textContent = health.online ? "Model-assisted routing" : "Deterministic analysis";
@@ -2174,8 +2188,8 @@ async function refreshHealth() {
       : storage.error;
     byId("storage-backup").disabled = !storage.durable || !storage.healthy;
     byId("storage-export").disabled = !storage.durable || !storage.healthy;
-    if (currentRun()) renderHeader(currentRun());
-    else if (byId("start-codex").hidden === Boolean(health.agents?.enabled && health.agents.available?.codex)) render();
+    if (codexWasAvailable !== Boolean(health.agents?.enabled && health.agents.available?.codex)) render();
+    else if (currentRun()) renderHeader(currentRun());
   } catch {
     byId("connection").textContent = "Disconnected · Reconnecting";
   }

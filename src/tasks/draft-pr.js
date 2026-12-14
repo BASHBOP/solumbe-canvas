@@ -118,11 +118,12 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
           "--state",
           "all",
           "--json",
-          "url,headRefOid,isCrossRepository,state",
+          "url,headRefOid,isCrossRepository,state,isDraft",
         ]),
       );
       const match = pulls.find((/** @type {any} */ item) => !item.isCrossRepository && (prior ? item.url === prior.url : item.headRefOid === expectedHead));
       if (match && match.state !== "OPEN") throw new Error("The linked PR is closed or merged. Reopen it or start a new task.");
+      if (prior && run.input?.fromComposer && match && !match.isDraft) throw new Error("The linked PR is no longer a draft. Review it before publishing.");
       if (prior && !match) throw new Error("Cannot verify the linked PR on GitHub.");
       return match ? linked(match.url) : null;
     }

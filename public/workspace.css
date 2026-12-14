@@ -1061,7 +1061,7 @@ summary {
   flex-wrap: wrap;
   padding: 0 8px 8px;
 }
-.composer.follow-up #composer-caption {
+.composer.follow-up #composer-caption:not(.linked-follow-up) {
   position: absolute;
   width: 1px;
   height: 1px;

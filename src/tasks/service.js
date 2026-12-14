@@ -43,7 +43,12 @@ export function createTaskService(options) {
       if (result?.base?.workspaceId) contextTrees.set(result.base.workspaceId, result.base.worktree);
       if (method === "recordStage" && result.reviewTaskId) {
         const detail = await (await storePromise).call("getTask", { taskId: result.reviewTaskId });
-        if (detail.task.state === "review" && detail.runs.at(-1)?.id === input.stage.id && detail.task.criteria.some(requestsDraftPr)) {
+        const run = detail.runs.at(-1);
+        if (
+          detail.task.state === "review" &&
+          run?.id === input.stage.id &&
+          (detail.task.criteria.some(requestsDraftPr) || (run.input?.fromComposer && detail.linkedPr))
+        ) {
           const body = { taskId: detail.task.id, version: detail.task.version };
           track(
             draftPr(body).catch(async (error) => {
@@ -222,7 +227,8 @@ export function createTaskService(options) {
         baseCommit: context.snapshot.head,
         request: [
           requestFor(detail),
-          detail.task.criteria.some(requestsDraftPr) && "Solumbe will publish this task to its draft PR after checks. Leave GitHub publication to the IDE.",
+          (detail.task.criteria.some(requestsDraftPr) || (fromComposer && detail.linkedPr)) &&
+            "Solumbe will publish this task to its draft PR after checks. Leave GitHub publication to the IDE.",
           question && "Recorded human decision:\nQuestion: " + question + "\nAnswer: " + answer.body,
           decisionMode &&
             [
@@ -418,7 +424,17 @@ export function createTaskService(options) {
       if (!body.attachments?.length && typeof body.body === "string" && (openPR.test(body.body.trim()) || approvalOnly.test(body.body.trim()))) {
         return draftPr(body);
       }
-      return call("addMessage", body);
+      if (body.startCodex === true && (publishing.has(body.taskId) || checking.has(body.taskId)))
+        throw Object.assign(new Error("Wait for the current checks or PR update to finish."), { status: 409 });
+      const saved = await call("addMessage", body);
+      if (body.startCodex !== true || saved.task.state !== "draft") return saved;
+      const current = await call("getTask", body);
+      if (current.task.version !== saved.task.version) return current;
+      try {
+        return await prepare({ taskId: body.taskId, version: saved.task.version, mutationId: "follow-" + body.taskId + "-" + saved.task.version }, true);
+      } catch (error) {
+        return { ...(await call("getTask", body)), preparationError: String(/** @type {Error} */ (error).message ?? error) };
+      }
     },
     decide,
     online: () => online,
