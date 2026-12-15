@@ -165,7 +165,7 @@ test("instruction files persist in the workspace and reach only an explicit task
     assert.equal(launches.length, 2);
     await btn("Continue with Codex").click();
     await btn("Cancel").waitFor();
-    await t.waitFor(() => launches.length === 3, { timeout: pageTimeout });
+    await t.waitFor(() => assert.equal(launches.length, 3), { timeout: pageTimeout });
     assert.deepEqual(
       launches[2].references.map((file) => file.name),
       ["other.txt"],

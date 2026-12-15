@@ -50,6 +50,31 @@ export function checkEvidence(detail) {
   return { rows, passed: Boolean(rows.length && check?.verdict === "passed" && rows.every((r) => r.status === "Passed")) };
 }
 
+export function activityRunSummary(detail, agentLabel, validating = false) {
+  const run = detail?.runs.at(-1);
+  if (run?.purpose !== "execution" || run.status !== "succeeded") return "";
+
+  const elapsed = Date.parse(run.endedAt) - Date.parse(run.createdAt);
+  let duration = "";
+  if (Number.isFinite(elapsed) && elapsed >= 0) {
+    const seconds = Math.round(elapsed / 1000);
+    const minutes = Math.floor(seconds / 60);
+    duration = " in " + (minutes ? minutes + "m" + (seconds % 60 ? " " + (seconds % 60) + "s" : "") : seconds + "s");
+  }
+
+  const check = detail.checks?.at(-1);
+  let result = "not run";
+  if (validating) result = "running";
+  else if (check?.run_id === run.id) {
+    if (detail.checkFreshness === "stale" || check.verdict === "stale" || check.evidence?.revision !== detail.task.revision) result = "stale";
+    else if (check.verdict === "unknown") result = "awaiting result";
+    else if (checkEvidence(detail).passed) result = "passed";
+    else if (detail.checkFreshness === "current" && check.verdict === "failed") result = "failed";
+    else result = "unverified";
+  }
+  return agentLabel + " finished" + duration + " · Project checks " + result;
+}
+
 export function stageTab(detail, choice) {
   if (["activity", "context", "changes"].includes(choice)) return choice;
   if (!detail) return "activity";
