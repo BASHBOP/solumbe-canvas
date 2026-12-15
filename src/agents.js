@@ -1239,6 +1239,8 @@ export function createAgentManager(options) {
     /** @type {string|null} Codex has no final record; its last message is its report. */
     let lastMessage = null;
     let agentError = false;
+    /** @type {string|null} Codex stream diagnostics can be resolved by a completed turn. */
+    let pendingCodexError = null;
     /** @type {string|null} the agent's own words for what went wrong, preferred over stderr noise */
     let agentErrorText = null;
     /** @type {string|null} */
@@ -1288,12 +1290,7 @@ export function createAgentManager(options) {
       } catch {
         return; // a non-JSON line (a banner, a warning) is not an event
       }
-      if (agent === "codex" && parsed.type === "turn.completed") {
-        // Codex may emit generic error events for warnings or recoverable
-        // failures. An explicit completion supersedes them, provided it exits cleanly.
-        agentError = false;
-        agentErrorText = null;
-      }
+      if (agent === "codex" && parsed.type === "turn.completed") pendingCodexError = null;
       if (
         liveEdit &&
         (parsed.type === "stream_event" ||
@@ -1326,7 +1323,9 @@ export function createAgentManager(options) {
           if (step.status === "error") agentError = true;
           continue;
         }
-        if (step.type === "error") {
+        if (step.type === "error" && agent === "codex" && (parsed.type === "error" || parsed.item?.type === "error")) {
+          pendingCodexError = step.label;
+        } else if (step.type === "error") {
           agentError = true;
           agentErrorText = step.label || agentErrorText;
         }
@@ -1436,10 +1435,10 @@ export function createAgentManager(options) {
       };
       if (record.cancelled && !agentError && code !== 0) {
         publish({ status: "skipped", tokens, data: { phase: "cancelled", ...summary } });
-      } else if (code === 0 && !agentError) {
+      } else if (code === 0 && !agentError && !pendingCodexError) {
         publish({ status: "ok", tokens, data: { phase: "done", ...summary } });
       } else {
-        const reason = clip(agentErrorText || stderr.join("").trim() || finalText || `exited with ${signal ?? code}`, 400);
+        const reason = clip(agentErrorText || pendingCodexError || stderr.join("").trim() || finalText || `exited with ${signal ?? code}`, 400);
         publish({ status: "error", tokens, data: { phase: "failed", error: reason, ...summary } });
       }
     });

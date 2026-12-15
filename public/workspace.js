@@ -79,7 +79,7 @@ function button(label, action, className = "") {
     "Set run criteria": "Describe what the agent must accomplish before you start it.",
     "Prepare context": "Find relevant repository files and prepare the task for review or execution.",
     "Open PR": "Run lint, type checks and tests, then open a draft pull request.",
-    "Run checks": "Run the listed validation commands in the task worktree.",
+    "Run project checks": "Run the listed validation commands in the task worktree.",
     "Accept changes": "Record your approval of the changes after project checks pass.",
     "Accept analysis": "Mark the context-only task complete.",
   }[label];
@@ -871,7 +871,7 @@ function renderHeader(run) {
       renderTaskLaunch(actions, run.pick?.agent, busyTask || storage?.healthy === false);
       return;
     } else if (task.state === "running" && run.agent) actions.append(button("Cancel", () => runTaskAction("cancel")));
-    else if (!task.archivedAt && task.state === "review" && tab === "changes") {
+    else if (!task.archivedAt && task.state === "review" && (tab === "changes" || !checkEvidence(run.detail).passed)) {
       const passed = checkEvidence(run.detail).passed;
       const needsPublish = passed && task.criteria.some(requestsDraftPr) && !run.detail.draftCurrent;
       actions.append(
@@ -882,8 +882,11 @@ function renderHeader(run) {
               ? "Awaiting PR handoff"
               : passed
                 ? "Accept changes"
-                : "Run checks",
-          () => runTaskAction(passed ? "accept" : "validate"),
+                : "Run project checks",
+          () => {
+            if (tab !== "changes") setTab("changes");
+            runTaskAction(passed ? "accept" : "validate");
+          },
           "primary",
         ),
       );
