@@ -2,7 +2,7 @@ import { requestsDraftPr } from "/pr-criterion.js";
 import { setupSpeech } from "/speech.js";
 import { createEditView } from "/edit-view.js";
 import { drawPipeline } from "/pipeline-wave.js";
-import { checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
+import { activityRunSummary, checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
 import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
 import { api, el, pref } from "/dom.js";
 import { createComposerPlan, createCriteriaEditor } from "/composer-plan.js";
@@ -120,6 +120,15 @@ function root(run = currentRun()) {
 function status(run) {
   if (run.task) {
     if (run.task.archivedAt) return "Archived · History and changes are preserved";
+    if (tab === "activity" && ["review", "done"].includes(run.task.state)) {
+      const agent = run.agent?.agent;
+      const summary = activityRunSummary(
+        run.detail,
+        agent === "codex" ? "Codex" : (agentLabels[agent] ?? "Agent"),
+        pendingActions.get(run.task.id) === "validate",
+      );
+      if (summary) return summary;
+    }
     return {
       draft: run.task.criteria.length ? "Draft saved · Ready to prepare context" : "Draft saved · Add acceptance criteria",
       ready: "Context ready",
