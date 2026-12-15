@@ -518,10 +518,9 @@ test("task preparation isolates a dirty feature from a stale main, reuses the tr
         await page.locator("#request-status").filter({ hasText: "Could not fetch task base" }).waitFor();
         git(repo, "remote", "set-url", "origin", remote);
         await start("Check fresh base");
-        await page
-          .locator("#request-source")
-          .filter({ hasText: "origin/main · " + expected })
-          .waitFor();
+        const source = page.locator("#request-source").filter({ hasText: "origin/main · " + expected.slice(0, 8) });
+        await source.waitFor();
+        assert.equal(await source.getAttribute("title"), expected);
         await page.locator("#request-status").filter({ hasText: "Context ready" }).waitFor();
       } finally {
         await browser.close();
