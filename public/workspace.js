@@ -1254,9 +1254,15 @@ function editingCriteria() {
   return Boolean(criteriaEditor && criteriaEditor.taskId === selected && (criteriaEditor.dirty || criteriaEditor.node.contains(document.activeElement)));
 }
 
+function criteriaLockReason(task) {
+  if (task.archivedAt) return "Restore this task to edit its criteria.";
+  if (task.state === "running") return "Criteria can be edited when the active attempt finishes.";
+  if (task.blockedReason?.startsWith("Decision needed: ")) return "Answer the pending decision before changing criteria.";
+  return "";
+}
 function criteriaBlock(task) {
   const section = el("section", "context-block criteria-block");
-  const locked = task.archivedAt || task.state === "running" || task.blockedReason?.startsWith("Decision needed: ");
+  const locked = criteriaLockReason(task);
   if (locked) {
     section.append(el("h3", null, "Acceptance criteria"));
     if (task.criteria.length) {
@@ -1264,8 +1270,7 @@ function criteriaBlock(task) {
       for (const item of task.criteria) list.append(el("li", null, item));
       section.append(list);
     } else section.append(el("p", "quiet", "No acceptance criteria."));
-    if (task.state === "running") section.append(el("p", "quiet", "Criteria can be edited when the active attempt finishes."));
-    else if (!task.archivedAt) section.append(el("p", "quiet", "Answer the pending decision before changing criteria."));
+    section.append(el("p", "quiet", locked));
     criteriaEditor = null;
     return section;
   }
@@ -2290,36 +2295,77 @@ byId("online-analysis").addEventListener("change", async (event) => {
     byId("settings-error").textContent = problem.message;
   }
 });
+let settingsSession = null;
+const taskSettings = byId("task-settings");
+const titleInput = byId("task-title-input");
+const saveSettings = byId("task-settings-form").querySelector("button[type=submit]");
+const archiveTask = byId("task-archive");
+
 function openTaskSettings() {
   const task = currentRun()?.task;
   if (!task) return;
-  byId("task-title-input").value = task.title;
-  byId("task-archive").textContent = task.archivedAt ? "Restore task" : "Archive task";
+  const editor = createCriteriaEditor({ label: "Acceptance criteria", items: task.criteria });
+  const container = byId("task-settings-criteria");
+  const reason = criteriaLockReason(task);
+  const fields = el("fieldset");
+  fields.disabled = Boolean(reason);
+  fields.className = "settings-criteria-fields";
+  fields.append(editor.node);
+  container.replaceChildren(fields);
+  if (reason) container.append(el("p", "quiet", reason));
+  settingsSession = { id: task.id, original: task, editor, fields };
+  titleInput.value = task.title;
+  titleInput.readOnly = saveSettings.disabled = archiveTask.disabled = false;
+  archiveTask.textContent = task.archivedAt ? "Restore task" : "Archive task";
   byId("task-settings-error").textContent = "";
   openDialog("task-settings");
+  titleInput.focus();
+  titleInput.select();
 }
 byId("title-diff").addEventListener("click", () => setTab("changes", true));
-byId("rename-task").addEventListener("click", () => {
-  openTaskSettings();
-  byId("task-title-input").select();
-});
+byId("rename-task").addEventListener("click", openTaskSettings);
 byId("task-options-open").addEventListener("click", openTaskSettings);
-byId("task-settings-form").addEventListener("submit", async (event) => {
+async function updateTaskSettings(values) {
+  const session = settingsSession;
+  const task = currentRun()?.task;
+  if (!taskSettings.open || !session || task?.id !== session.id || saveSettings.disabled) return;
+  const message = byId("task-settings-error");
+  if (pendingActions.has(task.id)) {
+    message.textContent = "Another task action is in progress. Try again when it finishes.";
+    return;
+  }
+  if (values.criteria && (criteriaLockReason(task) || JSON.stringify(task.criteria) !== JSON.stringify(session.original.criteria))) {
+    message.textContent = criteriaLockReason(task) || "The criteria changed while you were editing. Reopen Task settings to see the latest version.";
+    return;
+  }
+  message.textContent = "";
+  session.fields.disabled = true;
+  titleInput.readOnly = saveSettings.disabled = archiveTask.disabled = true;
+  try {
+    const saved = await taskAction("", values, "PATCH", task);
+    if (settingsSession === session && taskSettings.open) taskSettings.close();
+    if (values.criteria && saved?.task.id === selected) await taskAction("prepare", {}, "POST", saved.task);
+  } catch (problem) {
+    if (settingsSession === session && taskSettings.open) message.textContent = problem.message;
+  } finally {
+    if (settingsSession === session) {
+      titleInput.readOnly = saveSettings.disabled = archiveTask.disabled = false;
+      session.fields.disabled = Boolean(criteriaLockReason(currentRun()?.task ?? task));
+    }
+  }
+}
+byId("task-settings-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  try {
-    await taskAction("", { title: byId("task-title-input").value }, "PATCH");
-    byId("task-settings").close();
-  } catch (problem) {
-    byId("task-settings-error").textContent = problem.message;
-  }
+  const { original, editor } = settingsSession;
+  const values = {};
+  if (titleInput.value !== original.title) values.title = titleInput.value;
+  const criteria = editor.value();
+  if (JSON.stringify(criteria) !== JSON.stringify(original.criteria)) values.criteria = criteria;
+  if (Object.keys(values).length) void updateTaskSettings(values);
+  else if (!saveSettings.disabled) taskSettings.close();
 });
-byId("task-archive").addEventListener("click", async () => {
-  try {
-    await taskAction("", { archived: !currentRun().task.archivedAt }, "PATCH");
-    byId("task-settings").close();
-  } catch (problem) {
-    byId("task-settings-error").textContent = problem.message;
-  }
+archiveTask.addEventListener("click", () => {
+  void updateTaskSettings({ archived: !currentRun()?.task?.archivedAt });
 });
 byId("storage-export").addEventListener("click", async () => {
   try {
