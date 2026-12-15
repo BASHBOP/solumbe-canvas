@@ -623,6 +623,8 @@ kbd {
   font-size: 12px;
 }
 .request-view {
+  --task-title-size: 1.125rem;
+  --task-text-size: 0.8125rem;
   flex: 1 0 auto;
   min-height: 220px;
 }
@@ -2129,7 +2131,7 @@ body[data-finding-severity]::after {
   padding: 12px 0 8px;
 }
 .heading-copy h1 {
-  font-size: clamp(18px, 1.6vw, 22px);
+  font-size: var(--task-title-size);
   line-height: 1.2;
   letter-spacing: -0.025em;
   margin: 2px 0;
@@ -2167,8 +2169,7 @@ body[data-finding-severity]::after {
   border-radius: 10px;
   background: var(--surface);
 }
-#edit-stage header,
-#live-edit h2 {
+#edit-stage header {
   padding: 13px 16px 0;
 }
 #edit-stage header small {
@@ -2247,18 +2248,13 @@ body[data-finding-severity]::after {
   min-height: 28px;
   align-content: center;
 }
-.work-area:has(.composer.follow-up):has(.request-view:not([hidden])) {
-  overflow: hidden;
-}
 .work-area:has(.composer.follow-up) .request-view {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  scrollbar-gutter: stable;
   padding-inline: 4px;
 }
 .composer.follow-up {
-  position: static;
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
   flex: none;
   margin-block: 8px 12px;
   box-shadow: none;
@@ -2301,12 +2297,8 @@ body[data-finding-severity]::after {
   }
 }
 @media (max-height: 520px) {
-  .work-area:has(.composer.follow-up):has(.request-view:not([hidden])) {
-    overflow: auto;
-  }
-  .work-area:has(.composer.follow-up) .request-view {
-    flex: none;
-    overflow: visible;
+  .composer.follow-up {
+    position: static;
   }
 }
 
@@ -2430,6 +2422,11 @@ body {
     -webkit-backdrop-filter: blur(28px) saturate(125%);
     backdrop-filter: blur(28px) saturate(125%);
   }
+  .composer.follow-up {
+    background: color-mix(in srgb, var(--surface) 62%, transparent);
+    -webkit-backdrop-filter: blur(14px) saturate(135%);
+    backdrop-filter: blur(14px) saturate(135%);
+  }
   .app-header,
   .sidebar,
   .task-tools .view-tools,
@@ -2463,6 +2460,7 @@ body {
   .task-tools .view-tools,
   #tabs,
   .composer,
+  .composer.follow-up,
   .work-area {
     background: var(--material-solid);
     -webkit-backdrop-filter: none;
@@ -2724,23 +2722,44 @@ button.primary:hover:not(:disabled),
   font-size: 12px;
 }
 
-#live-edit.awaiting-patch:not([hidden]) {
+#live-edit {
+  margin: 6px 0;
+}
+.live-edit-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 14px;
-  padding: 6px 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 5px 10px;
 }
-#live-edit.awaiting-patch :is(h2, .edit-toolbar, #live-edit-state) {
-  padding: 0;
+.live-edit-bar h2,
+#live-edit-file,
+#live-edit-state,
+.live-edit-bar .edit-toolbar {
   margin: 0;
+  padding: 0;
 }
-#live-edit.awaiting-patch h2 {
+.live-edit-bar h2 {
   font-size: 14px;
 }
-#live-edit.awaiting-patch .edit-toolbar {
+#live-edit-file {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+#live-edit-state {
+  font-size: 12px;
+  line-height: 1.4;
+}
+.live-edit-bar .edit-toolbar {
   margin-inline-start: auto;
-  order: 1;
+}
+.live-edit-bar .edit-toolbar :is(button, select) {
+  min-height: 28px;
+}
+#live-edit .edit-panes {
+  margin-top: 0;
+  padding-top: 4px;
 }
 #live-edit.awaiting-patch :is(.edit-panes, #live-edit-file, #live-edit-pause) {
   display: none;
@@ -2754,54 +2773,60 @@ button.primary:hover:not(:disabled),
   --activity-ink: #90c9ff;
   --activity-halo: rgb(64 152 255 / 24%);
 }
-#tabs #tab-activity.in-progress {
-  background-image: radial-gradient(ellipse at 20px 50%, var(--activity-halo), transparent 76%);
+@property --edit-border-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
 }
-#tab-activity .activity-wave {
-  display: none;
+#live-edit .edit-panes {
+  position: relative;
 }
-#tab-activity.in-progress svg {
-  color: var(--activity-ink);
-  overflow: visible;
-}
-#tab-activity.in-progress .activity-wave {
-  display: inline;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+#live-edit.live-progress .edit-panes::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   pointer-events: none;
-  filter: drop-shadow(0 0 2px currentColor);
+  border-radius: 0 0 13px 13px;
+  padding: 2px;
+  background: conic-gradient(from var(--edit-border-angle), var(--activity-halo) 0turn 0.56turn, var(--activity-ink) 0.8turn, var(--activity-halo) 1turn);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
 }
 @media (prefers-reduced-motion: no-preference) {
-  #tab-activity.in-progress use {
-    opacity: 0.5;
+  #live-edit.live-progress .edit-panes::after {
+    animation: edit-border-travel 3s linear infinite;
   }
-  #tab-activity.in-progress .activity-wave {
-    stroke-dasharray: 28 110;
-    animation: activity-wave-travel 2.8s linear infinite;
-  }
-  @keyframes activity-wave-travel {
-    from {
-      stroke-dashoffset: 28;
-    }
+  @keyframes edit-border-travel {
     to {
-      stroke-dashoffset: -110;
+      --edit-border-angle: 1turn;
     }
   }
 }
 @media (forced-colors: active) {
-  #tab-activity.in-progress .activity-wave {
-    stroke: Highlight;
-    filter: none;
+  #live-edit.live-progress .edit-panes::after {
+    background: none;
+    border: 2px solid Highlight;
+    mask: none;
+    animation: none;
   }
 }
 
-#history-toggle {
-  margin-block: 6px;
+.task-nav {
+  flex-wrap: wrap;
+  justify-content: flex-start;
 }
-#history-toggle[aria-expanded="true"] ~ #live-edit,
+#history-toggle {
+  margin-inline-start: auto;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+#history-toggle:not([hidden]) + .task-tools {
+  margin-inline-start: 0;
+}
+.request-view:has(#history-toggle[aria-expanded="true"]) #live-edit,
 .request-view:has(#tab-context[aria-selected="true"]) #history-toggle {
   display: none;
 }
@@ -3311,6 +3336,25 @@ button.primary:hover:not(:disabled),
 #title-diff {
   font: 12px var(--mono);
   white-space: nowrap;
+}
+/* Keep navigation, metadata and editor controls on the same reading scale. */
+.request-header :is(button, select),
+.request-status-line :is(#request-status, #request-source, #request-model),
+#tabs [role="tab"],
+.task-nav :is(#history-toggle, summary),
+.live-edit-bar :is(h2, #live-edit-file, #live-edit-state, button, select),
+#title-diff {
+  font: 400 var(--task-text-size)/1.4 var(--sans);
+}
+#tabs [aria-selected="true"],
+.request-status-line #request-status.agent-working,
+#live-edit .live-edit-bar h2 {
+  font-weight: 600;
+}
+#live-edit #live-edit-file,
+#live-edit-text {
+  font-family: var(--mono);
+  font-size: var(--task-text-size);
 }
 .task-heading button:hover {
   background: var(--raised);

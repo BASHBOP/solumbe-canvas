@@ -4,7 +4,7 @@ Solumbe Canvas is a desktop workspace for running coding agents and reviewing th
 
 [Getting started](https://solumbe-canvas.nimblegrebe64.chatgpt.site/docs/getting-started/) · [Desktop releases](https://github.com/BASHBOP/solumbe-canvas/releases) · [Canvas reference](docs/reference.md)
 
-![Canvas tracing a session-cookie question from the task composer to the source file](docs/media/solumbe-ide-walkthrough.gif)
+![Sample live edit in Canvas Activity showing the SameSite cookie change and follow-up composer](docs/media/solumbe-ide-walkthrough.gif)
 
 ## Install the desktop app
 

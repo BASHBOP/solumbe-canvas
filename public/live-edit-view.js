@@ -68,6 +68,7 @@ export function createLiveEditView(speed) {
   }
 
   function render() {
+    panel.classList.toggle("live-progress", Boolean(stream && connected && !paused && (navigation ? navigation.file : draft?.text)));
     if (navigation) {
       const { phase, file, rows = [], line, reason } = navigation;
       panel.hidden = !stream;
@@ -161,6 +162,7 @@ export function createLiveEditView(speed) {
   };
   pause.onclick = () => {
     paused = !paused;
+    render();
     pause.textContent = paused ? "Resume display" : "Pause display";
     reschedule();
   };
