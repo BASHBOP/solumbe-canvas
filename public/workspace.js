@@ -7,6 +7,7 @@ import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } fr
 import { api, el, pref } from "/dom.js";
 import { createComposerPlan, createCriteriaEditor } from "/composer-plan.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
+import { renderDiff } from "/diff.js";
 import { renderMarkdown } from "/markdown.js";
 
 import { describeStage, taskProgress } from "/task-progress.js";
@@ -65,6 +66,9 @@ let health = null;
 let files = [];
 let changesRequest = null;
 let changesRoot = null;
+let changeScope = null;
+let chosenAttempt = null;
+let savedAttempt = null;
 let changesCache = "";
 let documentOpen = false;
 /** A file opened inside the task view: the tab it stands in for, and where that tab was scrolled. @type {{ tab: string, scroll: number }|null} */
@@ -184,6 +188,7 @@ function selectTask(id) {
   changesCache = "";
   changesRequest = null;
   changesRoot = null;
+  changeScope = chosenAttempt = savedAttempt = null;
   byId("panel-changes").replaceChildren();
 }
 
@@ -1503,8 +1508,12 @@ async function renderChanges(run, retry = false) {
   if (!run || (run.task && !taskDetail)) return;
   const selectedRoot = root(run);
   const panel = byId("panel-changes");
-  if (changesRoot !== selectedRoot) {
-    changesRoot = selectedRoot;
+  const attempts = (run.detail?.runs ?? []).filter((item) => item.purpose === "execution");
+  const attempt = attempts.find((item) => item.id === chosenAttempt) ?? attempts.at(-1);
+  const scope = attempt ? (changeScope ?? (attempts.length > 1 ? "attempt" : "task")) : "task";
+  const scopeKey = JSON.stringify([selected, selectedRoot, scope, scope === "attempt" && [attempt.id, attempt.status]]);
+  if (changesRoot !== scopeKey) {
+    changesRoot = scopeKey;
     changesCache = "";
     changesRequest = null;
     panel.replaceChildren();
@@ -1515,7 +1524,16 @@ async function renderChanges(run, retry = false) {
     again.textContent = pendingActions.get(selected) === "validate" ? "Running checks…" : "Run checks again";
   }
   if (changesRequest) return;
-  const request = workspaceChanges(selectedRoot);
+  const pending = attempt && ["queued", "running"].includes(attempt.status);
+  const request =
+    scope === "task"
+      ? workspaceChanges(selectedRoot)
+      : pending
+        ? Promise.resolve({ files: [], pending: true })
+        : savedAttempt?.id === attempt.id
+          ? Promise.resolve(savedAttempt.answer)
+          : api("/tasks/" + selected + "/attempt-diff", { run: attempt.id });
+
   changesRequest = request;
   const feedback = byId("changes-feedback");
   if (retry || !changesCache) {
@@ -1526,6 +1544,7 @@ async function renderChanges(run, retry = false) {
   try {
     const answer = await request;
     if (changesRequest !== request || tab !== "changes" || documentOpen) return;
+    if (scope === "attempt" && !pending) savedAttempt = { id: attempt.id, answer };
     run = currentRun();
     feedback.hidden = true;
     const check = run.detail?.checks?.at(-1);
@@ -1576,6 +1595,62 @@ async function renderChanges(run, retry = false) {
       }
       panel.append(details);
     } else if (run.task?.state === "review") panel.append(el("p", "quiet", "No project checks captured. Configure checks and prepare context again."));
+    if (attempts.length) {
+      const controls = el("div", "change-scopes");
+      function choose(value, id) {
+        changeScope = value;
+        chosenAttempt = id;
+        renderChanges(currentRun());
+      }
+      for (const [value, label] of [
+        ["attempt", "This attempt"],
+        ["task", "Task changes"],
+      ]) {
+        const control = button(label, () => choose(value, chosenAttempt));
+        control.setAttribute("aria-pressed", String(value === scope));
+        controls.append(control);
+      }
+      if (scope === "attempt") {
+        const picker = el("select");
+        picker.setAttribute("aria-label", "Review attempt");
+        attempts.forEach((item, index) => picker.add(new window.Option("Attempt " + (index + 1), item.id)));
+        picker.value = attempt.id;
+        picker.onchange = () => choose("attempt", picker.value);
+        controls.append(picker);
+      }
+      panel.append(controls);
+    }
+    if (scope === "attempt") {
+      if (!answer.files.length)
+        panel.append(
+          el(
+            "p",
+            "doc-note",
+            answer.pending
+              ? "Changes will appear when this attempt finishes."
+              : answer.unavailable
+                ? "No diff was recorded for this attempt."
+                : "This attempt made no file changes.",
+          ),
+        );
+      for (const file of answer.files) {
+        const detail = el("details", "attempt-file");
+        const summary = el("summary", "file-row");
+        summary.append(el("span", "file-status", file.status), el("span", "file-path", file.path));
+        if (file.added !== null) summary.append(el("span", "file-count", `+${file.added} −${file.deleted}`));
+        detail.append(summary);
+        detail.ontoggle = () => {
+          if (!detail.open || detail.children.length > 1) return;
+          const diff = file.patch
+            ? renderDiff(file.patch, file.path)
+            : el("p", "doc-note", file.added === null ? "Binary file changed." : "Patch preview unavailable.");
+          if (file.patch) diff.setAttribute("aria-label", "Changes in this attempt");
+          detail.append(diff);
+        };
+        panel.append(detail);
+      }
+      return;
+    }
     panel.append(el("h3", "changes-heading", selectedRoot === "repo" ? "Changes in main checkout" : "Changes in task worktree"));
     if (!answer.files.length) panel.append(el("p", "doc-note", "No changes against HEAD."));
     for (const file of answer.files) {
