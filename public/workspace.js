@@ -2,7 +2,7 @@ import { requestsDraftPr } from "/pr-criterion.js";
 import { setupSpeech } from "/speech.js";
 import { createEditView } from "/edit-view.js";
 import { drawPipeline } from "/pipeline-wave.js";
-import { activityRunSummary, checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
+import { activityRunSummary, currentFailedCheck, failureMessage, checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
 import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
 import { api, el, pref } from "/dom.js";
 import { createComposerPlan, createCriteriaEditor } from "/composer-plan.js";
@@ -876,7 +876,21 @@ function renderHeader(run) {
   model.hidden = !modelName;
   if (model.textContent !== modelName) model.textContent = modelName;
   statusNode.classList.toggle("agent-working", agentWorking);
-  if (statusNode.textContent !== statusText) statusNode.textContent = statusText;
+  const failureLabel = "Project checks failed";
+  const showFailure = tab === "activity" && Boolean(currentFailedCheck(run.detail)) && statusText?.endsWith(" · " + failureLabel);
+  if (statusNode.textContent !== statusText || Boolean(statusNode.firstElementChild) !== Boolean(showFailure)) {
+    if (showFailure) {
+      const link = button(
+        failureLabel,
+        () => {
+          setTab("changes");
+          byId("failed-check-detail").focus();
+        },
+        "check-failure-link",
+      );
+      statusNode.replaceChildren(document.createTextNode(statusText.slice(0, -failureLabel.length)), link);
+    } else statusNode.textContent = statusText;
+  }
   const stepNode = byId("request-live-step");
   const latest = agentWorking && latestAgentEvent(run)?.data.step;
   const step = latest?.type === "message" ? latest.label : "";
@@ -1465,6 +1479,26 @@ function renderCriterionReview(run, panel, rows, check) {
   panel.append(group);
 }
 
+function renderFailedCheck(check) {
+  const section = byId("failed-check-detail");
+  section.hidden = !check;
+  if (section.dataset.checkId === (check?.id ?? "")) return;
+  section.dataset.checkId = check?.id ?? "";
+  section.replaceChildren();
+  if (!check) return;
+  section.append(el("h3", null, "Failed project check"));
+  const results = check.evidence.results ?? [];
+  for (const [index, result] of results.entries()) {
+    if (result.passed !== false && !result.error) continue;
+    const command = result.command ?? check.evidence.commands?.[index];
+    const line = el("p");
+    if (command) line.append(el("code", null, command.join(" ")), " · ");
+    line.append(typeof result.exitCode === "number" ? "Exit code " + result.exitCode : "Exit code unavailable");
+    section.append(line, el("pre", null, failureMessage(result)));
+  }
+  if (section.childElementCount === 1) section.append(el("p", null, "No command result recorded."));
+}
+
 async function renderChanges(run, retry = false) {
   if (!run || (run.task && !taskDetail)) return;
   const selectedRoot = root(run);
@@ -1664,6 +1698,7 @@ function render() {
     byId("edit-question-text").textContent = question || "";
     renderProgress(run);
     byId("changes-status").hidden = tab !== "changes" || Boolean(inlineDoc);
+    if (tab === "changes") renderFailedCheck(currentFailedCheck(run.detail));
     for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab || Boolean(inlineDoc);
     byId("inline-doc").hidden = !inlineDoc;
     if (!documentOpen && !inlineDoc) {

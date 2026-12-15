@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { activityRunSummary, checkEvidence, stageTab, reportEvidence } from "../public/task-evidence.js";
+import { failureMessage, activityRunSummary, checkEvidence, stageTab, reportEvidence } from "../public/task-evidence.js";
 import { galleryWorkspace, report } from "../fixtures/vendor-gallery/workspace.js";
 
 test("task stage defaults follow execution, preserve a deliberate choice, and keep analysis review in Context", () => {
@@ -93,4 +93,15 @@ test("Activity times only the finished execution and uses the current worktree c
   assert.equal(summary({ runs: [{ ...execution, endedAt: null }] }), "Codex finished · Project checks not run");
   assert.equal(summary({ runs: [{ ...execution, purpose: "context" }] }), "");
   assert.equal(summary({ runs: [{ ...execution, status: "failed" }] }), "");
+});
+
+test("failed commands expose assertion text and preserve unstructured runner output", () => {
+  assert.equal(failureMessage({ output: "not ok 2 - duration\n  error: 'intentional fixture failure'\n  code: ERR_ASSERTION" }), "intentional fixture failure");
+  assert.equal(
+    failureMessage({ output: "not ok 1 - duration\n  error: |-\n    Expected equality\n    61s !== 1m 1s\n  code: ERR_ASSERTION" }),
+    "Expected equality\n    61s !== 1m 1s",
+  );
+  assert.equal(failureMessage({ output: "compile failed\nerror: unknown type" }), "compile failed\nerror: unknown type");
+  assert.equal(failureMessage({ error: "Could not start command" }), "Could not start command");
+  assert.equal(failureMessage({}), "No diagnostic output recorded.");
 });
