@@ -850,7 +850,6 @@ function renderHeader(run) {
     : run.agent
       ? ["preparing", "running"].includes(run.agent.phase)
       : !run.done && !run.failed;
-  byId("tab-activity").classList.toggle("in-progress", working);
   byId("tab-activity").setAttribute("aria-label", working ? "Activity, work in progress" : "Activity");
   renderPrStatus(run.detail?.linkedPr, run.task?.id);
   const title = run.task?.title ?? run.request;

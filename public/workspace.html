@@ -85,7 +85,6 @@
         <section id="request-view" class="request-view" hidden>
           <header class="request-header">
             <div class="heading-copy">
-              <span class="eyebrow" id="request-source"></span>
               <div class="task-heading">
                 <h1 id="request-title"></h1>
                 <button id="rename-task" type="button" aria-label="Rename task" title="Rename task" hidden>✎</button>
@@ -95,6 +94,7 @@
               <div class="request-status-line">
                 <p id="request-status" role="status"></p>
                 <small id="request-model" hidden></small>
+                <span class="eyebrow" id="request-source"></span>
               </div>
               <div id="pr-status" class="request-action" hidden></div>
               <p id="request-live-step" hidden></p>
@@ -113,8 +113,7 @@
                 data-tab="activity"
               >
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                  <use href="/brand-icons.svg#activity" />
-                  <path class="activity-wave" aria-hidden="true" pathLength="100" d="M3 12h4l3-6 4 12 3-6h4" /></svg
+                  <use href="/brand-icons.svg#activity" /></svg
                 >Activity
               </button>
               <button
@@ -142,6 +141,7 @@
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#context" /></svg>Context
               </button>
             </nav>
+            <button id="history-toggle" type="button" class="subtle" aria-expanded="false" aria-controls="edit-stage" hidden>Edit history</button>
             <details class="task-tools">
               <summary>Task overview</summary>
               <div class="view-tools">
@@ -154,18 +154,16 @@
               </div>
             </details>
           </div>
-          <button id="history-toggle" type="button" class="subtle" aria-expanded="false" aria-controls="edit-stage" hidden>Edit history</button>
           <section id="live-edit" class="context-block" hidden aria-label="Live agent edit">
-            <h2>Live edit</h2>
-            <div class="edit-toolbar">
-              <label
-                >Live typing speed
-                <select id="live-edit-speed"></select
-              ></label>
-              <button id="live-edit-pause" type="button">Pause display</button>
+            <div class="live-edit-bar">
+              <h2>Live edit</h2>
+              <strong id="live-edit-file"></strong>
+              <p id="live-edit-state" role="status"></p>
+              <div class="edit-toolbar">
+                <select id="live-edit-speed" aria-label="Live typing speed" title="Live typing speed"></select>
+                <button id="live-edit-pause" type="button">Pause display</button>
+              </div>
             </div>
-            <strong id="live-edit-file"></strong>
-            <p id="live-edit-state" role="status"></p>
             <div class="edit-panes">
               <div id="live-edit-text" role="region" aria-label="Live file lines" tabindex="0">
                 <div id="live-edit-before"></div>
