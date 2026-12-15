@@ -1509,6 +1509,24 @@ function renderFailedCheck(check) {
   if (section.childElementCount === 1) section.append(el("p", null, "No command result recorded."));
 }
 
+function draftChangeQuestion(taskId, attemptNumber, path, row) {
+  const input = byId("request");
+  if (selected !== taskId || byId("ask").hidden || input.readOnly) return;
+  const added = row.type === "add";
+  const location = path + ":" + (added ? row.newNo : row.oldNo);
+  const reference = `Attempt ${attemptNumber}, ${location} (${added ? "added" : "removed"}):\n${added ? "+" : "-"}${row.text}`;
+  const separator = input.value && !input.value.endsWith("\n\n") ? "\n\n" : "";
+  const draft = input.value + separator + reference + "\n\n";
+  if (draft.length > input.maxLength) {
+    error("This line and your draft exceed the follow-up character limit.");
+    return;
+  }
+  input.value = draft;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+}
+
 async function renderChanges(run, retry = false) {
   if (!run || (run.task && !taskDetail)) return;
   const selectedRoot = root(run);
@@ -1646,8 +1664,9 @@ async function renderChanges(run, retry = false) {
         detail.append(summary);
         detail.ontoggle = () => {
           if (!detail.open || detail.children.length > 1) return;
+          const ask = run.task.archivedAt ? null : (row) => draftChangeQuestion(run.task.id, attempts.indexOf(attempt) + 1, file.path, row);
           const diff = file.patch
-            ? renderDiff(file.patch, file.path)
+            ? renderDiff(file.patch, file.path, ask)
             : el("p", "doc-note", file.added === null ? "Binary file changed." : "Patch preview unavailable.");
           if (file.patch) diff.setAttribute("aria-label", "Changes in this attempt");
           detail.append(diff);
