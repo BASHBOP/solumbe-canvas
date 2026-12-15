@@ -50,6 +50,39 @@ export function checkEvidence(detail) {
   return { rows, passed: Boolean(rows.length && check?.verdict === "passed" && rows.every((r) => r.status === "Passed")) };
 }
 
+export function currentFailedCheck(detail) {
+  const check = detail?.checks?.at(-1);
+  if (
+    check?.verdict === "failed" &&
+    detail.checkFreshness === "current" &&
+    check.run_id === detail.runs.at(-1)?.id &&
+    check.evidence?.revision === detail.task.revision
+  )
+    return check;
+  return null;
+}
+
+// Node's TAP reporter puts the assertion in an error field. Other runners keep their recorded output.
+export function failureMessage(result) {
+  if (result.error) return result.error;
+  const output = result.output?.trim() ?? "";
+  if (!/^\s*not ok \d+\b/m.test(output)) return output || "No diagnostic output recorded.";
+  const field = /^([ \t]*)error:[ \t]*(.+)$/m.exec(output);
+  if (!field) return output;
+  if (!/^[|>][-+]?$/.test(field[2])) return field[2].replace(/^(['"])(.*)\1$/, "$2");
+  const lines = output
+    .slice(field.index + field[0].length)
+    .trimStart()
+    .split("\n");
+  const end = lines.findIndex((line, index) => index > 0 && line.trim() && line.search(/\S/) <= field[1].length);
+  return (
+    lines
+      .slice(0, end < 0 ? lines.length : end)
+      .join("\n")
+      .trim() || output
+  );
+}
+
 export function activityRunSummary(detail, agentLabel, validating = false) {
   const run = detail?.runs.at(-1);
   if (run?.purpose !== "execution" || run.status !== "succeeded") return "";
@@ -69,7 +102,7 @@ export function activityRunSummary(detail, agentLabel, validating = false) {
     if (detail.checkFreshness === "stale" || check.verdict === "stale" || check.evidence?.revision !== detail.task.revision) result = "stale";
     else if (check.verdict === "unknown") result = "awaiting result";
     else if (checkEvidence(detail).passed) result = "passed";
-    else if (detail.checkFreshness === "current" && check.verdict === "failed") result = "failed";
+    else if (currentFailedCheck(detail)) result = "failed";
     else result = "unverified";
   }
   return agentLabel + " finished" + duration + " · Project checks " + result;
