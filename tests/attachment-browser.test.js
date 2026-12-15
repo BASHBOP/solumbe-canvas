@@ -8,7 +8,7 @@ import { EventEmitter } from "node:events";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import test from "node:test";
-test("instruction files persist in the workspace and reach only an explicit task launch", { skip: process.env.CANVAS_BROWSER_TESTS !== "1" }, async () => {
+test("instruction files persist in the workspace and reach only an explicit task launch", { skip: process.env.CANVAS_BROWSER_TESTS !== "1" }, async (t) => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "attachment-browser-"));
   const repo = path.join(tmp, "repo"),
     dataDir = path.join(tmp, "data");
@@ -37,7 +37,8 @@ test("instruction files persist in the workspace and reach only an explicit task
     { url } = await server.listen({ port: 0 });
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   const page = await browser.newPage({ viewport: { width: 1350, height: 900 } });
-  page.setDefaultTimeout(45000);
+  const pageTimeout = 45000;
+  page.setDefaultTimeout(pageTimeout);
   const names = ["gallery.png", "brief.pdf", "notes.docx", "inventory.xlsx"];
   const sample = (n) => path.resolve("fixtures/instruction-files", n);
   const btn = (name) => page.getByRole("button", { name, exact: true });
@@ -164,6 +165,7 @@ test("instruction files persist in the workspace and reach only an explicit task
     assert.equal(launches.length, 2);
     await btn("Continue with Codex").click();
     await btn("Cancel").waitFor();
+    await t.waitFor(() => launches.length === 3, { timeout: pageTimeout });
     assert.deepEqual(
       launches[2].references.map((file) => file.name),
       ["other.txt"],

@@ -756,19 +756,16 @@ overview.addEventListener("toggle", async () => {
     if (files.length > 3) sources.append(button("View all in Context", () => setTab("context", true), "overview-more"));
   }
   try {
-    const diff = await api("/workspace/changes", { root: target });
+    const diff = await workspaceChanges(target);
     if (!loading.isConnected) return;
     const row = button("", () => setTab("changes", true), "overview-row");
     const name = [health?.repo.split("/").pop(), diff.branch].filter(Boolean).join(" · ");
     const label = el("span", "overview-branch", name);
     label.title = name;
     row.append(label);
-    if (diff.files.length && diff.files.every((file) => Number.isFinite(file.added) && Number.isFinite(file.deleted))) {
-      row.append(
-        el("span", "overview-added", "+" + diff.files.reduce((sum, file) => sum + file.added, 0).toLocaleString()),
-        el("span", "overview-removed", "−" + diff.files.reduce((sum, file) => sum + file.deleted, 0).toLocaleString()),
-      );
-    } else row.append(el("small", "quiet", diff.files.length ? diff.files.length + " changed files" : "No changes"));
+    const totals = lineTotals(diff.files);
+    if (totals.length) row.append(...totals);
+    else row.append(el("small", "quiet", diff.files.length ? diff.files.length + " changed files" : "No changes"));
     loading.replaceWith(row);
   } catch (problem) {
     loading.textContent = "Changes unavailable · " + problem.message;
@@ -787,6 +784,45 @@ overview.addEventListener("keydown", (event) => {
     event.stopPropagation();
   }
 });
+
+// The header, overview and changes panel can ask for the same Git snapshot in one render.
+const diffRequests = new Map();
+function workspaceChanges(target) {
+  if (!diffRequests.has(target)) {
+    const request = api("/workspace/changes", { root: target }).finally(() => diffRequests.delete(target));
+    diffRequests.set(target, request);
+  }
+  return diffRequests.get(target);
+}
+
+function lineTotals(files) {
+  if (!files.length || !files.every((file) => Number.isFinite(file.added) && Number.isFinite(file.deleted))) return [];
+  return [
+    el("span", "overview-added", "+" + files.reduce((sum, file) => sum + file.added, 0).toLocaleString()),
+    el("span", "overview-removed", "−" + files.reduce((sum, file) => sum + file.deleted, 0).toLocaleString()),
+  ];
+}
+
+let titleDiffKey = "";
+async function refreshTitleDiff(run, force = false) {
+  const target = run?.task && root(run);
+  const key = target && target !== "repo" ? JSON.stringify([run.task.id, target, run.id, run.task.state]) : "";
+  if (!force && key === titleDiffKey) return;
+  const node = byId("title-diff");
+  if (!key || key !== titleDiffKey) node.hidden = true;
+  titleDiffKey = key;
+  if (!key) return;
+  try {
+    const { files } = await workspaceChanges(target);
+    if (titleDiffKey !== key || selected !== run.task.id) return;
+    const label = files.length + (files.length === 1 ? " file" : " files");
+    node.textContent = label;
+    for (const total of lineTotals(files)) node.append(" ", total);
+    node.hidden = false;
+  } catch {
+    if (titleDiffKey === key) node.hidden = true;
+  }
+}
 
 function activeAgentTask(run) {
   return run?.task?.state === "running" && Boolean(run.agent);
@@ -814,6 +850,8 @@ function renderHeader(run) {
   byId("request-source").title = base?.commit ?? "";
   byId("request-source").hidden = !byId("request-source").textContent;
   byId("task-options-open").hidden = !run.task;
+  byId("rename-task").hidden = !run.task;
+  refreshTitleDiff(run);
   const agentWorking = activeAgentTask(run);
   const progress = agentWorking ? taskProgress(run) : null;
   const statusText =
@@ -1434,7 +1472,7 @@ async function renderChanges(run, retry = false) {
     again.textContent = pendingActions.get(selected) === "validate" ? "Running checks…" : "Run checks again";
   }
   if (changesRequest) return;
-  const request = api("/workspace/changes", { root: selectedRoot });
+  const request = workspaceChanges(selectedRoot);
   changesRequest = request;
   const feedback = byId("changes-feedback");
   if (retry || !changesCache) {
@@ -2141,6 +2179,11 @@ function openTaskSettings() {
   byId("task-settings-error").textContent = "";
   openDialog("task-settings");
 }
+byId("title-diff").addEventListener("click", () => setTab("changes", true));
+byId("rename-task").addEventListener("click", () => {
+  openTaskSettings();
+  byId("task-title-input").select();
+});
 byId("task-options-open").addEventListener("click", openTaskSettings);
 byId("task-settings-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2299,6 +2342,7 @@ stream.addEventListener("open", refreshHealth);
 window.setInterval(() => {
   if (document.visibilityState !== "visible") return;
   refreshHealth();
+  if (selected && !documentOpen) refreshTitleDiff(currentRun(), true);
   if (selected && tab === "changes" && !documentOpen) renderChanges(currentRun());
 }, 5000);
 let lastEvidenceRefresh = 0;

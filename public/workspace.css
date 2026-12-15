@@ -3288,3 +3288,24 @@ button.primary:hover:not(:disabled),
   background: transparent;
   color: var(--muted);
 }
+
+.task-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.task-heading button {
+  padding: 2px 4px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  flex: none;
+}
+#title-diff {
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+.task-heading button:hover {
+  background: var(--raised);
+}
