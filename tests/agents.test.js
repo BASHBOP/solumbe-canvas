@@ -420,6 +420,32 @@ test("cancel stops a running agent and the run ends as cancelled, not failed", a
   assert.equal(manager.cancel("run_test_2").status, 404);
 });
 
+test("Codex completion resolves stream diagnostics but preserves terminal and process failures", async () => {
+  const diagnostic = { type: "error", message: "experimental feature enabled" };
+  const completed = { type: "turn.completed" };
+  const failed = { type: "turn.failed", error: { message: "quota exceeded" } };
+  for (const [lines, code, expectedError] of /** @type {[object[], number, string|null][]} */ ([
+    [[diagnostic, completed], 0, null],
+    [[{ type: "item.completed", item: { type: "error", message: diagnostic.message } }, completed], 0, null],
+    [[diagnostic], 0, diagnostic.message],
+    [[diagnostic, failed, completed], 0, failed.error.message],
+    [[diagnostic, completed], 1, "exited with 1"],
+  ])) {
+    const { bus, manager } = managerWith({
+      child: () =>
+        fakeChild(
+          lines.map((line) => JSON.stringify(line)),
+          { code },
+        ),
+    });
+    await manager.launch({ id: "run_diagnostic", request: "fix", agent: "codex" });
+    const events = await waitFor(bus, (all) => all.some((event) => ["done", "failed"].includes(event.data.phase)));
+    assert.equal(events.at(-1).data.phase, expectedError ? "failed" : "done");
+    if (expectedError) assert.equal(events.at(-1).data.error, expectedError);
+    assert.ok(events.some((event) => event.data.step?.label === diagnostic.message));
+  }
+});
+
 test("a non-zero exit is published as failed with the reason", async () => {
   const { bus, manager } = managerWith({ child: () => fakeChild([JSON.stringify({ type: "turn.failed", error: { message: "quota" } })], { code: 1 }) });
   await manager.launch({ id: "run_test_3", request: "fix", agent: "codex" });
