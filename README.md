@@ -1,343 +1,37 @@
-# Solumbe IDE
+# Solumbe Canvas
 
-[macOS pilot guide, provider keys and architecture diagram](docs/macos-pilot.md)
+Solumbe Canvas is a desktop workspace for running coding agents and reviewing their changes. Give an agent a task in its own Git worktree, inspect the diff, and run the project’s checks before accepting the result. [Solumbe](https://github.com/BASHBOP/solumbe) supplies the repository context.
 
-**Deterministic context. Verifiable changes.** Start with a task, inspect the repository context, and review the agent's changes and project checks before accepting the result.
+[Getting started](https://solumbe-canvas.nimblegrebe64.chatgpt.site/docs/getting-started/) · [Desktop releases](https://github.com/BASHBOP/solumbe-canvas/releases) · [Canvas reference](docs/reference.md)
 
-![Solumbe IDE tracing a session-cookie question from the task composer to the line that sets SameSite](docs/media/solumbe-ide-walkthrough.gif)
+![Canvas tracing a session-cookie question from the task composer to the source file](docs/media/solumbe-ide-walkthrough.gif)
 
-[Watch the walkthrough in 1080p with sound](docs/media/solumbe-ide-walkthrough.mp4)
+## Install the desktop app
 
-```
-Task → Context → Changes → Checks → Acceptance
-```
+Download an installer for your operating system from [Releases](https://github.com/BASHBOP/solumbe-canvas/releases). The 0.2.5 installer is named **Solumbe IDE** and includes Node.js. On macOS, open the DMG and drag the app into Applications. Choose **File → Open Repository…** and select a local Git checkout. To run an agent, install and authenticate its CLI first. Agent execution on Windows is unverified for this release.
 
-Version 0.2 introduces System, Light, and Dark appearance and SQLite task history. The original stage dashboard is available at `/diagnostics`. [Workspace specification](docs/specs/deterministic-agent-ide.md)
+## Run your first task
 
-Repository analysis starts locally. Run the desktop app or start the server from a terminal with Node 22.23.3 or newer. [Desktop app](#the-desktop-app)
+1. Choose **New task**. Try “Add the existing test command to the README.” Use a repository that already has a test script.
+2. In desktop 0.2.5, choose **Start task**, inspect **Context**, then choose **Set run criteria**. Enter “Only the README changes” and “The documented command matches the test script.” Save the criteria, select an available agent, and start it. On the current source branch, you can enter criteria in the composer and choose **Start with Codex** or **Prepare only**.
+3. Open **Changes**, read the diff, and choose **Run project checks**. If a check fails, read its output and request a revision in the same task.
+4. When the current changes pass and satisfy your criteria, choose **Accept changes** to record your review. Opening or merging a GitHub pull request is a separate action.
 
-[Solumbe brand guide](docs/brand/README.md)
+## Run from source
 
-## Why this is a separate package
+Use Git and Node.js 22.23.3 or newer. From the root of this repository:
 
-solumbe makes three standing promises: the gate is a pure function of repository state, it needs no network, key or vendor, and every number it reports traces to a measurement. A socket server that watches models execute would break all three if it lived inside the CLI.
-
-So the canvas is an **observer, not a participant**. It imports solumbe's libraries read-only, writes nothing solumbe will ever read, and cannot influence a verdict. That is the same boundary [the model routing doc](https://github.com/BASHBOP/solumbe/blob/main/docs/18-model-routing/README.md) draws around the router, enforced here by being a different package.
-
-## Quick start
-
-```bash
-npm install                 # pulls @bashbop/solumbe from npm
-npm run link:solumbe        # optional: use a local checkout (../solumbe, or SOLUMBE_DIR)
-node src/cli.js serve --repo /path/to/a/repo --log .solumbe/canvas.jsonl --demo
+```sh
+npm ci
+node src/cli.js serve --repo /path/to/your/git-checkout --agents
 ```
 
-Open <http://127.0.0.1:7801>. From another terminal, start a saved task in the repository selected by that running Canvas instance:
+Open <http://127.0.0.1:7801>. For a desktop development build, install [Tauri’s platform prerequisites](https://v2.tauri.app/start/prerequisites/) and run `npm run app:dev`.
 
-```bash
-node src/cli.js task "explain how the session cookie is validated"
-```
+## Contribute
 
-The task appears in the sidebar and starts preparing context. Use `--port` or `SOLUMBE_CANVAS_PORT` to select the instance. To run a standalone pipeline and capture its stage events as JSON:
+Open a pull request with the problem, the change, and the checks you ran. Run `npm run quality` before submitting. It checks version consistency, formatting, lint, types, and the test suite. Use a disposable repository for screenshots and include only the files and task details you intend to share.
 
-```bash
-node src/cli.js emit "fix the session cookie in auth middleware" --repo fixtures/sample-repo --json
-```
-
-## The desktop app
-
-An installable app for macOS, Windows and Linux. It is a thin [Tauri](https://tauri.app) shell around the same server: it starts the server under a Node that ships inside the app, shows the page in a window, and stops the server when it quits. There is nothing to install first, not even Node.
-
-Download an installer from the [releases page](https://github.com/BASHBOP/solumbe-canvas/releases), or build one:
-
-```bash
-npm install
-npm run app:build      # needs Rust (https://rustup.rs); writes src-tauri/target/release/bundle/
-npm run app:dev        # run the app from source
-```
-
-- **Multi-repository workspaces.** Choose **Workspace ▸ New Workspace…**, name the `.solumbe-workspace` file, and select the repository folders. Click **Add projects** in the sidebar to add more folders at once. Click a project to open its tasks and files. Standalone repository windows share a saved Projects list, and each named workspace keeps its own list. **Workspace ▸ Open Workspace…** reopens the saved collection.
-- **Multiple windows.** Each workspace opens in its own window. **File ▸ New Window** opens an independent window for a single repository. Use **File ▸ Open Repository…**, **Open Recent**, or launch the executable again with `--repo <path>`. Windows on the same checkout share its running server. Switching repositories keeps background work running until the last window using that server closes.
-- **Ports.** The first repository uses `7801` (or `SOLUMBE_CANVAS_PORT`) when available. Other repositories get a free loopback port. A running server on the preferred port can be reused for its matching repository and IDE version. CLI clients and hooks that target a fixed port continue to reach the repository served on that port.
-- **Your shell's `PATH`.** An app started from the Dock gets a bare one, so the app reads `PATH` and `TYPESAFE_API_KEY` from your login shell and gives them to the server. That is how it finds `git`, `claude` and `codex`. A key alone does not enable online analysis; choose it in Settings.
-- **macOS updates.** The app checks the private GitHub release feed at launch using your existing GitHub CLI login. It downloads and verifies signed updates and asks when to install and restart. Use **Solumbe IDE ▸ Check for Updates…** to check again.
-- **The page cannot reach the shell.** It is loaded from the local server and is granted no commands and no capabilities.
-
-**Setting up solumbe.** On first launch the app offers to set solumbe up, and `File ▸ Set Up Solumbe…` offers it again. The same thing from a terminal:
-
-```bash
-node src/cli.js setup          # a dry run: says what it would do
-node src/cli.js setup --yes    # do it
-```
-
-It installs the solumbe CLI (`npm install -g @bashbop/solumbe`) and registers the solumbe MCP server with Claude Code, Claude Desktop, Codex, Cursor, VS Code and Gemini, **only where either is missing**. A solumbe that is already installed is left at its version, and an MCP entry that already exists is never replaced, because replacing it would drop whatever you added to it.
-
-The default CI build uses ad-hoc signing on macOS and ships unsigned installers on Windows. A notarized macOS installer is signed with a Developer ID and includes an Apple notarization ticket.
-
-**Windows.** The canvas, the explorer and the diff views are built for Windows, but launching a coding agent there is untested: the launcher relies on process groups and POSIX paths.
-
-## The workspace
-
-The default page is a focused workspace: a task sidebar and one work area, with Activity, Changes, and Context tabs. There is one next action for the selected task. The sidebar collapses with `⌘B` / `Ctrl+B`; on a narrow window it becomes a drawer. Background requests do not switch the selection.
-
-Open **Reports** in the status bar to review Bouncer compliance controls and AIGlare findings on a dedicated page. From a task, Reports scans its working checkout. A failed control or red or amber finding can add its evidence and suggested fix to the current instructions for review. Both scans run locally when the workspace first connects. Results stay available for the server session. Use **Run again** after editing or switching branches. Bouncer reads the repository’s `bouncer.config.json` when present and otherwise uses its default UK OSA and AADC packs.
-
-- **Activity** shows a concise outcome and recent milestones. **Context** shows the request, relevant files, and suggested agent. **Changes** lists what differs from `HEAD`, using the selected agent's worktree when one exists.
-- **Open file** searches repository files. A file or diff replaces the main view with a return button. Markdown has preview/source modes; images and changed-image comparisons are supported.
-- **Settings** offers System, Light, and Dark appearance, applied before first paint. **Search** (`⌘K` / `Ctrl+K`) finds requests and commands.
-- **Help** covers the task workflow, reports, shortcuts, and FAQ. Its feedback form can copy or download Markdown or open a GitHub issue draft.
-- **Details** holds stage records and measured usage. The original pipeline dashboard is available at `/diagnostics` for deeper inspection.
-- The file viewer is read-only. An agent finishing does not establish that project checks passed or that its change was accepted.
-- Tasks retain instructions, acceptance criteria, attempts, and results across restarts. Follow-ups use the saved task worktree. Task settings lets you rename, archive, and restore tasks. Host observations stay under Unassigned activity.
-
-### Saved tasks
-
-Describe the task, add any success criteria, and choose **Start with Codex**. Solumbe prepares context and starts Codex in the task worktree. Choose **Prepare only** to inspect the context before selecting an agent. When Codex is unavailable, **Start task** prepares context. Reopening Solumbe IDE restores the selected task and tab. [First task](docs/screenshots/first-task-light.png) · [Prepared context](docs/screenshots/task-context-dark.png) · [Review and checks](docs/screenshots/task-review-dark.png)
-
-New tasks prepare context in an isolated worktree at the fetched remote default branch. Set `git config solumbe.baseRemote upstream` or `git config solumbe.baseBranch develop` to override the defaults. The task header records the remote, branch and starting commit. Enter follow-up instructions and choose **Continue with Codex** to prepare fresh context and resume in the same worktree. If the task has a linked draft PR, Solumbe runs its publication checks and updates that PR.
-
-In **Changes**, inspect the diff and the listed commands before choosing **Run project checks**. Canvas uses the project's `quality` script when present, otherwise its available `lint`, `typecheck`, and `test` scripts. For other projects, configure `.solumbe/canvas-checks.json` with a `commands` array, for example `{"commands":[["cargo","test"]]}`. Canvas runs these commands in the saved task worktree. **Accept changes** records your decision after checks pass for the current content. Before choosing **Accept changes**, inspect the final diff and compare it with the task’s acceptance criteria. You can request another revision on the same task and review the updated draft PR before accepting changes. Accepting changes records your local review decision and leaves the GitHub PR merge to the maintainer. For a context-only task, review the **Context** tab and choose **Accept analysis**.
-
-A standalone **Open PR** or **Open a draft PR** acceptance criterion requests automatic publication when an execution succeeds. Further successful attempts on that task update the same open PR. Review the final diff and criterion evidence, then accept the checked snapshot when you are satisfied. Acceptance records your local decision independently of GitHub review or merge.
-
-In Review, choose **Open PR** or send “Approved” or “Open PR now”. Solumbe uses your authenticated GitHub CLI to publish the task snapshot against the task base. Before publishing, Solumbe runs lint, type checks, tests, and additional project checks in the task worktree. Missing or failing checks block publication. The draft includes passing results and fresh Bouncer and AIGlare findings. Canvas refreshes the base and reports conflicting paths before publishing. **View PR** opens the saved link. Opening the task or choosing **Refresh PR status** checks GitHub for its current state.
-
-Enable **Settings → Test watcher** to run npm test on changes in the selected checkout for this session. Review failing tests and output beside the instructions. In a prepared task, add the suggested follow-up to your draft and edit or send it when ready.
-
-In Settings, **Export repository history** writes a versioned JSONL snapshot of this repository's tasks, messages, attempts, checks, artifact references, and events. For legacy stage logs, close the server for that repository and run `solumbe-canvas import-log <log.jsonl> --repo <repo>` with the same data directory. The importer reports malformed lines and duplicates and preserves each valid observation with its original provenance.
-
-The server stores tasks in SQLite under the OS application-data directory (`com.bashbop.solumbe-canvas`). The desktop shell passes its native app-data directory to Node. Standalone serving uses the matching convention; `--data-dir <directory>` or `SOLUMBE_CANVAS_DATA_DIR` selects another local directory. Keep live databases off network filesystems and out of source control.
-
-SQLite runs in a worker with foreign keys, full synchronous durability, transactions, mutation IDs, task versions, and persisted event cursors. One task service owns a repository in a data directory. Different worktrees share their Git common-directory identity; unrelated clones remain separate. An unfinished attempt becomes interrupted after restart and is never relaunched automatically. A disk error refuses new mutations and appears as “Could not save”; restart after resolving the storage problem.
-
-Settings can create a consistent database backup. Archiving hides a task and preserves its history and worktrees. Appearance and the explicit model-assisted-analysis preference are saved in the same database. `--online` enables and saves online analysis; `--offline` disables it. Creating a server through the JavaScript factory without `dataDir` uses an isolated in-memory store for embedding/tests; the CLI always supplies a durable directory.
-
-Task APIs use the same origin guards as workspace operations. Use `/tasks` to list or create tasks and `/tasks/<id>` to read or edit a task. Task actions include `messages`, `prepare`, `launch`, `cancel`, `validate`, `draft-pr`, `accept`, `accept-analysis`, and `reopen`. Task writes use a mutation ID and an expected version. `/task-events?after=<cursor>` pages through recorded events. Settings and storage operations use `/settings` and `/storage`. [Light appearance](docs/screenshots/workspace-light.png) · [Dark appearance](docs/screenshots/workspace-dark.png)
-
-| Endpoint                                     | Returns                                                                                        |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `GET /workspace/roots`                       | the repository, and each run that has a worktree on disk                                       |
-| `GET /workspace/tree?root=`                  | tracked and untracked (not ignored) files, with a status letter for each changed path          |
-| `GET /workspace/file?root=&path=[&rev=head]` | text as JSON, or the bytes of a PNG, JPEG, GIF or WebP. `rev=head` reads the committed version |
-| `GET /workspace/changes?root=`               | changed files with line counts; `null` where nothing was counted                               |
-| `GET /workspace/diff?root=&path=`            | a unified diff against `HEAD`                                                                  |
-
-A `root` is `repo` or a run id, never a directory. A `path` is checked after symlinks resolve and cannot leave the root, and `.git` is refused. The endpoints answer only this server's own page: a non-loopback `Host`, another `Origin`, or a cross-site fetch is refused. SVG is only ever returned as text, because it can carry script.
-
-## Two rules the whole package inherits
-
-**A number is either measured or it is `null`.** There is no estimated latency, no assumed token count, no cost derived from a price list standing in for a billed one. `null` renders on the canvas as a dash meaning _not measured_, never as a zero. Where an estimate is genuinely useful, such as the context pack's token count, it travels with the method that produced it (`ceil(characters / 4)`) and is never placed beside a billed figure.
-
-**Every stage says what produced it.** `deterministic` came out of solumbe and is replayable from repository state. `model` came from a vendor call that really happened. `simulated` came from a stand-in that made no call at all. The three are styled differently on the canvas because collapsing the last two is how a demo starts lying about what it proved.
-
-## What actually runs
-
-| Stage | Kind | What it does |
-| --- | --- | --- |
-| `received` | deterministic | an event arrived, from HTTP, a WebSocket, a replay or the CLI |
-| `classify` | deterministic | action and topics, using solumbe's own tokenizer so both agree on what a word is |
-| `context` | deterministic | one solumbe impact pass: AX, containment, candidate files, risk flags |
-| `capability` | deterministic | which solumbe capability answers it, checked against the real MCP tool catalog |
-| `route` | deterministic _or_ model | the tier, from `solumbe route`. Offline it is a labelled heuristic; with `--online` and a key it is a calibrated answer, badged `model`, with its tokens and cost |
-| `execute` | any | the chosen lane runs |
-| `validate` | deterministic | shape and citations, never content |
-| `result` | inherits | terminal record, with measured totals |
-
-### The three lanes
-
-`deterministic` answers with solumbe alone: no model, no key, no network, nothing billed. A read-only capability over an _explain_ or _review_ request always lands here, **even at the premium tier**, because the answer is repository state, and asking a model to restate it would spend tokens to add uncertainty.
-
-`fast` and `reasoning` are the model lanes, and they ship as **simulated** stand-ins. Register a real one to spend real tokens:
-
-```js
-import { registerExecutor } from "@bashbop/solumbe-canvas/src/executors.js";
-
-registerExecutor(
-  "reasoning",
-  async ({ request, context, routing }) => {
-    const response = await callYourModel(routing.hostModel, request, context);
-    return {
-      kind: "model",
-      lane: "reasoning",
-      engine: response.model,
-      tokens: response.usage.total_tokens, // measured, or null
-      costUsd: response.usage.cost ?? null, // measured, or null
-      output: { text: response.text },
-    };
-  },
-  { simulated: false },
-);
-```
-
-### Live lanes (`--live`)
-
-```bash
-ANTHROPIC_API_KEY=… node src/cli.js serve --live --demo
-```
-
-Opt-in, and it refuses to start without a key rather than falling back to a simulation. The router's tier picks the model (cheap → Haiku 4.5, mid → Sonnet 5, premium → Opus 5). Tokens are what the API reports; cost stays "not measured" because the API returns no price. Only the request text, intent, relevant file **paths** and risk flags are sent, never file contents. Any client that can reach the loopback port can trigger a call, so keep it on `127.0.0.1`.
-
-### Launching a coding agent (`--agents`)
-
-```bash
-node src/cli.js serve --repo /path/to/repo --agents
-```
-
-The route stage now also picks a **coding agent** for every request and says which rule picked it:
-
-| Rule        | Agent       | When                                                               |
-| ----------- | ----------- | ------------------------------------------------------------------ |
-| `premium`   | Claude Code | the router put the request at the premium tier                     |
-| `risk`      | Claude Code | solumbe flagged a risk path                                        |
-| `broad`     | Claude Code | a migration, or more than 5 candidate files                        |
-| `contained` | Codex       | a fix, add or remove touching 3 files or fewer, with no risk flags |
-| `default`   | Claude Code | nothing else matched                                               |
-
-The split is a starting judgement, not a measured one. Every launch records what was picked beside what was actually launched, which is the evidence any change to these rules should be argued from.
-
-With `--agents`, the **Agent** panel offers to launch the pick (or the other agent) for a finished run. A launch asks for confirmation first. Then it:
-
-- cuts a git worktree from `HEAD` on branch `canvas/<run id>` under `.solumbe/worktrees/` in the primary checkout. Uncommitted changes in your checkout are not included, and nothing is committed or pushed;
-- runs `claude -p --output-format stream-json` (permission mode `acceptEdits`; shell limited to read-only git and the project's checks; `--setting-sources project,local`, so your user hooks, which restart this canvas when a session opens elsewhere, do not fire), `codex exec --json --sandbox workspace-write`, `copilot -p … --output-format json --no-ask-user` (allowed to read, write and run the same read-only git and project checks; solumbe's `context_pack` is its only MCP tool), or Cursor (see below);
-- streams each step (messages, file reads and edits, commands, and their success or failure) to the canvas as `agent` records under the run's id, adds a ninth box to the flow diagram, and ends with the files changed and a `git diff` command to review them.
-
-New worktrees are excluded through Git’s local info/exclude file. Existing tasks resume in their recorded worktrees, including worktrees in the former home-directory layout.
-
-**Screenshots as evidence.** Every image a tool hands back to the agent (a browser or Playwright screenshot, an image file it read), and every PNG, JPEG, GIF or WebP file it leaves in the worktree, is stored under `.solumbe/worktrees/<run id>.evidence/` (beside the worktree, so storing one never shows in the diff). The agent is told to save its own checks under `evidence/`, which do show up in the diff. The Agent panel shows them as a gallery, the step that returned one is marked 📷, and `GET /runs/<id>/evidence/<name>` serves each full size. Only the file name travels on the event stream, never the image. At most 40 per launch and 10 MB each; anything over that is counted as not kept. SVG is never stored, because it can carry script.
-
-**From a Claude Code session.** The prompt hook sends the session along with each prompt (`{"request", "source", "session": {"id", "transcript"}}` on `/ingest`). A launched agent then gets the conversation, not just a guess from the last few prompts:
-
-- **Claude Code resumes a fork of the session** (`claude --resume <id> --fork-session -p …`). It starts with the whole conversation and is told it now works in the worktree, not the main checkout. The fork gets a new session id, so the original session is never written to. This works from the worktree because Claude Code finds sessions by id, not by directory.
-- **Codex, Copilot and Cursor get the transcript's last turns** (up to 12 turns, 6,000 characters): what was typed and what Claude said. Tool calls, tool results and harness messages are left out. These turns replace the earlier-requests list.
-- If the transcript file is gone, the launch falls back to the earlier requests.
-
-`/ingest` accepts only a session id with its own `<id>.jsonl` under `~/.claude/projects/`, so a caller can't point the canvas at any other file. The run publishes only the session id; the path stays on the server. The Agent panel shows where a run came from, plus a `forked session` or `transcript · N turns` badge on the agent. Two costs to know: a fork sends the whole session history again (about 150k tokens for a long session), and Claude Code's cost estimate for a fork also counts what the original session had already spent, so the panel labels it that way.
-
-**Auto-launch.** With `--auto-launch` (which implies `--agents`), or the **Auto-launch the router's pick** switch in the Agent panel, a finished run launches the agent the router picked with no click or confirmation. The router decides _which_ agent. Separate gates decide _whether_ to launch at all, because every prompt reaches the canvas and most are not tasks. A run is launched only if it has at least 4 words, doesn't read as a question (a leading "what/how/can/is…", or a trailing `?`), its action is `fix`, `add`, `migrate` or `remove` (not `explain`, `review`, or the default `change` when no verb matched), and solumbe ranked at least one file for it. Every run records this decision and its reason on the `route` stage as `autoLaunch`, whether the switch is on or off, and the Agent panel shows it. An auto-launched agent is marked `auto-launched`. If the manager refuses before starting (the two-agent limit, a missing CLI), the run gets an `agent` record with phase `auto-refused` and the reason, and can still be launched by hand. The switch starts off. `POST /agents/auto` with `{"on": true|false}` flips it, behind the same guards as the launch endpoint, and `/health` reports it as `agents.auto`. The switch does not survive a restart.
-
-Cancel stops the agent's whole process group. A launch times out after 30 minutes, and at most two run at once. Tokens are what the agent reported. Claude Code's own cost estimate is shown labelled as its estimate and never counted as cost. Canvas also checks other nvm Node installations for Copilot. If a CLI is not on the server's `PATH`, set `SOLUMBE_CLAUDE_BIN`, `SOLUMBE_CODEX_BIN`, `SOLUMBE_COPILOT_BIN` or `SOLUMBE_CURSOR_BIN`.
-
-**Cursor.** Cursor's CLI became Grok Build's `grok` on 30 November 2026, and `cursor-agent` can still be switched back to the legacy build. Canvas uses `grok` when it is installed, otherwise `cursor-agent`, and reads `--version` to tell which build a `cursor-agent` is:
-
-- legacy: `cursor-agent -p --output-format stream-json --workspace <worktree> --force --sandbox enabled`. Without `--force` an edit is only proposed, so a read-only run leaves it out.
-- Grok Build: `grok -p … --output-format streaming-json --cwd <worktree> --always-approve`. Grok Build's event stream is not documented yet; Canvas reads messages, tool calls and the final result where they match the legacy names and ignores the rest, so a run may show fewer steps until that is pinned down.
-
-Copilot (read tool only) and Codex (read-only sandbox) can take a decision-first run; Claude Code and Cursor cannot. Copilot and Cursor take text and code attachments but not images.
-
-The desktop IDE streams Codex patches by default using an app-server-capable Codex CLI (tested with 0.171.0). Standalone workspace servers can opt in with `SOLUMBE_CODEX_LIVE=1`. Open the running task to follow a proposed patch at your chosen speed. The display marks the tool result as soon as it arrives. An existing agent declaration naming the file and line supplies the inline reason.
-
-The launch endpoints (`POST /runs/<id>/launch` with `{"agent"?: "claude"|"codex"|"copilot"|"cursor"}`, and `POST /runs/<id>/cancel`) edit files, so they refuse anything a page on another origin could send: they require a JSON body, a loopback `Host`, and no `Origin` or this server's own.
-
-## Transports
-
-| Direction | Transport | Endpoint                                                   |
-| --------- | --------- | ---------------------------------------------------------- |
-| in        | HTTP      | `POST /ingest` with `{"request": "…", "source"?, "tool"?}` |
-| in        | WebSocket | `ws://127.0.0.1:7801/ws`, one JSON message per event       |
-| in        | replay    | `solumbe-canvas replay <log.jsonl>`                        |
-| out       | SSE       | `GET /events`, buffered backfill then live                 |
-| out       | WebSocket | every connected socket receives stage events               |
-| out       | JSONL     | `GET /log`, or the file behind `--log`                     |
-
-The WebSocket server is ~200 lines of `node:crypto` and buffer arithmetic in [`src/server/websocket.js`](src/server/websocket.js), because the package has no dependencies. Scope: text, binary and continuation frames, ping/pong, close. No extensions, no compression.
-
-### Every MCP host, not just Claude Code
-
-Claude Code reaches the canvas through a prompt hook. Any other MCP host (Cursor, VS Code, Claude Desktop, Codex) reaches it through solumbe's own MCP server: set `SOLUMBE_CANVAS_URL=http://127.0.0.1:7801` and `SOLUMBE_HOST=<label>` in that host's solumbe entry, and each request-bearing tool call arrives as `{ request, source: <label>, tool }`. Each run shows its host as a badge and the tool on its `received` stage. solumbe's [MCP guide](https://github.com/BASHBOP/solumbe/blob/main/docs/02-mcp-agent-workflows/README.md#realtime-canvas-and-model-routing-opt-in) has the configs.
-
-An agent usually asks several tools about one request in a turn, so an identical request inside 60 seconds is folded into the run already showing it (`"duplicate": true` and that run's `id`), and `/health` counts them under `stats.deduplicated`. A request typed into the canvas itself is never folded: whoever typed it means to run it again.
-
-### The request read (`--online`)
-
-`serve --online` lets the route stage call TypeSafe's Jev when `TYPESAFE_API_KEY` is set, and `/health` reports `online`. solumbe folds three more questions into that same call: what kind of work the request is, which solumbe tool answers it, and whether each ranked file matters. The route row shows them (`read: intent add 1, tool context_pack 0.37 (unsure), 1 file judged irrelevant`), and hovering it lists every file's score. The read is reported and never scored. An answer under its confidence floor is marked unsure, not hidden. It needs an solumbe that asks the read; an older one simply shows none.
-
-### Three constraints, because this listens on a socket
-
-1. **It binds `127.0.0.1`.** A dev surface with no authentication has no business on `0.0.0.0`, and the flag that changes that says so at the call site.
-2. **An ingested event cannot choose the repository.** The repo is fixed when the server starts. Otherwise anything reaching the port could walk solumbe across the filesystem and read back what it found.
-3. **Concurrency is bounded.** Each run does real work, so one noisy producer cannot queue the machine into the ground.
-
-## Replay
-
-```bash
-node src/cli.js replay .solumbe/canvas.jsonl --speed 1 --serve    # re-run an incident at its real pace
-node src/cli.js usage --limit 100                               # solumbe's own usage log, mapped
-```
-
-Replaying solumbe's `~/.solumbe/usage.jsonl` is lossy and the mapping says so: that log records a command, an outcome and a duration, and it knows nothing about tier, lane, tokens or cost. Those come back `null`, listed in each run's `notRecorded`, rather than being invented to fill the track.
-
-## What this cannot show
-
-- Whether a model's answer was **correct**. Validation checks shape and citations, never content.
-- Anything about a **simulated** lane beyond the fact that it was reached.
-- Whether a routing **tier was the right one**. The router is advisory: it has been graded against outcomes (docs/18 in solumbe) and no tier arithmetic has yet been shown to order them.
-
-That last one is the open question, and it is deliberately _not_ solved here. The roadmap item it belongs to, "solumbe uses its own telemetry to improve routing", would have solumbe tuning a heuristic on its own output before any arithmetic has been shown to order outcomes. It needs the treatment `solumbe calibrate` gives the gate: replay history, join to outcomes, measure **regret**, and change a weight as a reviewed code change. The canvas's job is to produce the evidence that backtest will need, not to close the loop on its own.
-
-## Versions and releases
-
-The version follows [Semantic Versioning](https://semver.org). It is written once, in `package.json`; the desktop app reads it from there, and `/health` and `solumbe-canvas --version` report it. A release tag is that version with a `v` in front (`v1.4.0`, `v2.0.0-rc.1`) and nothing else.
-
-What each part means for this package:
-
-| Bump | When | Examples |
-| --- | --- | --- |
-| **major** | something a caller relies on is removed or changes meaning | an HTTP or WebSocket endpoint, a field of a stage event or of `/health`, a CLI command or flag, the `--repo` handoff between the app and a second launch |
-| **minor** | something is added and nothing existing changes | a new endpoint, event field, CLI command or side view |
-| **patch** | a fix or an internal change with no new surface | a bug fix, a styling fix, a dependency update |
-
-While the version is `0.x`, a breaking change bumps the **minor** and everything else bumps the patch, as semver allows before 1.0.
-
-To release:
-
-```bash
-npm run version:bump -- minor     # or major, patch, prerelease, or an exact version. Writes every file that carries it.
-# commit that on a branch, open a pull request, merge it. Then, on the merged main:
-npm run version:tag               # tags HEAD as v<version>. Local only.
-git push origin v0.2.0            # starts the Release workflow
-```
-
-`version:tag` refuses unless the tag would be true: the version files agree, nothing is uncommitted, `HEAD` is exactly `origin/main`, the tag is new, and the version is higher than the newest tag. The Release workflow checks the same thing from its side before it builds anything: a tag that does not match the version in the files fails the run. It then builds the installers into a **draft** release for a person to publish. A tag with a prerelease part (`-rc.1`) is published as a prerelease.
-
-`npm run version:check` is part of `npm run quality`, so a pull request in which one copy of the version has drifted from the others fails CI.
-
-### Signed macOS updates
-
-Build and notarize the **Solumbe** app on the release Mac, then publish it with the matching source commit:
-
-```bash
-npm run tauri -- build --bundles app --config '{"productName":"Solumbe"}'
-bash scripts/publish-macos-update.sh src-tauri/target/release/bundle/macos/Solumbe.app
-```
-
-The build uses the release Mac’s Developer ID signing and Apple notarization environment. The publisher verifies the app, signs the archive with the updater key stored on the release Mac, and publishes a private `desktop-update-v<version>` release after both assets are uploaded. Keep the updater signing key backed up in secure storage. Installed apps use its corresponding public key to verify future releases.
-
-## Tests
-
-```bash
-npm install
-npm run quality   # format:check, lint, typecheck, tests: the whole gate
-```
-
-Run the pieces on their own with `npm test`, `npm run lint`, `npm run typecheck` and `npm run format` while working.
-
-The desktop shell has its own checks, run in CI on Linux, macOS and Windows:
-
-```bash
-npm run app:node && npm run app:smoke     # the server under the Node the app ships, started and stopped the way the app does it
-cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-```
-
-### The contract with solumbe
-
-This package imports solumbe's library files directly (`@bashbop/solumbe/src/lib/*.js`). solumbe publishes no `exports` map and no `main`, so those are **internals, not a supported API**: a rename or a moved file would break the canvas silently, at runtime, in a repository whose own CI never runs these tests.
-
-[`types/solumbe.d.ts`](types/solumbe.d.ts) declares what this package expects of solumbe, narrowly, covering only the functions the adapter calls. That is the static half. [`tests/solumbe-contract.test.js`](tests/solumbe-contract.test.js) is the runtime half, and the tripwire. It asserts the imports resolve, the functions exist, and, the part that matters, that what they _return_ still has the shape the adapter reads. When it breaks, solumbe moved: read the diff on solumbe's side and update [`src/adapters/solumbe.js`](src/adapters/solumbe.js), which is the single file every one of those imports goes through. Do not relax the assertion.
-
-One test in there is not about solumbe at all. `generateRoute` calls Jev whenever `TYPESAFE_API_KEY` is set and `offline` is not explicitly true, so every entry point in this package has to pass `offline` deliberately. If one ever stops, that test fails loudly rather than quietly spending money on every run.
-
-## License
-
-MIT
-
-**Local read-aloud.** In the task workspace, use **Listen to reason** or **Listen to question** to hear the displayed text, and **Stop speech** to cancel. Canvas requests WAV audio from a local Kokoro service at `http://127.0.0.1:8880/v1/audio/speech`. Set `SOLUMBE_KOKORO_URL` to change the loopback base address or `SOLUMBE_KOKORO_VOICE` to change the default voice (`bf_emma`). The speech model runs separately from the IDE.
+- [Canvas reference](docs/reference.md) — agent launch options, task storage, integrations, and desktop builds.
+- [macOS setup and provider credentials](docs/macos-pilot.md) — session key handling and local verification.
+- [Changelog](CHANGELOG.md) · [MIT license](LICENSE).
