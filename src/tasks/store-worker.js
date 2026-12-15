@@ -369,13 +369,26 @@ function saveUserMessage(taskId, body, attachments, runId = /** @type {string|nu
   for (const image of images) insert.run(uuid(), taskId, messageId, image.name, image.type, image.bytes, image.data, image.text, image.note);
 }
 
+/** @param {string} request */
+function defaultTaskTitle(request) {
+  const firstLine = request.split("\n")[0].trim();
+  const sentence = firstLine.split(/[.!?](?:\s|$)/, 1)[0] || firstLine;
+  const purpose = sentence.match(
+    /^(?:update|change|modify) .+? to ((?:add|allow|display|format|handle|include|remove|return|show|support|use|validate) .+)$/i,
+  )?.[1];
+  const title = purpose ? purpose[0].toUpperCase() + purpose.slice(1) : sentence;
+  if (title.length <= 54) return title;
+  const prefix = title.slice(0, 53);
+  return (prefix.replace(/\s+\S*$/, "") || prefix) + "…";
+}
+
 /** @type {Record<string, (input: any) => any>} */
 const methods = {
   initialize,
   createTask(input) {
     return mutation({ ...input, operation: "createTask" }, () => {
       const request = text(input.request, 16000, "request");
-      const title = text(input.title ?? request.split("\n")[0].slice(0, 100), 160, "title");
+      const title = text(input.title ?? defaultTaskTitle(request), 160, "title");
       const criteria = input.criteria === undefined ? [] : criteriaList(input.criteria);
       const id = `task_${uuid()}`;
       const at = now();

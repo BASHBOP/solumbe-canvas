@@ -85,7 +85,11 @@
           <header class="request-header">
             <div class="heading-copy">
               <span class="eyebrow" id="request-source"></span>
-              <h1 id="request-title"></h1>
+              <div class="task-heading">
+                <h1 id="request-title"></h1>
+                <button id="rename-task" type="button" aria-label="Rename task" title="Rename task" hidden>✎</button>
+                <button id="title-diff" type="button" title="Open changes and checks" hidden></button>
+              </div>
 
               <div class="request-status-line">
                 <p id="request-status" role="status"></p>
