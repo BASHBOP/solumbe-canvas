@@ -54,3 +54,25 @@ test("a file opened from a task shows in place of the tab and Back returns to it
     await server.close();
   }
 });
+
+test("a repository search opens its ranked middleware file in Activity", { skip: process.env.CANVAS_BROWSER_TESTS !== "1" }, async () => {
+  const server = createCanvasServer({ repo: "fixtures/sample-repo", offline: true, dataDir: null });
+  const { url } = await server.listen({ port: 0 });
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const { id } = await fetch(url + "/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "where is the auth middleware" }),
+    }).then((r) => r.json());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    await page.goto(url + "/?run=" + id);
+    await page.getByRole("tab", { name: "Activity" }).click();
+    await page.locator("#panel-activity .ranked-file").filter({ hasText: "src/auth/middleware.js" }).click();
+    await page.locator("#inline-doc").getByText("authMiddleware", { exact: true }).first().waitFor();
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+});

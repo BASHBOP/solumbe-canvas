@@ -24,6 +24,7 @@ fi
 codesign --verify --deep --strict "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute "$app"
+node scripts/smoke.mjs "$app/Contents/MacOS/node" "$app/Contents/Resources/app"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

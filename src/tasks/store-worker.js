@@ -169,6 +169,9 @@ function detail(taskId) {
   const handoff = db
     .prepare("SELECT payload FROM events WHERE task_id=? AND run_id=? AND type='draft-pr-opened' ORDER BY sequence DESC LIMIT 1")
     .get(taskId, runs.at(-1)?.id ?? null);
+  const gate = db
+    .prepare("SELECT payload FROM events WHERE task_id=? AND run_id=? AND type='solumbe-gate' ORDER BY sequence DESC LIMIT 1")
+    .get(taskId, runs.at(-1)?.id ?? null);
   const draftPr = handoff ? JSON.parse(String(handoff.payload)) : null;
   const linked = db.prepare("SELECT payload FROM events WHERE task_id=? AND type='draft-pr-opened' ORDER BY sequence DESC LIMIT 1").get(taskId);
   const linkedPr = linked ? JSON.parse(String(linked.payload)) : null;
@@ -207,6 +210,7 @@ function detail(taskId) {
     base: JSON.parse(
       String(db.prepare("SELECT payload FROM events WHERE task_id=? AND type='task-base' ORDER BY sequence LIMIT 1").get(taskId)?.payload ?? "null"),
     ),
+    gate: gate ? JSON.parse(String(gate.payload)) : null,
     criterionLinks: JSON.parse(
       String(
         db
@@ -455,6 +459,12 @@ const methods = {
   },
   recordDraftFailure(input) {
     event(input.taskId, input.runId, "draft-pr-failed", { error: input.error });
+  },
+  recordGate(input) {
+    const saved = detail(input.taskId);
+    if (saved.task.version !== input.version || saved.runs.at(-1)?.id !== input.runId) fail("The task changed during gate evaluation.", 409);
+    const id = input.eventId;
+    if (!db.prepare("SELECT 1 FROM events WHERE id=?").get(id)) event(input.taskId, input.runId, "solumbe-gate", input.evidence, id);
   },
   recordDraft(input) {
     return transaction(() => {

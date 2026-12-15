@@ -232,6 +232,7 @@ export async function runPipeline(request, options) {
         capability: capability.capability,
         simulated,
         valid: validation.ok,
+        ...(capability.capability === "review_gate" && { gateStatus: "not-run" }),
         failedChecks: validation.checks.filter((check) => check.ok === false).map((check) => check.name),
         totalMs: Number((performance.now() - started).toFixed(3)),
         routeSource: routing.model.source,

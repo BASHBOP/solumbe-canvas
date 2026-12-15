@@ -43,6 +43,7 @@ function carriedFor(event) {
     case "validate":
       return data.ok ? `${(data.checks ?? []).length} checks ok` : "checks failed";
     case "result":
+      if (data.gateStatus === "not-run") return "gate not run";
       return data.valid ? "valid" : "invalid";
     default:
       return "";

@@ -1150,8 +1150,9 @@ function renderActivity(run) {
             ? "Repository context is ready to inspect."
             : "Solumbe is preparing the repository context for this request.");
   const context = run.stages.get("context")?.data;
-  const ranked = context?.topFiles ?? context?.summary?.topFiles ?? [];
-  if (run.task && !run.agent && run.task.state === "ready") {
+  const matches = execution?.data?.output?.matches;
+  const ranked = matches ?? context?.topFiles ?? context?.summary?.topFiles ?? [];
+  if ((!run.agent && matches) || (run.task && !run.agent && run.task.state === "ready")) {
     panel.append(el("p", "context-intro", ranked.length ? "Solumbe identified these files for your task." : "Solumbe found no matching files for this task."));
     const group = el("div", filesAlreadyShown ? "ranked-files" : "ranked-files files-arriving");
     for (const item of ranked.slice(0, 4)) {
@@ -1160,6 +1161,7 @@ function renderActivity(run) {
       const row = button("", () => openDoc({ kind: "file", root: root(run), path }), "ranked-file");
       row.style.setProperty("--step-delay", `${group.childElementCount * 45}ms`);
       row.append(el("strong", null, path.split("/").at(-1)), el("small", null, path));
+      if (item.reasons?.length) row.append(el("small", null, item.reasons.join(" · ")));
       group.append(row);
     }
     if (group.childElementCount) panel.append(group);
@@ -1353,7 +1355,7 @@ function renderContext(run) {
     }
   }
   const context = run.stages.get("context")?.data;
-  const files = context?.topFiles ?? context?.summary?.topFiles ?? [];
+  const files = run.stages.get("execute")?.data?.output?.matches ?? context?.topFiles ?? context?.summary?.topFiles ?? [];
   const candidates = el("section", "context-block");
   candidates.append(el("h3", null, "Relevant files"));
   for (const file of files) {
@@ -1576,6 +1578,9 @@ async function renderChanges(run, retry = false) {
       answer,
       check,
       run.detail?.checkFreshness,
+      run.detail?.gate,
+      run.detail?.gateCurrent,
+      pendingActions.get(selected),
       run.task?.version,
       run.detail?.criterionLinks,
       run.detail?.draftCurrent,
@@ -1641,6 +1646,25 @@ async function renderChanges(run, retry = false) {
         controls.append(picker);
       }
       panel.append(controls);
+    }
+    const latestRun = run.detail?.runs.at(-1);
+    if (scope === "task" && latestRun?.purpose === "execution" && latestRun.outcome?.worktree && !pending) {
+      const gate = run.detail.gate;
+      const section = el("section", "context-block");
+      section.append(el("h3", null, "Solumbe gate"));
+      if (gate) {
+        section.append(
+          el("strong", null, (run.detail.gateCurrent ? "" : "Stale · ") + gate.verdict),
+          el("p", "quiet", "Base " + gate.base + " · Evaluated tree " + gate.tree),
+        );
+        if (gate.verdict === "PASS") section.append(el("p", "quiet", "The evaluated change passed the local gate."));
+        for (const check of gate.checks.filter((item) => item.status === "WARN" || item.status === "FAIL"))
+          section.append(el("p", null, check.name + " · " + check.summary));
+      }
+      const control = button(pendingActions.get(selected) === "gate" ? "Running Solumbe gate…" : "Run Solumbe gate", () => runTaskAction("gate"));
+      control.disabled = pendingActions.has(selected);
+      section.append(control);
+      panel.append(section);
     }
     if (scope === "attempt") {
       if (!answer.files.length)
@@ -2531,7 +2555,7 @@ window.setInterval(() => {
 let lastEvidenceRefresh = 0;
 window.setInterval(() => {
   if (document.visibilityState !== "visible") return;
-  const refreshEvidence = taskDetail && ["review", "done"].includes(taskDetail.task.state) && Date.now() - lastEvidenceRefresh > 30000;
+  const refreshEvidence = taskDetail && (taskDetail.gate || ["review", "done"].includes(taskDetail.task.state)) && Date.now() - lastEvidenceRefresh > 30000;
   if (refreshEvidence) lastEvidenceRefresh = Date.now();
   refreshTasks(refreshEvidence);
 }, 1000);
