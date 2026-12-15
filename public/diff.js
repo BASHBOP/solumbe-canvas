@@ -55,8 +55,12 @@ export function parseDiff(text) {
 
 const SIGN = { add: "+", del: "−", ctx: "", hunk: "", meta: "", note: "" };
 
-/** @param {string} text */
-export function renderDiff(text, path = "") {
+/**
+ * @param {string} text
+ * @param {string} path
+ * @param {((row: DiffRow) => void)|null} onAsk
+ */
+export function renderDiff(text, path = "", onAsk = null) {
   const { rows } = parseDiff(text);
   const box = el("div", "diff");
   box.setAttribute("role", "table");
@@ -75,6 +79,14 @@ export function renderDiff(text, path = "") {
         sign,
         colourCode(el("span", "d-text"), row.text, path),
       );
+    }
+    if (onAsk && (row.type === "add" || row.type === "del")) {
+      const ask = el("button", "diff-ask", "Ask about this change");
+      ask.type = "button";
+      const location = row.type === "add" ? "added line " + row.newNo : "removed line " + row.oldNo;
+      ask.setAttribute("aria-label", "Ask about this change in " + path + ", " + location);
+      ask.addEventListener("click", () => onAsk(row));
+      line.append(ask);
     }
     box.append(line);
   }

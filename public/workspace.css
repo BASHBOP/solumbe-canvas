@@ -3358,3 +3358,13 @@ button.primary:hover:not(:disabled),
 .attempt-file .diff {
   overflow-x: auto;
 }
+.diff-ask {
+  margin-inline: auto 0.5rem;
+  padding: 0 0.45rem;
+  font: 11px/1.6 var(--sans);
+}
+@media (hover: hover) {
+  .d-row:not(:hover):not(:focus-within) .diff-ask {
+    opacity: 0;
+  }
+}
