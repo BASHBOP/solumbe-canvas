@@ -56,13 +56,3 @@ spctl --assess --type execute --verbose "$app"
 ```
 
 Both architecture checks should list arm64 and x86_64. The ticket and Gatekeeper checks verify Apple’s assessment of this signed bundle. They do not exercise a paid agent request.
-
-## How this local installer was produced
-
-1. Use the live-edit checkout. Record its base commit and the local modifications. This build includes pilot changes in the working tree, so the base commit alone cannot reproduce its contents.
-2. Run `npm run quality`. Keep the package version, npm lockfile and Cargo manifests synchronized with `node scripts/version.mjs bump` when creating a new build.
-3. Install the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`. Fetch the pinned Node binaries with `node scripts/fetch-node.mjs <target>` for each architecture. Create the Tauri sidecar with `lipo -create` over those two binaries, writing `src-tauri/binaries/node-universal-apple-darwin`.
-4. Run `npm run tauri -- build --target universal-apple-darwin --bundles app`. Compare the bundled server and public assets with the checkout. Verify the native canvas dependency for each architecture against the lockfile and the target architecture.
-5. Sign nested native modules, the Node runtime, the launcher and finally the outer app with the Developer ID Application identity. Use hardened runtime, a secure timestamp and the repository’s executable entitlements.
-6. Zip the signed app with `ditto` and submit it with `xcrun notarytool submit`. Wait for **Accepted** before stapling and validating the app. Put the stapled app, offline guide and Applications shortcut into the disk image. Sign, submit, staple and validate the disk image separately.
-7. Verify the mounted image and the installed app, open a repository and check the served version and Settings form. Exercise each provider with disposable fixture values for local verification. An authenticated provider run is a separate, potentially billable check.

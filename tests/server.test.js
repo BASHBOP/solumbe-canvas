@@ -403,7 +403,7 @@ function upgradeStatus(port, extra) {
           `Host: 127.0.0.1:${port}`,
           "Upgrade: websocket",
           "Connection: Upgrade",
-          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+          `Sec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}`,
           "Sec-WebSocket-Version: 13",
           ...extra,
           "\r\n",

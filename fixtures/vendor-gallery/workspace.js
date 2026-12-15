@@ -11,11 +11,11 @@ import { createAgentManager } from "../../src/agents.js";
 import { EventBus } from "../../src/bus.js";
 
 export const report =
-  "Vendor cards and profiles now show uncropped photos. Selecting a photo opens the fullscreen gallery.\n\nValidation — The agent’s Jest suite passed. The sandbox blocked the browser test server, so the live layout remains unverified.\n\nRelease dependency — The Bashbop API needs to preserve object uploads in vendor responses.";
+  "Vendor cards and profiles now show uncropped photos. Selecting a photo opens the fullscreen gallery.\n\nValidation — The agent’s Jest suite passed. The sandbox blocked the browser test server, so the live layout remains unverified.\n\nRelease dependency — The gallery API needs to preserve object uploads in vendor responses.";
 export async function galleryWorkspace() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "solumbe-gallery-"));
-  const repo = path.join(directory, "bashbop-web");
-  const api = path.join(directory, "bashbop-api");
+  const repo = path.join(directory, "gallery-web");
+  const api = path.join(directory, "gallery-api");
   const worktreeRoot = path.join(directory, "worktrees");
   const runId = "run_fixture_gallery";
   const tree = path.join(worktreeRoot, runId);
@@ -39,7 +39,7 @@ export async function galleryWorkspace() {
     mutationId: "gallery",
   });
   const { task: child } = await peer.call("createTask", {
-    request: `From bashbop-web task ${task.id}\n\nPreserve mixed gallery uploads in the vendor response.`,
+    request: `From gallery-web task ${task.id}\n\nPreserve mixed gallery uploads in the vendor response.`,
     title: "Preserve mixed gallery uploads",
     mutationId: "handoff-" + runId,
   });
@@ -56,7 +56,7 @@ export async function galleryWorkspace() {
     runId,
     task.id,
     json({ agent: "codex", context: { commands } }),
-    json({ workspaceId: runId, worktree: tree, result: `Started bashbop-api task ${child.id}.\n\n${report}` }),
+    json({ workspaceId: runId, worktree: tree, result: `Started gallery-api task ${child.id}.\n\n${report}` }),
     now,
   );
   db.prepare("INSERT INTO checks VALUES (?,?,?,?,?,?,?,?)").run(
