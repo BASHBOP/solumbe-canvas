@@ -439,6 +439,12 @@ kbd {
   gap: 12px;
   margin-bottom: 20px;
 }
+.settings-criteria-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
 .task-settings-form label {
   font-size: 12px;
 }
@@ -3287,6 +3293,70 @@ button.primary:hover:not(:disabled),
   border: 0;
   background: transparent;
   color: var(--muted);
+}
+
+.task-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.task-heading button {
+  padding: 2px 4px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  flex: none;
+}
+#title-diff {
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+.task-heading button:hover {
+  background: var(--raised);
+}
+
+.check-failure-link {
+  color: var(--danger);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+#failed-check-detail {
+  border-inline-start: 3px solid var(--danger);
+  padding: 4px 12px;
+  margin-block: 8px;
+}
+#failed-check-detail :is(h3, p, pre) {
+  margin: 4px 0;
+}
+#failed-check-detail pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.change-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 1rem 0 0.5rem;
+}
+.change-scopes [aria-pressed="true"] {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+.attempt-file > summary {
+  cursor: pointer;
+}
+.attempt-file .diff {
+  overflow-x: auto;
 }
 
 #code-map {

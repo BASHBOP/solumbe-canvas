@@ -4,10 +4,11 @@ import { byteLimit } from "../public/attachment-formats.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { EventEmitter } from "node:events";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import test from "node:test";
-test("instruction files persist in the workspace and reach only an explicit task launch", { skip: process.env.CANVAS_BROWSER_TESTS !== "1" }, async () => {
+test("instruction files persist in the workspace and reach only an explicit task launch", { skip: process.env.CANVAS_BROWSER_TESTS !== "1" }, async (t) => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "attachment-browser-"));
   const repo = path.join(tmp, "repo"),
     dataDir = path.join(tmp, "data");
@@ -19,6 +20,8 @@ test("instruction files persist in the workspace and reach only an explicit task
   execFileSync("git", ["-C", repo, "remote", "add", "origin", bare]);
   const launches = [];
   const agentManager = {
+    liveEdits: new Map(),
+    liveEditChanges: new EventEmitter(),
     worktreeRoot: path.join(tmp, "trees"),
     evidenceDir: (id) => path.join(tmp, "evidence", id),
     worktree: (id) => path.join(tmp, "trees", id),
@@ -34,7 +37,8 @@ test("instruction files persist in the workspace and reach only an explicit task
     { url } = await server.listen({ port: 0 });
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   const page = await browser.newPage({ viewport: { width: 1350, height: 900 } });
-  page.setDefaultTimeout(45000);
+  const pageTimeout = 45000;
+  page.setDefaultTimeout(pageTimeout);
   const names = ["gallery.png", "brief.pdf", "notes.docx", "inventory.xlsx"];
   const sample = (n) => path.resolve("fixtures/instruction-files", n);
   const btn = (name) => page.getByRole("button", { name, exact: true });
@@ -63,10 +67,12 @@ test("instruction files persist in the workspace and reach only an explicit task
     for (const file of detail.attachments)
       assert.deepEqual(Buffer.from(await (await fetch(url + "/tasks/" + id + "/files/" + file.id)).arrayBuffer()), await fs.readFile(sample(file.name)));
     assert.equal(launches.length, 0);
+    await page.goto("about:blank");
     await server.close();
     server = start();
     ({ url } = await server.listen({ port: 0 }));
     await page.goto(url + "/?task=" + id);
+    await page.getByRole("tab", { name: "Context", exact: true }).click();
     await page.getByRole("heading", { name: "Instruction files" }).waitFor();
     for (const name of names)
       await page
@@ -117,7 +123,8 @@ test("instruction files persist in the workspace and reach only an explicit task
     assert.equal(await screenshot.evaluate((image) => image.naturalWidth), 12);
     await screenshot.click();
     await page.locator("#inline-doc img").waitFor();
-    await page.goto(url + "/?task=" + other.task.id);
+    await page.locator("#new-request").click();
+    await input.setInputFiles({ name: "summary.txt", mimeType: "text/plain", buffer: Buffer.from("Summary for the scanned brief") });
     await input.setInputFiles(sample("scan.pdf"));
     await input.setInputFiles({
       name: "preview.gif",
@@ -126,6 +133,7 @@ test("instruction files persist in the workspace and reach only an explicit task
     });
     await page.locator("#request").fill("Inspect scanned brief");
     await page.locator("#send").click();
+    assert.equal(launches.length, 1);
     await btn("Set run criteria").click();
     await page.locator(".criteria-block .criterion-new input").fill("Flag unreadable pages");
     await btn("Save criteria").click();
@@ -146,9 +154,23 @@ test("instruction files persist in the workspace and reach only an explicit task
     await Promise.all([page.waitForResponse((r) => r.url().endsWith("/launch")), btn("Start Codex CLI").click()]);
     assert.deepEqual(
       launches[1].references.map((f) => f.name),
-      ["other.txt"],
+      ["summary.txt"],
     );
     assert.equal(launches[1].images.length, 0);
+
+    await page.goto(url + "/?task=" + other.task.id);
+    await page.locator("#composer-files").getByText("other.txt · Codex · extracted text").waitFor();
+    await input.setInputFiles(sample("scan.pdf"));
+    await page.locator("#request").fill("Inspect the scanned follow-up");
+    assert.equal(launches.length, 2);
+    await btn("Continue with Codex").click();
+    await btn("Cancel").waitFor();
+    await t.waitFor(() => assert.equal(launches.length, 3), { timeout: pageTimeout });
+    assert.deepEqual(
+      launches[2].references.map((file) => file.name),
+      ["other.txt"],
+    );
+    assert.equal(launches[2].images.length, 0);
   } finally {
     await browser.close();
     await server.close();

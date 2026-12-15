@@ -2,11 +2,12 @@ import { requestsDraftPr } from "/pr-criterion.js";
 import { setupSpeech } from "/speech.js";
 import { createEditView } from "/edit-view.js";
 import { drawPipeline } from "/pipeline-wave.js";
-import { checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
+import { activityRunSummary, currentFailedCheck, failureMessage, checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
 import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
 import { api, el, pref } from "/dom.js";
 import { createComposerPlan, createCriteriaEditor } from "/composer-plan.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
+import { renderDiff } from "/diff.js";
 import { renderMarkdown } from "/markdown.js";
 
 import { describeStage, taskProgress } from "/task-progress.js";
@@ -65,6 +66,9 @@ let health = null;
 let files = [];
 let changesRequest = null;
 let changesRoot = null;
+let changeScope = null;
+let chosenAttempt = null;
+let savedAttempt = null;
 let changesCache = "";
 let documentOpen = false;
 /** A file opened inside the task view: the tab it stands in for, and where that tab was scrolled. @type {{ tab: string, scroll: number }|null} */
@@ -79,7 +83,7 @@ function button(label, action, className = "") {
     "Set run criteria": "Describe what the agent must accomplish before you start it.",
     "Prepare context": "Find relevant repository files and prepare the task for review or execution.",
     "Open PR": "Run lint, type checks and tests, then open a draft pull request.",
-    "Run checks": "Run the listed validation commands in the task worktree.",
+    "Run project checks": "Run the listed validation commands in the task worktree.",
     "Accept changes": "Record your approval of the changes after project checks pass.",
     "Accept analysis": "Mark the context-only task complete.",
   }[label];
@@ -120,6 +124,15 @@ function root(run = currentRun()) {
 function status(run) {
   if (run.task) {
     if (run.task.archivedAt) return "Archived · History and changes are preserved";
+    if (tab === "activity" && ["review", "done"].includes(run.task.state)) {
+      const agent = run.agent?.agent;
+      const summary = activityRunSummary(
+        run.detail,
+        agent === "codex" ? "Codex" : (agentLabels[agent] ?? "Agent"),
+        pendingActions.get(run.task.id) === "validate",
+      );
+      if (summary) return summary;
+    }
     return {
       draft: run.task.criteria.length ? "Draft saved · Ready to prepare context" : "Draft saved · Add acceptance criteria",
       ready: "Context ready",
@@ -175,6 +188,7 @@ function selectTask(id) {
   changesCache = "";
   changesRequest = null;
   changesRoot = null;
+  changeScope = chosenAttempt = savedAttempt = null;
   byId("panel-changes").replaceChildren();
 }
 
@@ -756,19 +770,16 @@ overview.addEventListener("toggle", async () => {
     if (files.length > 3) sources.append(button("View all in Context", () => setTab("context", true), "overview-more"));
   }
   try {
-    const diff = await api("/workspace/changes", { root: target });
+    const diff = await workspaceChanges(target);
     if (!loading.isConnected) return;
     const row = button("", () => setTab("changes", true), "overview-row");
     const name = [health?.repo.split("/").pop(), diff.branch].filter(Boolean).join(" · ");
     const label = el("span", "overview-branch", name);
     label.title = name;
     row.append(label);
-    if (diff.files.length && diff.files.every((file) => Number.isFinite(file.added) && Number.isFinite(file.deleted))) {
-      row.append(
-        el("span", "overview-added", "+" + diff.files.reduce((sum, file) => sum + file.added, 0).toLocaleString()),
-        el("span", "overview-removed", "−" + diff.files.reduce((sum, file) => sum + file.deleted, 0).toLocaleString()),
-      );
-    } else row.append(el("small", "quiet", diff.files.length ? diff.files.length + " changed files" : "No changes"));
+    const totals = lineTotals(diff.files);
+    if (totals.length) row.append(...totals);
+    else row.append(el("small", "quiet", diff.files.length ? diff.files.length + " changed files" : "No changes"));
     loading.replaceWith(row);
   } catch (problem) {
     loading.textContent = "Changes unavailable · " + problem.message;
@@ -787,6 +798,45 @@ overview.addEventListener("keydown", (event) => {
     event.stopPropagation();
   }
 });
+
+// The header, overview and changes panel can ask for the same Git snapshot in one render.
+const diffRequests = new Map();
+function workspaceChanges(target) {
+  if (!diffRequests.has(target)) {
+    const request = api("/workspace/changes", { root: target }).finally(() => diffRequests.delete(target));
+    diffRequests.set(target, request);
+  }
+  return diffRequests.get(target);
+}
+
+function lineTotals(files) {
+  if (!files.length || !files.every((file) => Number.isFinite(file.added) && Number.isFinite(file.deleted))) return [];
+  return [
+    el("span", "overview-added", "+" + files.reduce((sum, file) => sum + file.added, 0).toLocaleString()),
+    el("span", "overview-removed", "−" + files.reduce((sum, file) => sum + file.deleted, 0).toLocaleString()),
+  ];
+}
+
+let titleDiffKey = "";
+async function refreshTitleDiff(run, force = false) {
+  const target = run?.task && root(run);
+  const key = target && target !== "repo" ? JSON.stringify([run.task.id, target, run.id, run.task.state]) : "";
+  if (!force && key === titleDiffKey) return;
+  const node = byId("title-diff");
+  if (!key || key !== titleDiffKey) node.hidden = true;
+  titleDiffKey = key;
+  if (!key) return;
+  try {
+    const { files } = await workspaceChanges(target);
+    if (titleDiffKey !== key || selected !== run.task.id) return;
+    const label = files.length + (files.length === 1 ? " file" : " files");
+    node.textContent = label;
+    for (const total of lineTotals(files)) node.append(" ", total);
+    node.hidden = false;
+  } catch {
+    if (titleDiffKey === key) node.hidden = true;
+  }
+}
 
 function activeAgentTask(run) {
   return run?.task?.state === "running" && Boolean(run.agent);
@@ -814,6 +864,8 @@ function renderHeader(run) {
   byId("request-source").title = base?.commit ?? "";
   byId("request-source").hidden = !byId("request-source").textContent;
   byId("task-options-open").hidden = !run.task;
+  byId("rename-task").hidden = !run.task;
+  refreshTitleDiff(run);
   const agentWorking = activeAgentTask(run);
   const progress = agentWorking ? taskProgress(run) : null;
   const statusText =
@@ -829,7 +881,21 @@ function renderHeader(run) {
   model.hidden = !modelName;
   if (model.textContent !== modelName) model.textContent = modelName;
   statusNode.classList.toggle("agent-working", agentWorking);
-  if (statusNode.textContent !== statusText) statusNode.textContent = statusText;
+  const failureLabel = "Project checks failed";
+  const showFailure = tab === "activity" && Boolean(currentFailedCheck(run.detail)) && statusText?.endsWith(" · " + failureLabel);
+  if (statusNode.textContent !== statusText || Boolean(statusNode.firstElementChild) !== Boolean(showFailure)) {
+    if (showFailure) {
+      const link = button(
+        failureLabel,
+        () => {
+          setTab("changes");
+          byId("failed-check-detail").focus();
+        },
+        "check-failure-link",
+      );
+      statusNode.replaceChildren(document.createTextNode(statusText.slice(0, -failureLabel.length)), link);
+    } else statusNode.textContent = statusText;
+  }
   const stepNode = byId("request-live-step");
   const latest = agentWorking && latestAgentEvent(run)?.data.step;
   const step = latest?.type === "message" ? latest.label : "";
@@ -871,7 +937,7 @@ function renderHeader(run) {
       renderTaskLaunch(actions, run.pick?.agent, busyTask || storage?.healthy === false);
       return;
     } else if (task.state === "running" && run.agent) actions.append(button("Cancel", () => runTaskAction("cancel")));
-    else if (!task.archivedAt && task.state === "review" && tab === "changes") {
+    else if (!task.archivedAt && task.state === "review" && (tab === "changes" || !checkEvidence(run.detail).passed)) {
       const passed = checkEvidence(run.detail).passed;
       const needsPublish = passed && task.criteria.some(requestsDraftPr) && !run.detail.draftCurrent;
       actions.append(
@@ -882,8 +948,11 @@ function renderHeader(run) {
               ? "Awaiting PR handoff"
               : passed
                 ? "Accept changes"
-                : "Run checks",
-          () => runTaskAction(passed ? "accept" : "validate"),
+                : "Run project checks",
+          () => {
+            if (tab !== "changes") setTab("changes");
+            runTaskAction(passed ? "accept" : "validate");
+          },
           "primary",
         ),
       );
@@ -1185,9 +1254,15 @@ function editingCriteria() {
   return Boolean(criteriaEditor && criteriaEditor.taskId === selected && (criteriaEditor.dirty || criteriaEditor.node.contains(document.activeElement)));
 }
 
+function criteriaLockReason(task) {
+  if (task.archivedAt) return "Restore this task to edit its criteria.";
+  if (task.state === "running") return "Criteria can be edited when the active attempt finishes.";
+  if (task.blockedReason?.startsWith("Decision needed: ")) return "Answer the pending decision before changing criteria.";
+  return "";
+}
 function criteriaBlock(task) {
   const section = el("section", "context-block criteria-block");
-  const locked = task.archivedAt || task.state === "running" || task.blockedReason?.startsWith("Decision needed: ");
+  const locked = criteriaLockReason(task);
   if (locked) {
     section.append(el("h3", null, "Acceptance criteria"));
     if (task.criteria.length) {
@@ -1195,8 +1270,7 @@ function criteriaBlock(task) {
       for (const item of task.criteria) list.append(el("li", null, item));
       section.append(list);
     } else section.append(el("p", "quiet", "No acceptance criteria."));
-    if (task.state === "running") section.append(el("p", "quiet", "Criteria can be edited when the active attempt finishes."));
-    else if (!task.archivedAt) section.append(el("p", "quiet", "Answer the pending decision before changing criteria."));
+    section.append(el("p", "quiet", locked));
     criteriaEditor = null;
     return section;
   }
@@ -1415,12 +1489,36 @@ function renderCriterionReview(run, panel, rows, check) {
   panel.append(group);
 }
 
+function renderFailedCheck(check) {
+  const section = byId("failed-check-detail");
+  section.hidden = !check;
+  if (section.dataset.checkId === (check?.id ?? "")) return;
+  section.dataset.checkId = check?.id ?? "";
+  section.replaceChildren();
+  if (!check) return;
+  section.append(el("h3", null, "Failed project check"));
+  const results = check.evidence.results ?? [];
+  for (const [index, result] of results.entries()) {
+    if (result.passed !== false && !result.error) continue;
+    const command = result.command ?? check.evidence.commands?.[index];
+    const line = el("p");
+    if (command) line.append(el("code", null, command.join(" ")), " · ");
+    line.append(typeof result.exitCode === "number" ? "Exit code " + result.exitCode : "Exit code unavailable");
+    section.append(line, el("pre", null, failureMessage(result)));
+  }
+  if (section.childElementCount === 1) section.append(el("p", null, "No command result recorded."));
+}
+
 async function renderChanges(run, retry = false) {
   if (!run || (run.task && !taskDetail)) return;
   const selectedRoot = root(run);
   const panel = byId("panel-changes");
-  if (changesRoot !== selectedRoot) {
-    changesRoot = selectedRoot;
+  const attempts = (run.detail?.runs ?? []).filter((item) => item.purpose === "execution");
+  const attempt = attempts.find((item) => item.id === chosenAttempt) ?? attempts.at(-1);
+  const scope = attempt ? (changeScope ?? (attempts.length > 1 ? "attempt" : "task")) : "task";
+  const scopeKey = JSON.stringify([selected, selectedRoot, scope, scope === "attempt" && [attempt.id, attempt.status]]);
+  if (changesRoot !== scopeKey) {
+    changesRoot = scopeKey;
     changesCache = "";
     changesRequest = null;
     panel.replaceChildren();
@@ -1431,7 +1529,16 @@ async function renderChanges(run, retry = false) {
     again.textContent = pendingActions.get(selected) === "validate" ? "Running checks…" : "Run checks again";
   }
   if (changesRequest) return;
-  const request = api("/workspace/changes", { root: selectedRoot });
+  const pending = attempt && ["queued", "running"].includes(attempt.status);
+  const request =
+    scope === "task"
+      ? workspaceChanges(selectedRoot)
+      : pending
+        ? Promise.resolve({ files: [], pending: true })
+        : savedAttempt?.id === attempt.id
+          ? Promise.resolve(savedAttempt.answer)
+          : api("/tasks/" + selected + "/attempt-diff", { run: attempt.id });
+
   changesRequest = request;
   const feedback = byId("changes-feedback");
   if (retry || !changesCache) {
@@ -1442,6 +1549,7 @@ async function renderChanges(run, retry = false) {
   try {
     const answer = await request;
     if (changesRequest !== request || tab !== "changes" || documentOpen) return;
+    if (scope === "attempt" && !pending) savedAttempt = { id: attempt.id, answer };
     run = currentRun();
     feedback.hidden = true;
     const check = run.detail?.checks?.at(-1);
@@ -1492,6 +1600,62 @@ async function renderChanges(run, retry = false) {
       }
       panel.append(details);
     } else if (run.task?.state === "review") panel.append(el("p", "quiet", "No project checks captured. Configure checks and prepare context again."));
+    if (attempts.length) {
+      const controls = el("div", "change-scopes");
+      function choose(value, id) {
+        changeScope = value;
+        chosenAttempt = id;
+        renderChanges(currentRun());
+      }
+      for (const [value, label] of [
+        ["attempt", "This attempt"],
+        ["task", "Task changes"],
+      ]) {
+        const control = button(label, () => choose(value, chosenAttempt));
+        control.setAttribute("aria-pressed", String(value === scope));
+        controls.append(control);
+      }
+      if (scope === "attempt") {
+        const picker = el("select");
+        picker.setAttribute("aria-label", "Review attempt");
+        attempts.forEach((item, index) => picker.add(new window.Option("Attempt " + (index + 1), item.id)));
+        picker.value = attempt.id;
+        picker.onchange = () => choose("attempt", picker.value);
+        controls.append(picker);
+      }
+      panel.append(controls);
+    }
+    if (scope === "attempt") {
+      if (!answer.files.length)
+        panel.append(
+          el(
+            "p",
+            "doc-note",
+            answer.pending
+              ? "Changes will appear when this attempt finishes."
+              : answer.unavailable
+                ? "No diff was recorded for this attempt."
+                : "This attempt made no file changes.",
+          ),
+        );
+      for (const file of answer.files) {
+        const detail = el("details", "attempt-file");
+        const summary = el("summary", "file-row");
+        summary.append(el("span", "file-status", file.status), el("span", "file-path", file.path));
+        if (file.added !== null) summary.append(el("span", "file-count", `+${file.added} −${file.deleted}`));
+        detail.append(summary);
+        detail.ontoggle = () => {
+          if (!detail.open || detail.children.length > 1) return;
+          const diff = file.patch
+            ? renderDiff(file.patch, file.path)
+            : el("p", "doc-note", file.added === null ? "Binary file changed." : "Patch preview unavailable.");
+          if (file.patch) diff.setAttribute("aria-label", "Changes in this attempt");
+          detail.append(diff);
+        };
+        panel.append(detail);
+      }
+      return;
+    }
     panel.append(el("h3", "changes-heading", selectedRoot === "repo" ? "Changes in main checkout" : "Changes in task worktree"));
     if (!answer.files.length) panel.append(el("p", "doc-note", "No changes against HEAD."));
     for (const file of answer.files) {
@@ -1614,6 +1778,7 @@ function render() {
     byId("edit-question-text").textContent = question || "";
     renderProgress(run);
     byId("changes-status").hidden = tab !== "changes" || Boolean(inlineDoc);
+    if (tab === "changes") renderFailedCheck(currentFailedCheck(run.detail));
     for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab || Boolean(inlineDoc);
     byId("inline-doc").hidden = !inlineDoc;
     if (!documentOpen && !inlineDoc) {
@@ -2130,31 +2295,77 @@ byId("online-analysis").addEventListener("change", async (event) => {
     byId("settings-error").textContent = problem.message;
   }
 });
+let settingsSession = null;
+const taskSettings = byId("task-settings");
+const titleInput = byId("task-title-input");
+const saveSettings = byId("task-settings-form").querySelector("button[type=submit]");
+const archiveTask = byId("task-archive");
+
 function openTaskSettings() {
   const task = currentRun()?.task;
   if (!task) return;
-  byId("task-title-input").value = task.title;
-  byId("task-archive").textContent = task.archivedAt ? "Restore task" : "Archive task";
+  const editor = createCriteriaEditor({ label: "Acceptance criteria", items: task.criteria });
+  const container = byId("task-settings-criteria");
+  const reason = criteriaLockReason(task);
+  const fields = el("fieldset");
+  fields.disabled = Boolean(reason);
+  fields.className = "settings-criteria-fields";
+  fields.append(editor.node);
+  container.replaceChildren(fields);
+  if (reason) container.append(el("p", "quiet", reason));
+  settingsSession = { id: task.id, original: task, editor, fields };
+  titleInput.value = task.title;
+  titleInput.readOnly = saveSettings.disabled = archiveTask.disabled = false;
+  archiveTask.textContent = task.archivedAt ? "Restore task" : "Archive task";
   byId("task-settings-error").textContent = "";
   openDialog("task-settings");
+  titleInput.focus();
+  titleInput.select();
 }
+byId("title-diff").addEventListener("click", () => setTab("changes", true));
+byId("rename-task").addEventListener("click", openTaskSettings);
 byId("task-options-open").addEventListener("click", openTaskSettings);
-byId("task-settings-form").addEventListener("submit", async (event) => {
+async function updateTaskSettings(values) {
+  const session = settingsSession;
+  const task = currentRun()?.task;
+  if (!taskSettings.open || !session || task?.id !== session.id || saveSettings.disabled) return;
+  const message = byId("task-settings-error");
+  if (pendingActions.has(task.id)) {
+    message.textContent = "Another task action is in progress. Try again when it finishes.";
+    return;
+  }
+  if (values.criteria && (criteriaLockReason(task) || JSON.stringify(task.criteria) !== JSON.stringify(session.original.criteria))) {
+    message.textContent = criteriaLockReason(task) || "The criteria changed while you were editing. Reopen Task settings to see the latest version.";
+    return;
+  }
+  message.textContent = "";
+  session.fields.disabled = true;
+  titleInput.readOnly = saveSettings.disabled = archiveTask.disabled = true;
+  try {
+    const saved = await taskAction("", values, "PATCH", task);
+    if (settingsSession === session && taskSettings.open) taskSettings.close();
+    if (values.criteria && saved?.task.id === selected) await taskAction("prepare", {}, "POST", saved.task);
+  } catch (problem) {
+    if (settingsSession === session && taskSettings.open) message.textContent = problem.message;
+  } finally {
+    if (settingsSession === session) {
+      titleInput.readOnly = saveSettings.disabled = archiveTask.disabled = false;
+      session.fields.disabled = Boolean(criteriaLockReason(currentRun()?.task ?? task));
+    }
+  }
+}
+byId("task-settings-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  try {
-    await taskAction("", { title: byId("task-title-input").value }, "PATCH");
-    byId("task-settings").close();
-  } catch (problem) {
-    byId("task-settings-error").textContent = problem.message;
-  }
+  const { original, editor } = settingsSession;
+  const values = {};
+  if (titleInput.value !== original.title) values.title = titleInput.value;
+  const criteria = editor.value();
+  if (JSON.stringify(criteria) !== JSON.stringify(original.criteria)) values.criteria = criteria;
+  if (Object.keys(values).length) void updateTaskSettings(values);
+  else if (!saveSettings.disabled) taskSettings.close();
 });
-byId("task-archive").addEventListener("click", async () => {
-  try {
-    await taskAction("", { archived: !currentRun().task.archivedAt }, "PATCH");
-    byId("task-settings").close();
-  } catch (problem) {
-    byId("task-settings-error").textContent = problem.message;
-  }
+archiveTask.addEventListener("click", () => {
+  void updateTaskSettings({ archived: !currentRun()?.task?.archivedAt });
 });
 byId("storage-export").addEventListener("click", async () => {
   try {
@@ -2296,6 +2507,7 @@ stream.addEventListener("open", refreshHealth);
 window.setInterval(() => {
   if (document.visibilityState !== "visible") return;
   refreshHealth();
+  if (selected && !documentOpen) refreshTitleDiff(currentRun(), true);
   if (selected && tab === "changes" && !documentOpen) renderChanges(currentRun());
 }, 5000);
 let lastEvidenceRefresh = 0;

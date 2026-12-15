@@ -86,7 +86,11 @@
           <header class="request-header">
             <div class="heading-copy">
               <span class="eyebrow" id="request-source"></span>
-              <h1 id="request-title"></h1>
+              <div class="task-heading">
+                <h1 id="request-title"></h1>
+                <button id="rename-task" type="button" aria-label="Rename task" title="Rename task" hidden>✎</button>
+                <button id="title-diff" type="button" title="Open changes and checks" hidden></button>
+              </div>
 
               <div class="request-status-line">
                 <p id="request-status" role="status"></p>
@@ -235,6 +239,7 @@
           </section>
           <div id="panel-activity" class="task-panel" role="tabpanel" aria-labelledby="tab-activity"></div>
           <div id="changes-status" hidden>
+            <section id="failed-check-detail" tabindex="-1" aria-label="Failed project check" hidden></section>
             <div id="changes-feedback" hidden>
               <span id="changes-feedback-text" role="status"></span> <button id="retry-changes" type="button" hidden>Retry</button>
             </div>
@@ -429,7 +434,7 @@
       </header>
       <form id="task-settings-form" class="task-settings-form">
         <label for="task-title-input">Title</label><input id="task-title-input" required maxlength="160" />
-        <p class="quiet">Edit acceptance criteria in the task's Context tab.</p>
+        <div id="task-settings-criteria"></div>
         <button class="primary" type="submit">Save task settings</button>
       </form>
       <button id="task-archive" class="subtle" type="button">Archive task</button>

@@ -56,6 +56,27 @@ test("tasks, conversation and settings survive reopening; retries are idempotent
   }
 });
 
+test("new tasks get a short title and renaming preserves the full instructions", async () => {
+  const context = await fixture();
+  const store = await createTaskStore(context);
+  try {
+    const request = "Update the dashboard to show outstanding invoices. Include the due dates and keep the current sort order.";
+    const { task } = await store.call("createTask", { request, mutationId: "generated" });
+    assert.equal(task.title, "Show outstanding invoices");
+    const renamed = await store.call("updateTask", { taskId: task.id, version: task.version, title: "Invoice review", mutationId: "rename" });
+    assert.equal(renamed.task.title, "Invoice review");
+    assert.equal(renamed.task.request, request);
+    const long = await store.call("createTask", { request: "Investigate ".repeat(12), mutationId: "long" });
+    assert.ok(long.task.title.length <= 54);
+    assert.match(long.task.title, /Investigate…$/);
+    const custom = await store.call("createTask", { request, title: "Q4 dashboard", mutationId: "custom" });
+    assert.equal(custom.task.title, "Q4 dashboard");
+  } finally {
+    await store.close();
+    await fs.rm(context.directory, { recursive: true, force: true });
+  }
+});
+
 test("attempts are saved before work; a restarted service marks unfinished work interrupted without relaunching", async () => {
   const context = await fixture();
   let store = await createTaskStore(context);

@@ -242,7 +242,7 @@ function cursor() {
 function initialize() {
   if (initialized) return { sqlite: version(), journal: journal(), repository, durable: filename !== ":memory:" };
   const schema = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-  if (schema > 3) fail("This task database was created by a newer Canvas version. Update the app before opening it.", 503);
+  if (schema > 4) fail("This task database was created by a newer Canvas version. Update the app before opening it.", 503);
   db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;");
   const parts = version().split(".").map(Number);
   const patched = parts[0] > 3 || (parts[0] === 3 && (parts[1] > 51 || (parts[1] === 51 && parts[2] >= 3)));
@@ -309,6 +309,11 @@ function initialize() {
       );
       db.prepare("INSERT INTO schema_migrations VALUES (3, ?)").run(now());
     });
+  if (schema < 4)
+    transaction(() => {
+      db.exec("CREATE TABLE attempt_diffs (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, data TEXT NOT NULL) STRICT; PRAGMA user_version=4");
+      db.prepare("INSERT INTO schema_migrations VALUES (4, ?)").run(now());
+    });
   transaction(() => {
     db.prepare(
       "INSERT INTO repositories VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, root=excluded.root, updated_at=excluded.updated_at",
@@ -369,13 +374,26 @@ function saveUserMessage(taskId, body, attachments, runId = /** @type {string|nu
   for (const image of images) insert.run(uuid(), taskId, messageId, image.name, image.type, image.bytes, image.data, image.text, image.note);
 }
 
+/** @param {string} request */
+function defaultTaskTitle(request) {
+  const firstLine = request.split("\n")[0].trim();
+  const sentence = firstLine.split(/[.!?](?:\s|$)/, 1)[0] || firstLine;
+  const purpose = sentence.match(
+    /^(?:update|change|modify) .+? to ((?:add|allow|display|format|handle|include|remove|return|show|support|use|validate) .+)$/i,
+  )?.[1];
+  const title = purpose ? purpose[0].toUpperCase() + purpose.slice(1) : sentence;
+  if (title.length <= 54) return title;
+  const prefix = title.slice(0, 53);
+  return (prefix.replace(/\s+\S*$/, "") || prefix) + "…";
+}
+
 /** @type {Record<string, (input: any) => any>} */
 const methods = {
   initialize,
   createTask(input) {
     return mutation({ ...input, operation: "createTask" }, () => {
       const request = text(input.request, 16000, "request");
-      const title = text(input.title ?? request.split("\n")[0].slice(0, 100), 160, "title");
+      const title = text(input.title ?? defaultTaskTitle(request), 160, "title");
       const criteria = input.criteria === undefined ? [] : criteriaList(input.criteria);
       const id = `task_${uuid()}`;
       const at = now();
@@ -586,6 +604,11 @@ const methods = {
       return detail(task.id);
     });
   },
+  attemptDiff(input) {
+    const task = taskRow(input.taskId);
+    const row = db.prepare("SELECT d.data FROM attempt_diffs d JOIN runs r ON r.id=d.run_id WHERE r.task_id=? AND d.run_id=?").get(task.id, input.runId);
+    return row ? JSON.parse(String(row.data)) : { files: [], unavailable: true };
+  },
   recordStage(input) {
     return transaction(() => {
       const previous = db.prepare("SELECT sequence FROM events WHERE id=?").get(input.eventId);
@@ -611,6 +634,7 @@ const methods = {
             : phase === "done" && attemptInput.decisionMode === "decision-first"
               ? "Which behaviour should the implementation use?"
               : null;
+          if (input.attemptDiff) db.prepare("INSERT INTO attempt_diffs VALUES (?, ?)").run(run.id, JSON.stringify(input.attemptDiff));
           const outcome = question ? { ...stage.data, decisionQuestion: question } : stage.data;
           db.prepare("UPDATE runs SET status=?, outcome=?, ended_at=? WHERE id=?").run(status, JSON.stringify(outcome), now(), run.id);
           changeState(
@@ -848,6 +872,10 @@ const methods = {
         const filter = ["tasks", "events"].includes(table) ? "repository_id=?" : "task_id IN (SELECT id FROM tasks WHERE repository_id=?)";
         for (const row of db.prepare(`SELECT * FROM ${table} WHERE ${filter} ORDER BY rowid`).iterate(repository.id)) write({ table, row });
       }
+      for (const row of db
+        .prepare("SELECT d.* FROM attempt_diffs d JOIN runs r ON r.id=d.run_id JOIN tasks t ON t.id=r.task_id WHERE t.repository_id=? ORDER BY d.rowid")
+        .iterate(repository.id))
+        write({ table: "attempt_diffs", row });
       fs.fsyncSync(handle);
       db.exec("COMMIT");
     } catch (error) {

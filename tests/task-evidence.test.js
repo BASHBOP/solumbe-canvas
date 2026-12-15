@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { checkEvidence, stageTab, reportEvidence } from "../public/task-evidence.js";
+import { failureMessage, activityRunSummary, checkEvidence, stageTab, reportEvidence } from "../public/task-evidence.js";
 import { galleryWorkspace, report } from "../fixtures/vendor-gallery/workspace.js";
 
 test("task stage defaults follow execution, preserve a deliberate choice, and keep analysis review in Context", () => {
@@ -68,4 +68,40 @@ test("a stopped check sequence identifies the failure and the remaining command"
     ["Failed", "Not run"],
   );
   assert.equal(checkEvidence(detail).passed, false);
+});
+
+test("Activity times only the finished execution and uses the current worktree check", () => {
+  const command = ["npm", "test"];
+  const execution = {
+    id: "execution",
+    purpose: "execution",
+    status: "succeeded",
+    createdAt: "2026-12-15T12:00:00Z",
+    endedAt: "2026-12-15T12:01:03Z",
+    input: { context: { commands: [command] } },
+  };
+  const detail = { task: { revision: 2 }, runs: [execution], checkFreshness: "current" };
+  const prefix = "Codex finished in 1m 3s · Project checks ";
+  const summary = (changes = {}) => activityRunSummary({ ...detail, ...changes }, "Codex");
+  assert.equal(summary(), prefix + "not run");
+  const check = { run_id: execution.id, verdict: "passed", evidence: { revision: 2, results: [{ command, passed: true, exitCode: 0 }] } };
+  assert.equal(summary({ checks: [check] }), prefix + "passed");
+  assert.equal(summary({ checks: [{ ...check, verdict: "failed" }] }), prefix + "failed");
+  assert.equal(summary({ checks: [check], checkFreshness: "stale" }), prefix + "stale");
+  assert.equal(summary({ checks: [check], checkFreshness: "unavailable" }), prefix + "unverified");
+  assert.equal(summary({ checks: [{ ...check, run_id: "older" }] }), prefix + "not run");
+  assert.equal(summary({ runs: [{ ...execution, endedAt: null }] }), "Codex finished · Project checks not run");
+  assert.equal(summary({ runs: [{ ...execution, purpose: "context" }] }), "");
+  assert.equal(summary({ runs: [{ ...execution, status: "failed" }] }), "");
+});
+
+test("failed commands expose assertion text and preserve unstructured runner output", () => {
+  assert.equal(failureMessage({ output: "not ok 2 - duration\n  error: 'intentional fixture failure'\n  code: ERR_ASSERTION" }), "intentional fixture failure");
+  assert.equal(
+    failureMessage({ output: "not ok 1 - duration\n  error: |-\n    Expected equality\n    61s !== 1m 1s\n  code: ERR_ASSERTION" }),
+    "Expected equality\n    61s !== 1m 1s",
+  );
+  assert.equal(failureMessage({ output: "compile failed\nerror: unknown type" }), "compile failed\nerror: unknown type");
+  assert.equal(failureMessage({ error: "Could not start command" }), "Could not start command");
+  assert.equal(failureMessage({}), "No diagnostic output recorded.");
 });

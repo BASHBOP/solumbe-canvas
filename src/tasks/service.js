@@ -6,6 +6,7 @@ import { AGENT_NAMES, READ_ONLY_AGENTS } from "../agents.js";
 import { runPipeline } from "../pipeline.js";
 import { publishDraft, readPrState } from "./draft-pr.js";
 import { startWorkspace } from "./task-base.js";
+import { startAttemptDiff } from "./attempt-diff.js";
 import { fingerprint } from "./fingerprint.js";
 import { runCheck } from "./checks.js";
 import { createTaskStore } from "./store.js";
@@ -14,6 +15,8 @@ import { createTaskStore } from "./store.js";
  * @param {{ repo: string, dataDir?: string|null, bus: import('../bus.js').EventBus, agents: () => ReturnType<import('../agents.js').createAgentManager>|null, offline?: boolean, apiKey?: string }} options
  */
 export function createTaskService(options) {
+  /** @type {Map<string, Awaited<ReturnType<typeof startAttemptDiff>>>} */
+  const captures = new Map();
   const storePromise = createTaskStore(options);
   /** @type {Set<string>} */
   const owned = new Set();
@@ -72,7 +75,19 @@ export function createTaskService(options) {
     const eventId = crypto.randomUUID();
     const previous = writes.get(stage.id) ?? Promise.resolve();
     const write = previous.then(async () => {
-      await call("recordStage", { stage, eventId });
+      const capture = captures.get(stage.id);
+      let attemptDiff;
+      if (capture && stage.stage === "agent" && ["done", "failed", "cancelled"].includes(stage.data.phase)) {
+        captures.delete(stage.id);
+        try {
+          attemptDiff = await capture.finish();
+        } catch {
+          // Review availability must not affect the recorded agent outcome.
+        } finally {
+          await capture.close().catch(() => {});
+        }
+      }
+      await call("recordStage", { stage, eventId, attemptDiff });
       options.bus.publish(stage);
     });
     write.catch((error) => {
@@ -220,6 +235,8 @@ export function createTaskService(options) {
       if (!workspace.workspaceId || context?.snapshot?.digest !== (await fingerprint(workspace.repo)).digest)
         throw Object.assign(new Error("Repository inputs changed or the snapshot is missing. Prepare context again."), { status: 409 });
       const files = await call("taskFiles", { taskId: body.taskId, fileIds: detail.attachments.map((/** @type {any} */ file) => file.id) });
+      const capture = await startAttemptDiff(workspace.repo).catch(() => null);
+      if (capture) captures.set(id, capture);
       outcome = await agents.launch({
         id,
         workspaceId: workspace.workspaceId,
@@ -255,12 +272,16 @@ export function createTaskService(options) {
       });
     } catch (error) {
       await writes.get(id);
+      await captures.get(id)?.close();
+      captures.delete(id);
       const message = String(/** @type {Error} */ (error).message ?? error);
       await call("failRun", { taskId: body.taskId, runId: id, error: message });
       throw Object.assign(new Error(message), { status: /** @type {any} */ (error).status ?? 500 });
     }
     if (!outcome.ok) {
       await writes.get(id);
+      await captures.get(id)?.close();
+      captures.delete(id);
       await call("failRun", { taskId: body.taskId, runId: id, error: outcome.error ?? "Agent could not start" });
       throw Object.assign(new Error(outcome.error ?? "Agent could not start"), { status: outcome.status });
     }
@@ -459,6 +480,8 @@ export function createTaskService(options) {
       stopping = true;
       await Promise.allSettled([...jobs, ...Array.from(publishing.values(), (pending) => pending.result)]);
       await Promise.allSettled([...writes.values()]);
+      await Promise.allSettled(Array.from(captures.values(), (capture) => capture.close()));
+      captures.clear();
       await (await storePromise).close();
     },
   };

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { startAttemptDiff } from "../src/tasks/attempt-diff.js";
 import { createCanvasServer } from "../src/server/index.js";
 import { MAX_TEXT_BYTES, WorkspaceError, createWorkspace, newFileDiff, resolveInside, statusLetter } from "../src/workspace.js";
 
@@ -365,5 +366,30 @@ test("repository overview uses documented purpose with a local source and handle
     assert.equal((await workspace.overview()).source, null);
   } finally {
     repo.cleanup();
+  }
+});
+
+test("attempt diffs isolate follow-up edits to tracked and untracked files without staging them", async (t) => {
+  const { dir, write, cleanup } = makeRepo();
+  t.after(cleanup);
+  git(dir, "add", "README.md");
+  const index = git(dir, "ls-files", "--stage");
+  const capture = await startAttemptDiff(dir);
+  try {
+    write("README.md", "# Title\n\nOne line.\nA replacement line.\n");
+    write("src/new.js", "updated untracked file\n");
+    write("ignored/secret.txt", "still ignored\n");
+    const { files } = await capture.finish();
+    assert.deepEqual(
+      files.map((file) => [file.path, file.status, file.added, file.deleted]),
+      [
+        ["README.md", "M", 1, 1],
+        ["src/new.js", "M", 1, 2],
+      ],
+    );
+    assert.match(files[0].patch, /^-A second line\.$/m);
+    assert.deepEqual(git(dir, "ls-files", "--stage"), index);
+  } finally {
+    await capture.close();
   }
 });

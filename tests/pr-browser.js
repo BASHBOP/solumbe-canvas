@@ -24,15 +24,17 @@ export async function openPrBrowser(url) {
         await checks.promise;
         await route.fulfill({ status: 503, json: { error: "Checks unavailable" } });
       });
-      await button("Run checks").evaluate((node) => {
+      await page.getByRole("tab", { name: "Activity", exact: true }).click();
+      await button("Run project checks").evaluate((node) => {
         node.click();
         node.click();
       });
+      assert.equal(await page.getByRole("tab", { name: "Changes and checks", exact: true }).getAttribute("aria-selected"), "true");
       assert.ok(await button("Running checks…").isDisabled());
       checks.resolve();
       await page.locator("#action-error").filter({ hasText: "Checks unavailable" }).waitFor();
       assert.equal(validations, 1);
-      assert.ok(await button("Run checks").isEnabled());
+      assert.ok(await button("Run project checks").isEnabled());
       const create = button("Open PR");
       await create.dblclick();
       const pending = button("Opening PR…");
