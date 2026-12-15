@@ -44,6 +44,7 @@ import { createTestWatcher } from "../tasks/test-watcher.js";
 import { createTaskService } from "../tasks/service.js";
 import { suggestForRequest } from "../tasks/suggest.js";
 import { ATTACHMENT_BODY_LIMIT } from "../tasks/attachments.js";
+import { explainExcerpt } from "../repository-map.js";
 import { WorkspaceError, createWorkspace } from "../workspace.js";
 import { handleUpgrade } from "./websocket.js";
 
@@ -549,6 +550,14 @@ export function createCanvasServer(options = {}) {
     }
 
     // Files, changes and diffs for the explorer. Read-only, and closed to other sites.
+    if (req.method === "POST" && url.pathname === "/workspace/map/explain") {
+      const denied = refuseCrossSite(req);
+      if (denied) return sendJson(res, denied.status, { ok: false, error: denied.error });
+      return readJson(req, res, async (body) => {
+        const source = await workspace.map.source(body.path, body.revision);
+        return sendJson(res, 200, await explainExcerpt(source, body.path, body.line));
+      });
+    }
     if (req.method === "GET" && url.pathname.startsWith("/workspace/")) {
       const refused = refuseCrossSiteRead(req);
       if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
@@ -785,6 +794,10 @@ async function workspaceRoute(workspace, url, res) {
   const root = url.searchParams.get("root");
   const file = url.searchParams.get("path");
   switch (url.pathname) {
+    case "/workspace/map":
+      return sendJson(res, 200, await workspace.map.load());
+    case "/workspace/map/source":
+      return sendJson(res, 200, { content: await workspace.map.source(file, url.searchParams.get("revision")) });
     case "/workspace/overview":
       return sendJson(res, 200, { ok: true, ...(await workspace.overview()) });
     case "/workspace/roots":

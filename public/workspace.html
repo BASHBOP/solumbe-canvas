@@ -32,6 +32,7 @@
       </a>
       <span id="repo" class="repository">Connecting…</span>
       <div class="header-actions">
+        <button id="map-open" type="button" class="subtle">Code map</button>
         <button id="search-open" data-tip="Find tasks, files, and workspace commands." class="subtle" type="button">Search <kbd>⌘ K</kbd></button>
         <a class="header-link" href="/help" target="_blank" rel="noopener">Help</a>
         <button id="settings-open" class="subtle" type="button">Settings</button>
@@ -465,5 +466,23 @@
       <label class="sr-only" for="file-search">Filter files</label><input id="file-search" type="search" placeholder="Find a file…" autocomplete="off" />
       <div id="file-results" class="command-results"></div>
     </dialog>
+    <dialog id="code-map" aria-labelledby="map-title">
+      <header class="map-header">
+        <div>
+          <small id="map-revision"></small>
+          <h2 id="map-title">Repository code map</h2>
+        </div>
+        <form method="dialog"><button aria-label="Close code map">Close</button></form>
+      </header>
+      <div class="map-controls">
+        <label
+          >File
+          <select id="map-file"></select
+        ></label>
+        <div role="group" aria-label="Map view"><button id="map-graph">Graph</button><button id="map-detail">Details</button></div>
+      </div>
+      <div id="map-body"></div>
+    </dialog>
+    <script type="module" src="/repository-map.js"></script>
   </body>
 </html>
