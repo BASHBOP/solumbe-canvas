@@ -3333,3 +3333,22 @@ button.primary:hover:not(:disabled),
   max-height: 16rem;
   overflow: auto;
 }
+
+.change-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 1rem 0 0.5rem;
+}
+.change-scopes [aria-pressed="true"] {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+.attempt-file > summary {
+  cursor: pointer;
+}
+.attempt-file .diff {
+  overflow-x: auto;
+}
