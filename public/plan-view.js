@@ -1,0 +1,253 @@
+// The run timeline: Understand, Plan, Type, Check (pair-programming view, step 5).
+//
+// What the page shows is computed by plan-phases.js from the recorded events. This
+// file only draws it. Two rules hold for everything drawn here:
+//
+//  - Agent text is untrusted. It is masked with `shown` and set with textContent
+//    (through `el`), as one quoted element of its own. The words in a label chip
+//    ("agent said", "tool ran", "test checked", "Solumbe inferred") are written
+//    here from a fixed list and are never built from agent text, so a plan that
+//    contains one of them is just more quoted text.
+//  - A gap is shown as a gap. No plan, problem or reason is written for an agent
+//    that wrote none.
+
+import { el } from "/dom.js";
+import { presenting, shown } from "/mask-view.js";
+import { canMessage, clip, marker, onSteeringChange, startMessage, steeringMessages } from "/steering-store.js";
+import { NO_PLAN, NO_PROBLEM, ONE_OPTION, SOURCES, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
+
+const plural = (/** @type {number} */ n, /** @type {string} */ one, /** @type {string} */ many = one + "s") => `${n} ${n === 1 ? one : many}`;
+
+/** @param {typeof SOURCES[number]} source */
+function chip(source) {
+  if (!SOURCES.includes(source)) throw new Error("unknown provenance label");
+  const node = el("span", "prov", source);
+  node.dataset.source = source;
+  return node;
+}
+
+/** The agent's own words: masked, one element, text only. @param {string} text */
+const said = (text) => el("q", "agent-text", shown(text) ?? "");
+
+/** A row with its provenance label. @param {typeof SOURCES[number]} source @param {(Node|string)[]} content */
+function item(source, ...content) {
+  const row = el("li", "phase-item");
+  row.dataset.source = source;
+  row.append(chip(source), " ", ...content);
+  return row;
+}
+
+/** A missing part, said plainly. Canvas's own words, no label: nothing is claimed. @param {string} text */
+function gap(text) {
+  const row = el("li", "phase-gap", text);
+  row.dataset.gap = "true";
+  return row;
+}
+
+/** @param {string[]} files */
+function fileList(files) {
+  const list = el("ul", "phase-files");
+  for (const file of files) list.append(el("li", null, shown(file)));
+  return list;
+}
+
+/** A short summary with the full list one click away. @param {string} summary @param {string[]} values */
+function folded(summary, values) {
+  if (!values.length) return el("span", null, summary);
+  const details = el("details", "phase-fold");
+  details.append(el("summary", null, summary), fileList(values));
+  return details;
+}
+
+/** @param {ReturnType<typeof buildPhases>} model */
+function planPhase(model) {
+  const plan = model.plan;
+  const rows = [];
+  if (plan.state === "none") return { summary: "", rows: [gap(NO_PLAN)] };
+  if (plan.state === "unreadable") {
+    rows.push(gap(UNREADABLE_PLAN + "."));
+    for (const issue of plan.issues) rows.push(gap("Canvas could not read: " + issue + "."));
+    return { summary: "", rows };
+  }
+  const summary = plan.one ? ONE_OPTION : plural(plan.options.length, "option") + (plan.chosen ? ` · chose ${plan.chosen.id}` : "");
+  if (plan.written > 1) rows.push(gap(`The agent wrote ${plan.written} plans. This is the latest.`));
+  if (plan.late) rows.push(gap("This plan was written after the agent's first edit, not before it."));
+  if (!plan.options.length) rows.push(gap("The plan listed no options."));
+  for (const option of plan.options) {
+    const row = item("agent said", el("strong", "option-id", "Option " + shown(option.id)), " ", said(option.label));
+    row.classList.add("plan-option");
+    row.dataset.option = option.id;
+    if (option.chosen) {
+      row.dataset.chosen = "true";
+      row.append(" ", el("span", "chosen-note", "chosen"));
+    }
+    const tradeoff = el("div", "plan-tradeoff", option.tradeoff ? "Trade-off: " : "No trade-off was given.");
+    if (option.tradeoff) tradeoff.append(said(option.tradeoff));
+    row.append(tradeoff);
+    const actions = el("span", "plan-actions");
+    if (canMessage()) {
+      const reply = el("button", "subtle plan-reply", "Reply");
+      reply.type = "button";
+      reply.setAttribute("aria-label", `Reply about plan option ${shown(option.id)}`);
+      reply.onclick = () => startMessage({ kind: "plan", option: option.id, label: clip(shown(option.label) ?? "") });
+      actions.append(reply);
+    }
+    const sent = marker("plan", { option: option.id });
+    if (sent) actions.append(" ", sent);
+    if (actions.childNodes.length) row.append(actions);
+    rows.push(row);
+  }
+  if (plan.one) rows.push(gap(ONE_OPTION + ". Canvas does not add others."));
+  if (plan.chosen) {
+    const row = item(
+      "agent said",
+      el("strong", null, "Chose " + shown(plan.chosen.id)),
+      plan.chosen.why ? " because " : "",
+      ...(plan.chosen.why ? [said(plan.chosen.why)] : []),
+    );
+    if (!plan.chosen.listed) row.append(el("div", "plan-tradeoff", "That option is not one the agent listed."));
+    rows.push(row);
+  } else rows.push(gap("The plan did not say which option was chosen."));
+  rows.push(
+    plan.files.length ? item("agent said", "Expects to touch ", folded(plural(plan.files.length, "file"), plan.files)) : gap("The plan named no files."),
+  );
+  for (const issue of plan.issues) rows.push(gap("Canvas could not read: " + issue + "."));
+  return { summary, rows };
+}
+
+/** Where Solumbe's own view and the agent's plan or edits disagree. All of it is Solumbe inferred. @param {ReturnType<typeof buildPhases>} model */
+function comparisonRows(model) {
+  const comparison = model.comparison;
+  if (comparison.state === "unrecorded") return [gap("Solumbe has no recorded prediction for this run, so the plan's files were not compared with Solumbe's.")];
+  if (!comparison.planned) return [];
+  const rows = [];
+  for (const file of comparison.plannedNotPredicted) {
+    const row = item("Solumbe inferred", "The plan names ", el("code", null, shown(file) ?? ""), ", which Solumbe did not rank.");
+    row.dataset.disagreement = "plan-not-predicted";
+    rows.push(row);
+  }
+  for (const file of comparison.predictedNotPlanned) {
+    const row = item("Solumbe inferred", "Solumbe ranked ", el("code", null, shown(file) ?? ""), ", which the plan does not name.");
+    row.dataset.disagreement = "predicted-not-planned";
+    rows.push(row);
+  }
+  if (!rows.length) rows.push(item("Solumbe inferred", "The plan's files and Solumbe's ranked files agree."));
+  return rows;
+}
+
+/** @param {ReturnType<typeof buildPhases>} model */
+function understandPhase(model) {
+  const { problem, read, searches, predicted } = model.understand;
+  const rows = [];
+  rows.push(problem ? item("agent said", "Problem: ", said(problem)) : gap(NO_PROBLEM));
+  if (!read.length && !searches.length) rows.push(gap("No file reads or searches were recorded."));
+  if (read.length) rows.push(item("tool ran", "Read ", folded(plural(read.length, "file"), read)));
+  if (searches.length) rows.push(item("tool ran", "Ran ", folded(plural(searches.length, "search", "searches"), searches)));
+  if (predicted) {
+    rows.push(item("Solumbe inferred", "Ranked ", folded(plural(predicted.files.length, "file"), predicted.files)));
+    if (predicted.riskPaths.length) rows.push(item("Solumbe inferred", "Risk flags: ", el("span", null, shown(predicted.riskPaths.join(", ")) ?? "")));
+  } else rows.push(gap("Solumbe recorded no prediction for this run."));
+  const read_summary = read.length ? `read ${plural(read.length, "file")}` : "";
+  return { summary: read_summary, rows };
+}
+
+/** @param {ReturnType<typeof buildPhases>} model */
+function typePhase(model) {
+  const { edited } = model.type;
+  /** @type {HTMLElement[]} */
+  const rows = [];
+  if (!edited.length) return { summary: "", rows: [gap("No edits have been recorded.")] };
+  rows.push(item("tool ran", "Edited ", folded(plural(edited.length, "file"), edited)));
+  const comparison = model.comparison;
+  if (comparison.state === "compared") {
+    for (const file of comparison.editedNeither) {
+      const row = item(
+        "Solumbe inferred",
+        "Edited ",
+        el("code", null, shown(file) ?? ""),
+        comparison.planned ? ", which neither Solumbe nor the plan named." : ", which Solumbe did not rank, and no plan named it.",
+      );
+      row.dataset.disagreement = "edited-neither";
+      rows.push(row);
+    }
+  }
+  return { summary: plural(edited.length, "file") + " edited", rows };
+}
+
+/** @param {ReturnType<typeof buildPhases>} model */
+function checkPhase(model) {
+  const { commands, recorded } = model.check;
+  /** @type {HTMLElement[]} */
+  const rows = [];
+  for (const run of commands)
+    rows.push(
+      item(
+        "tool ran",
+        el("code", null, shown(run.command) ?? ""),
+        " " + (run.status === "ok" ? "passed" : run.status === "error" ? "failed" : "has not finished"),
+      ),
+    );
+  for (const check of recorded) rows.push(item("test checked", el("code", null, shown(check.command) ?? ""), " " + check.status));
+  if (!rows.length) rows.push(gap("No checks have been recorded."));
+  return { summary: commands.length + recorded.length ? plural(commands.length + recorded.length, "check") : "", rows };
+}
+
+export function createPlanView() {
+  const panel = /** @type {HTMLElement} */ (document.getElementById("phases"));
+  const list = /** @type {HTMLElement} */ (document.getElementById("phases-list"));
+  let key = "";
+  let last = /** @type {any} */ (null);
+  let lastChecks = /** @type {any[]} */ ([]);
+
+  /** @param {any} run @param {{ command: string, status: string }[]} checks */
+  function update(run, checks = []) {
+    last = run;
+    lastChecks = checks;
+    const showing = Boolean(run?.agent);
+    panel.hidden = !showing;
+    if (!showing) {
+      key = "";
+      list.replaceChildren();
+      return;
+    }
+    const model = buildPhases(run, { checks });
+    const signature = JSON.stringify([
+      run.id,
+      model,
+      presenting(),
+      canMessage(),
+      steeringMessages().map((message) => [message.id, message.anchor?.kind === "plan" ? message.anchor.option : null]),
+    ]);
+    if (signature === key) return;
+    key = signature;
+    const understand = understandPhase(model);
+    const plan = planPhase(model);
+    const comparison = comparisonRows(model);
+    const type = typePhase(model);
+    const check = checkPhase(model);
+    const live = ["preparing", "running"].includes(run.agent.phase);
+    list.replaceChildren(
+      ...[
+        ["understand", "Understand", understand.summary, understand.rows],
+        ["plan", "Plan", plan.summary, [...plan.rows, ...comparison]],
+        ["type", "Type", type.summary, type.rows],
+        ["check", "Check", check.summary, check.rows],
+      ].map(([name, title, summary, rows]) => {
+        const phase = el("li", "phase");
+        phase.dataset.phase = /** @type {string} */ (name);
+        phase.dataset.state = model.has[/** @type {string} */ (name)] ? "recorded" : "empty";
+        if (live && model.reached === name) phase.dataset.current = "true";
+        const head = el("h3", "phase-head");
+        head.append(el("span", "phase-dot"), /** @type {string} */ (title));
+        if (summary) head.append(" ", el("small", null, /** @type {string} */ (summary)));
+        const body = el("ul", "phase-items");
+        body.append(.../** @type {HTMLElement[]} */ (rows));
+        phase.append(head, body);
+        return phase;
+      }),
+    );
+  }
+  onSteeringChange(() => update(last, lastChecks));
+  window.addEventListener("canvas:presentation", () => update(last, lastChecks));
+  return { update };
+}

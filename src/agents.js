@@ -43,6 +43,7 @@ import { fileURLToPath } from "node:url";
 import { localWorktreeRoot, prepareWorktreeRoot, registeredWorktrees } from "./worktree-paths.js";
 import { runGit, runGitBuffer } from "./git.js";
 import { maskDeep } from "../public/mask.js";
+import { PLAN_INSTRUCTION, parsePlan } from "./plan.js";
 import { stageEvent } from "./schema.js";
 import { imageExtensions } from "./tasks/attachments.js";
 
@@ -318,6 +319,7 @@ export function buildAgentPrompt({ request, context, branch, earlier = [], resum
     `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. Make the change in this directory.`,
     "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
     prHandoff,
+    PLAN_INSTRUCTION,
     "Finish with a short summary of what you changed and anything you could not verify.",
     "Use Markdown headings or lists for the report. Use a table for comparisons when it makes them easier to scan, and link to any GitHub pull requests or issues you reference when you know the URL.",
   ]
@@ -439,6 +441,15 @@ const keepBlock = (/** @type {unknown} */ value, max = MAX_REPORT_CHARS) => {
     .trim();
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
+
+/**
+ * The plan block in an agent message, as the step carries it, with the step it came from (so a later decision point can point back at it).
+ * @param {string} text @param {string} cwd @param {string} stepId @param {number} seq
+ */
+function planOf(text, cwd, stepId, seq) {
+  const plan = parsePlan(text, { cwd });
+  return plan ? { plan: { ...plan, source: { stepId, seq } } } : {};
+}
 
 /**
  * @typedef {object} AgentStep
@@ -1375,6 +1386,7 @@ export function createAgentManager(options) {
                       .map((line) => line.trim())
                       .filter((line) => /^.{1,512}:\d+ — .+/.test(line))
                       .slice(0, 12),
+                    ...planOf(step.text, worktree, stepId, seq),
                   }
                 : {}),
               ...(receipt ? { receipt } : {}),

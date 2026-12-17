@@ -11,6 +11,7 @@ import { renderDoc, resolveRelative } from "/viewer.js";
 import { renderDiff } from "/diff.js";
 import { renderMarkdown } from "/markdown.js";
 import { createSteeringView } from "/steering-view.js";
+import { createPlanView } from "/plan-view.js";
 import { canMessage, clip, marker, startMessage } from "/steering-store.js";
 
 import { describeStage, taskProgress } from "/task-progress.js";
@@ -1760,6 +1761,7 @@ function renderComposerTraces() {
 
 byId("edit-answer").addEventListener("click", () => byId("request").focus());
 const editView = createEditView();
+const planView = createPlanView();
 const steeringView = createSteeringView({
   post,
   saved(taskId, steering) {
@@ -1781,6 +1783,10 @@ function render() {
   if (reportsOpen && root(run) !== reportRoot) selectReportRoot(root(run));
   renderWatchFailure(run);
   editView.update(run);
+  planView.update(
+    run,
+    run?.task && run.detail?.runs ? checkEvidence(run.detail).rows.filter((row) => ["Passed", "Failed", "Unverified snapshot"].includes(row.status)) : [],
+  );
   steeringView.update(run?.task && taskDetail?.task.id === run.task.id ? taskDetail : null);
   const composer = byId("ask");
   const welcome = byId("welcome");
