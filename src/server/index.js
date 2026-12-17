@@ -424,7 +424,7 @@ export function createCanvasServer(options = {}) {
         else if (url.pathname === "/storage" && req.method === "POST" && body.action === "export") result = await tasks.call("exportHistory");
         else {
           const match =
-            /^\/tasks\/(task_[\w-]+)(?:\/(attempt-diff|gate|end|messages|prepare|launch|cancel|events|draft-pr|pr-status|criterion-link|validate|accept|accept-analysis|reopen))?$/.exec(
+            /^\/tasks\/(task_[\w-]+)(?:\/(attempt-diff|gate|end|messages|steering|prepare|launch|cancel|events|draft-pr|pr-status|criterion-link|validate|accept|accept-analysis|reopen))?$/.exec(
               url.pathname,
             );
           if (!match) return sendJson(res, 404, { ok: false, error: "Unknown task endpoint" });
@@ -439,6 +439,8 @@ export function createCanvasServer(options = {}) {
           else if (action === "draft-pr" && req.method === "POST") result = await tasks.draftPr(input);
           else if (action === "pr-status" && req.method === "POST") result = await tasks.refreshPr(input);
           else if (action === "messages" && req.method === "POST") result = await tasks.message(input);
+          else if (action === "steering" && req.method === "GET") result = await tasks.steering(input);
+          else if (action === "steering" && req.method === "POST") result = await tasks.steer(input);
           else if (action === "prepare" && req.method === "POST") result = await tasks.prepare(input);
           else if (action === "launch" && req.method === "POST") result = await tasks.launch(input);
           else if (action === "cancel" && req.method === "POST") result = await tasks.cancel(input);
@@ -453,7 +455,8 @@ export function createCanvasServer(options = {}) {
       };
       if (req.method === "GET") return void handle().catch((error) => sendJson(res, error.status ?? 503, { ok: false, error: String(error.message ?? error) }));
       const acceptsFiles = req.method === "POST" && (url.pathname === "/tasks" || /^\/tasks\/task_[\w-]+\/messages$/.test(url.pathname));
-      return readJson(req, res, handle, acceptsFiles ? ATTACHMENT_BODY_LIMIT : 64000);
+      const steers = req.method === "POST" && /^\/tasks\/task_[\w-]+\/steering$/.test(url.pathname);
+      return readJson(req, res, handle, acceptsFiles ? ATTACHMENT_BODY_LIMIT : steers ? 16000 : 64000);
     }
 
     // Requests in and out: closed to other sites and to a rebinding Host.

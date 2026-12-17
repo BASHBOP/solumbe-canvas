@@ -10,6 +10,8 @@
 - Long lines wrap in the file view, the diff, and the edit and live edit views instead of scrolling sideways. Each wrapped line stays beside its own line number.
 - Settings lists each coding agent: whether it is installed, its version, whether it is signed in, and what it may do in its worktree. The suggested agent shows the same note and warns when the agent is missing or signed out without a session key. Cursor's sign-in is not checked, because its status command starts a login.
 - The universal macOS app includes the Intel build of the PDF renderer's canvas, so PDF pages render on Intel Macs. The release steps sign the bundled native modules, which Apple's notarization requires, and build the universal Node runtime without manual steps.
+- You can message the agent about what you are looking at. Choose a line number in the live edit view or the edit replay, Reply on a reason, or Comment on a project check result, and the message is saved to the task with that anchor. A coding agent cannot take messages while it runs, so each shows "Next attempt", and goes into the next attempt's prompt, quoted, with what it is about, for Claude Code, Codex, Copilot and Cursor. It then shows "Sent with attempt N". Messages are kept in the stage log and cannot be edited or deleted.
+- The message endpoint (`/tasks/<id>/steering`) refuses a page on another site, a rebound `Host` and a request that is not JSON, as the request endpoint does. Text copied from a file into a message's anchor is masked before it is stored.
 
 ## 0.2.7
 

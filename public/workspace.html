@@ -179,6 +179,8 @@
                   <p id="live-edit-reason"></p>
                   <p id="live-edit-checked" class="margin-checked"></p>
                   <button type="button" data-speak="live-edit-reason">Listen to reason</button>
+                  <button id="live-edit-reply" type="button">Reply</button>
+                  <span id="live-edit-reason-marker"></span>
                 </section>
               </div>
             </div>
@@ -227,6 +229,20 @@
             <p id="edit-question-text"></p>
             <button type="button" data-speak="edit-question-text">Listen to question</button>
             <button id="edit-answer" type="button">Write your answer</button>
+          </section>
+          <section id="steering" class="context-block steering" hidden aria-labelledby="steering-title">
+            <h2 id="steering-title">Messages to the agent</h2>
+            <p class="quiet">The agent can't take messages while it runs. What you send here goes into its next attempt, with what you pointed at.</p>
+            <ol id="steering-list" class="steering-list" aria-label="Your messages, oldest first"></ol>
+            <form id="steering-form">
+              <p id="steering-anchor" class="steering-chip" hidden></p>
+              <label class="sr-only" for="steering-text">Message the agent</label>
+              <textarea id="steering-text" rows="2" maxlength="4000" placeholder="Message the agent…"></textarea>
+              <div class="steering-foot">
+                <button id="steering-send" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter">Send to next attempt</button>
+                <span id="steering-error" class="error-message" role="alert" hidden></span>
+              </div>
+            </form>
           </section>
           <section id="task-progress" class="task-progress" hidden>
             <div class="progress-copy">

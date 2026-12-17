@@ -7,6 +7,7 @@ import { runPipeline } from "../pipeline.js";
 import { publishDraft, readPrState } from "./draft-pr.js";
 import { startWorkspace } from "./task-base.js";
 import { startAttemptDiff } from "./attempt-diff.js";
+import { steeringSection } from "./steering.js";
 import { fingerprint } from "./fingerprint.js";
 import { runCheck } from "./checks.js";
 import { createTaskStore } from "./store.js";
@@ -212,6 +213,8 @@ export function createTaskService(options) {
     const readOnly = decisionMode === "decision-first";
     if (readOnly && !READ_ONLY_AGENTS.includes(agent))
       throw Object.assign(new Error("Choose Codex or GitHub Copilot for a read-only decision."), { status: 400 });
+    // Messages the user sent the agent that no attempt has taken yet. They go into this attempt's prompt, for every agent.
+    const steering = (detail.steering ?? []).filter((/** @type {any} */ message) => message.state === "next_attempt");
     const answer = detail.messages.findLast((/** @type {any} */ m) => m.role === "user" && m.runId);
     const question = answer && detail.runs.find((/** @type {any} */ r) => r.id === answer.runId)?.outcome?.decisionQuestion;
     const queued = await call("beginRun", {
@@ -244,6 +247,7 @@ export function createTaskService(options) {
         baseCommit: context.snapshot.head,
         request: [
           requestFor(detail),
+          steeringSection(steering),
           (detail.task.criteria.some(requestsDraftPr) || (fromComposer && detail.linkedPr)) &&
             "Solumbe will publish this task to its draft PR after checks. Leave GitHub publication to the IDE.",
           question && "Recorded human decision:\nQuestion: " + question + "\nAnswer: " + answer.body,
@@ -285,6 +289,8 @@ export function createTaskService(options) {
       await call("failRun", { taskId: body.taskId, runId: id, error: outcome.error ?? "Agent could not start" });
       throw Object.assign(new Error(outcome.error ?? "Agent could not start"), { status: outcome.status });
     }
+    // The agent now has the messages: say so, and only for the ones this prompt carried.
+    if (steering.length) await call("markSteeringSent", { taskId: body.taskId, runId: id, ids: steering.map((/** @type {any} */ message) => message.id) });
     return call("getTask", body);
   }
 
@@ -478,6 +484,9 @@ export function createTaskService(options) {
       }
     },
     decide,
+    /** A message from the user to the agent, with its anchor. It goes into the next attempt's prompt. */
+    steer: (/** @type {any} */ body) => call("addSteering", { taskId: body.taskId, body: body.body, anchor: body.anchor }),
+    steering: (/** @type {any} */ body) => call("steering", { taskId: body.taskId }),
     online: () => online,
     async settings(/** @type {any} */ values = undefined) {
       const settings = await call("settings", values ? { values } : {});

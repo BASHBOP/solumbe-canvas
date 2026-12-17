@@ -10,6 +10,8 @@ import { createComposerPlan, createCriteriaEditor } from "/composer-plan.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
 import { renderDiff } from "/diff.js";
 import { renderMarkdown } from "/markdown.js";
+import { createSteeringView } from "/steering-view.js";
+import { canMessage, clip, marker, startMessage } from "/steering-store.js";
 
 import { describeStage, taskProgress } from "/task-progress.js";
 const byId = (id) => document.getElementById(id);
@@ -1594,6 +1596,7 @@ async function renderChanges(run, retry = false) {
       run.detail?.draftCurrent,
       run.detail?.draftPr,
       run.detail?.draftError,
+      run.detail?.steering,
     ]);
     if (serialized === changesCache) return;
     const checksOpen = panel.querySelector(".project-results")?.open;
@@ -1617,7 +1620,19 @@ async function renderChanges(run, retry = false) {
       details.dataset.status = status;
       details.append(el("summary", null, "Project checks · " + status));
       details.open = Boolean(checksOpen);
-      for (const row of rows) details.append(el("p", null, row.command + " · " + row.status));
+      for (const row of rows) {
+        const line = el("p", null, row.command + " · " + row.status);
+        // Point at this result: the message goes to the agent anchored to the check.
+        if (canMessage()) {
+          const comment = button("Comment", () => startMessage({ kind: "check", name: clip(row.command), result: clip(row.status, 100) }));
+          comment.classList.add("subtle", "check-comment");
+          comment.setAttribute("aria-label", `Message the agent about check ${row.command}`);
+          line.append(" ", comment);
+        }
+        const messages = marker("check", { name: clip(row.command) });
+        if (messages) line.append(" ", messages);
+        details.append(line);
+      }
       if (check) {
         const record = el("details", "event-details");
         record.append(el("summary", null, "Full check record"), el("pre", null, JSON.stringify(check.evidence, null, 2)));
@@ -1745,6 +1760,14 @@ function renderComposerTraces() {
 
 byId("edit-answer").addEventListener("click", () => byId("request").focus());
 const editView = createEditView();
+const steeringView = createSteeringView({
+  post,
+  saved(taskId, steering) {
+    if (taskDetail?.task.id !== taskId) return;
+    taskDetail = { ...taskDetail, steering };
+    render();
+  },
+});
 const stopSpeech = setupSpeech();
 let speechSelection;
 function render() {
@@ -1758,6 +1781,7 @@ function render() {
   if (reportsOpen && root(run) !== reportRoot) selectReportRoot(root(run));
   renderWatchFailure(run);
   editView.update(run);
+  steeringView.update(run?.task && taskDetail?.task.id === run.task.id ? taskDetail : null);
   const composer = byId("ask");
   const welcome = byId("welcome");
   const showWelcome = !run && !restoringTask;

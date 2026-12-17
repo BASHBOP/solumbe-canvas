@@ -1,5 +1,6 @@
 import { requestsDraftPr } from "../../public/pr-criterion.js";
 import { validateAttachments } from "./attachments.js";
+import { PENDING_CHARS_MAX, PENDING_MAX, STEERING_TEXT_MAX, validateAnchor } from "./steering.js";
 import { fileLimit } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -118,6 +119,16 @@ function changeState(taskId, state, reason = null) {
 }
 
 /** @param {string} taskId */
+function steeringFor(taskId) {
+  return db
+    .prepare(
+      "SELECT id, run_id AS runId, created_at AS createdAt, author, body, anchor, state, sent_run_id AS sentRunId, sent_attempt AS sentAttempt FROM steering_messages WHERE task_id=? ORDER BY sequence",
+    )
+    .all(taskId)
+    .map((row) => ({ ...row, anchor: row.anchor ? JSON.parse(String(row.anchor)) : null }));
+}
+
+/** @param {string} taskId */
 function detail(taskId) {
   const task = taskView(taskRow(taskId));
   const messages = db.prepare("SELECT id, role, body, run_id AS runId, created_at AS createdAt FROM messages WHERE task_id = ? ORDER BY sequence").all(taskId);
@@ -230,6 +241,7 @@ function detail(taskId) {
     linkedPr,
     task,
     messages,
+    steering: steeringFor(taskId),
     attachments,
     runs,
     stages,
@@ -246,7 +258,7 @@ function cursor() {
 function initialize() {
   if (initialized) return { sqlite: version(), journal: journal(), repository, durable: filename !== ":memory:" };
   const schema = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-  if (schema > 4) fail("This task database was created by a newer Canvas version. Update the app before opening it.", 503);
+  if (schema > 5) fail("This task database was created by a newer Canvas version. Update the app before opening it.", 503);
   db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;");
   const parts = version().split(".").map(Number);
   const patched = parts[0] > 3 || (parts[0] === 3 && (parts[1] > 51 || (parts[1] === 51 && parts[2] >= 3)));
@@ -317,6 +329,22 @@ function initialize() {
     transaction(() => {
       db.exec("CREATE TABLE attempt_diffs (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, data TEXT NOT NULL) STRICT; PRAGMA user_version=4");
       db.prepare("INSERT INTO schema_migrations VALUES (4, ?)").run(now());
+    });
+  if (schema < 5)
+    transaction(() => {
+      // Messages from the user to the agent, each about an anchor. Append-only: the app never updates a body or deletes a row
+      // (only `state`, `sent_run_id` and `sent_attempt` change, once, when an attempt takes the message).
+      db.exec(`
+        CREATE TABLE steering_messages (
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, task_id TEXT NOT NULL REFERENCES tasks(id),
+          run_id TEXT REFERENCES runs(id), created_at TEXT NOT NULL, author TEXT NOT NULL CHECK(author IN ('user')),
+          body TEXT NOT NULL, anchor TEXT, state TEXT NOT NULL CHECK(state IN ('next_attempt','sent')),
+          sent_run_id TEXT REFERENCES runs(id), sent_attempt INTEGER
+        ) STRICT;
+        CREATE INDEX steering_messages_task ON steering_messages(task_id, sequence);
+        PRAGMA user_version=5;
+      `);
+      db.prepare("INSERT INTO schema_migrations VALUES (5, ?)").run(now());
     });
   transaction(() => {
     db.prepare(
@@ -537,7 +565,7 @@ const methods = {
         return detail(task.id);
       }
       if (input.action !== "delete") fail("Unknown task action");
-      for (const table of ["task_images", "artifacts", "checks", "events", "messages", "runs"]) {
+      for (const table of ["task_images", "artifacts", "checks", "events", "steering_messages", "messages", "runs"]) {
         db.prepare(`DELETE FROM ${table} WHERE task_id=?`).run(task.id);
       }
       db.prepare("UPDATE mutations SET result=? WHERE repository_id=? AND json_extract(result,'$.task.id')=?").run(
@@ -588,6 +616,50 @@ const methods = {
       ).run(now(), task.id);
       event(task.id, null, "message-added", { role: "user", body, queued: task.state === "running" });
       return detail(task.id);
+    });
+  },
+  steering(input) {
+    taskRow(input.taskId);
+    return { steering: steeringFor(input.taskId) };
+  },
+  addSteering(input) {
+    return transaction(() => {
+      const task = taskRow(input.taskId);
+      if (task.archived_at) fail("Restore the task before sending the agent a message", 409);
+      const body = text(input.body, STEERING_TEXT_MAX, "message");
+      const anchor = validateAnchor(input.anchor);
+      const pending = db
+        .prepare("SELECT COUNT(*) AS count, COALESCE(SUM(length(body)),0) AS chars FROM steering_messages WHERE task_id=? AND state='next_attempt'")
+        .get(task.id);
+      if (Number(pending?.count) >= PENDING_MAX || Number(pending?.chars) + body.length > PENDING_CHARS_MAX)
+        fail("Too many messages are waiting for the next attempt. Start the attempt, or combine them into one message.", 409);
+      const active = db.prepare("SELECT id FROM runs WHERE task_id=? AND status IN ('queued','running') ORDER BY attempt DESC LIMIT 1").get(task.id);
+      const id = uuid();
+      db.prepare(
+        "INSERT INTO steering_messages (id, task_id, run_id, created_at, author, body, anchor, state) VALUES (?, ?, ?, ?, 'user', ?, ?, 'next_attempt')",
+      ).run(id, task.id, active ? String(active.id) : null, now(), body, anchor ? JSON.stringify(anchor) : null);
+      // The stage log keeps every message with who sent it and when.
+      event(task.id, active ? String(active.id) : null, "steering-message", { id, author: "user", body, anchor });
+      return { message: steeringFor(task.id).find((/** @type {any} */ message) => message.id === id), steering: steeringFor(task.id) };
+    });
+  },
+  markSteeringSent(input) {
+    return transaction(() => {
+      const found = db.prepare("SELECT id, attempt FROM runs WHERE id=? AND task_id=?").get(input.runId, input.taskId);
+      if (!found) fail("Attempt not found", 404);
+      // The attempt number the page shows counts coding attempts only, not the context runs between them.
+      const ordinal = Number(
+        db
+          .prepare("SELECT COUNT(*) AS n FROM runs WHERE task_id=? AND purpose='execution' AND attempt<=?")
+          .get(input.taskId, /** @type {any} */ (found).attempt)?.n,
+      );
+      const run = /** @type {any} */ ({ ...found, attempt: ordinal });
+      if (!Array.isArray(input.ids) || input.ids.some((/** @type {unknown} */ id) => typeof id !== "string")) fail("ids must be message ids");
+      const mark = db.prepare("UPDATE steering_messages SET state='sent', sent_run_id=?, sent_attempt=? WHERE id=? AND task_id=? AND state='next_attempt'");
+      let sent = 0;
+      for (const id of input.ids) sent += Number(mark.run(run.id, run.attempt, id, input.taskId).changes);
+      if (sent) event(input.taskId, String(run.id), "steering-sent", { ids: input.ids, attempt: run.attempt });
+      return { sent, attempt: run.attempt };
     });
   },
   beginRun(input) {
@@ -878,7 +950,7 @@ const methods = {
     try {
       db.exec("BEGIN");
       write({ format: "solumbe-canvas-history", version: 1, repository, cursor: cursor() });
-      for (const table of ["tasks", "runs", "messages", "task_images", "checks", "artifacts", "events"]) {
+      for (const table of ["tasks", "runs", "messages", "steering_messages", "task_images", "checks", "artifacts", "events"]) {
         const filter = ["tasks", "events"].includes(table) ? "repository_id=?" : "task_id IN (SELECT id FROM tasks WHERE repository_id=?)";
         for (const row of db.prepare(`SELECT * FROM ${table} WHERE ${filter} ORDER BY rowid`).iterate(repository.id)) write({ table, row });
       }
