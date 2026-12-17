@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Long lines wrap in the file view, the diff, and the edit and live edit views instead of scrolling sideways. Each wrapped line stays beside its own line number.
 - The universal macOS app includes the Intel build of the PDF renderer's canvas, so PDF pages render on Intel Macs. The release steps sign the bundled native modules, which Apple's notarization requires, and build the universal Node runtime without manual steps.
 
 ## 0.2.7
