@@ -1507,7 +1507,7 @@ dialog::backdrop {
   }
 }
 
-@media (max-width: 380px) {
+@media (max-width: 420px) {
   .brand {
     flex-shrink: 1;
     min-width: 0;

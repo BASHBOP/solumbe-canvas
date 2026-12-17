@@ -259,3 +259,16 @@ test("validation refuses to grade a simulated lane instead of passing it", async
   assert.equal(citation?.ok, null, "skipped, not passed");
   assert.ok(outcome.limits.some((limit) => /simulated/.test(String(limit))));
 });
+
+test("repository search returns the fixture middleware with ranking evidence", async () => {
+  const run = await runPipeline("where is the auth middleware", { repo, bus: new EventBus() });
+  const execution = run.events.find((event) => event.stage === "execute")?.data;
+  assert.equal(execution?.engine, "solumbe context_pack");
+  assert.equal(execution.output.matches[0].path, "src/auth/middleware.js");
+  assert.ok(execution.output.matches[0].reasons.length);
+});
+
+test("preparing a review request records that the task diff gate has not run", async () => {
+  const run = await runPipeline("review this change", { repo, bus: new EventBus() });
+  assert.equal(run.events.at(-1)?.data.gateStatus, "not-run");
+});

@@ -80,15 +80,18 @@ const deterministicExecutor = async ({ request, context, options }) => {
     };
   }
 
-  const { data } = capability === "repo_search" ? searchFallback(request, options) : contextPack(solumbe, request, options);
+  const { data } = contextPack(solumbe, request, options);
   return {
     kind: "deterministic",
     lane: "deterministic",
-    engine: `solumbe ${capability}`,
+    engine: "solumbe context_pack",
     tokens: null,
     costUsd: null,
     output: {
       capability,
+      ...(capability === "repo_search" && {
+        matches: (data.primaryFiles ?? []).slice(0, 5).map((/** @type {any} */ file) => ({ path: file.path, reasons: file.reasons ?? [] })),
+      }),
       primaryFiles: (data.primaryFiles ?? []).slice(0, 5).map((/** @type {any} */ file) => file.path ?? file),
       commands: (data.commands ?? []).slice(0, 3),
       // An ESTIMATE, and it travels with the method that produced it so the
@@ -100,13 +103,6 @@ const deterministicExecutor = async ({ request, context, options }) => {
 
 const contextPack = (/** @type {any} */ solumbe, /** @type {string} */ request, /** @type {any} */ options) =>
   solumbe.context.generateContextPack(request, { path: options.repo ?? ".", limit: options.limit ?? 8 });
-
-// repo_search has no single exported entry point in solumbe's library surface, so
-// the deterministic lane answers a search with the context pack and says so,
-// rather than shelling out to the CLI to look busy.
-const searchFallback = (/** @type {string} */ request, /** @type {any} */ options) => ({
-  data: { primaryFiles: [], commands: [`solumbe search ${JSON.stringify(request)} --path ${options.repo ?? "."}`], tokenEstimate: null },
-});
 
 /**
  * The stand-in for a model lane. It is deliberately boring: it does no work,

@@ -402,12 +402,45 @@ test("acceptance requires a real passing check on the current task content and r
     const commands = [[process.execPath, "-e", "process.stdout.write('verified')"]];
     const context = { snapshot: await fingerprint(checkout), commands };
     const ready = await server.tasks.call("finishContext", { taskId, runId: "context", context });
-    await server.tasks.call("beginRun", { taskId, version: ready.task.version, runId: "agent", purpose: "execution", input: { context }, mutationId: "agent" });
-    await server.tasks.call("recordStage", { eventId: "finished", stage: { id: "agent", stage: "agent", data: { phase: "done", worktree: checkout } } });
+    await server.tasks.call("beginRun", {
+      taskId,
+      version: ready.task.version,
+      runId: "run_gatefixture",
+      purpose: "execution",
+      input: { context },
+      mutationId: "agent",
+    });
+    await server.tasks.call("recordStage", {
+      eventId: "finished",
+      stage: { id: "run_gatefixture", stage: "agent", data: { phase: "done", worktree: checkout } },
+    });
     let detail = await server.tasks.call("getTask", { taskId });
     const action = (name, id) => request(url, `${endpoint}/${name}`, { version: detail.task.version, mutationId: id });
+    await fs.writeFile(path.join(checkout, ".env"), "EXAMPLE=fixture");
+    if (process.env.CANVAS_BROWSER_TESTS === "1") {
+      const { chromium } = await import("playwright-core");
+      const browser = await chromium.launch({ channel: "chrome" });
+      try {
+        const page = await browser.newPage();
+        await page.goto(url + "/?task=" + taskId);
+        await page.getByRole("tab", { name: "Changes and checks" }).click();
+        await page.getByRole("button", { name: "Run Solumbe gate" }).click();
+        await page.locator("#panel-changes").getByText("FAIL", { exact: true }).waitFor();
+        assert.match(await page.locator("#panel-changes").innerText(), /Secret safety/);
+      } finally {
+        await browser.close();
+      }
+    }
+    const evaluated = await action("gate", "evaluate");
+    assert.equal(evaluated.status, 200, JSON.stringify(evaluated.body));
+    assert.equal(evaluated.body.gate.verdict, "FAIL");
+    assert.equal(evaluated.body.gate.base, git("rev-parse", "HEAD").toString().trim());
+    assert.equal(evaluated.body.gateCurrent, true);
+    assert.equal(git("diff", "--cached", "--name-only").toString(), "");
+    await fs.unlink(path.join(checkout, ".env"));
+    assert.equal((await (await fetch(url + endpoint)).json()).gateCurrent, false);
     assert.equal((await action("accept", "early")).status, 409);
-    const link = { version: detail.task.version, runId: "agent", criterion: 0, commandIndex: 0, mutationId: "link" };
+    const link = { version: detail.task.version, runId: "run_gatefixture", criterion: 0, commandIndex: 0, mutationId: "link" };
     assert.equal((await request(url, endpoint + "/criterion-link", { ...link, commandIndex: 4 })).status, 400);
     assert.equal((await request(url, endpoint + "/criterion-link", { ...link, runId: "context" })).status, 409);
     detail = (await request(url, endpoint + "/criterion-link", link)).body;

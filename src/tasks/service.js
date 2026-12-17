@@ -381,13 +381,14 @@ export function createTaskService(options) {
     const detail = await call("getTask", input);
     const check = detail.checks.at(-1);
     const execution = detail.runs.at(-1);
-    if ((!check && !detail.draftPr) || !execution?.outcome?.worktree || execution.purpose !== "execution") return detail;
+    if ((!check && !detail.draftPr && !detail.gate) || !execution?.outcome?.worktree || execution.purpose !== "execution") return detail;
     try {
       const workspace = taskWorkspace(detail);
       if (!workspace.workspaceId) return detail;
       const snapshot = await fingerprint(workspace.repo);
       return {
         ...detail,
+        gateCurrent: Boolean(detail.gate && detail.gate.fingerprint === snapshot.digest),
         draftCurrent: Boolean(detail.draftPr && detail.draftPr.fingerprint === snapshot.digest),
         checkFreshness: check?.run_id === execution.id && check.fingerprint === snapshot.digest ? "current" : "stale",
       };
@@ -407,6 +408,25 @@ export function createTaskService(options) {
       return call("removeFromActive", body);
     },
     detail: taskDetail,
+    async gate(/** @type {any} */ input) {
+      const detail = await call("getTask", input);
+      const eventId = runId(input, "gate");
+      const run = detail.runs.at(-1);
+      if (detail.task.version !== input.version || run?.purpose !== "execution" || !run.outcome?.worktree || ["queued", "running"].includes(run.status))
+        throw Object.assign(new Error("Select a completed task execution before running the gate."), { status: 409 });
+      const workspace = taskWorkspace(detail);
+      const snapshot = await fingerprint(workspace.repo);
+      const capture = await startAttemptDiff(workspace.repo);
+      try {
+        const evidence = await capture.gate(snapshot.head);
+        if ((await fingerprint(workspace.repo)).digest !== snapshot.digest)
+          throw Object.assign(new Error("The task diff changed during evaluation. Run the gate again."), { status: 409 });
+        await call("recordGate", { ...input, eventId, runId: run.id, evidence: { ...evidence, fingerprint: snapshot.digest } });
+        return await taskDetail(input);
+      } finally {
+        await capture.close();
+      }
+    },
     async create(/** @type {any} */ body) {
       const created = await call("createTask", body);
       if (body.prepare !== true) return created;

@@ -215,6 +215,7 @@ function detailFor(event) {
     case "validate":
       return data.ok ? `${(data.checks ?? []).length} checks passed` : `failed: ${(data.failedChecks ?? data.checks ?? []).length} check(s)`;
     case "result":
+      if (data.gateStatus === "not-run") return "Gate not run · Run Solumbe gate from Task changes";
       return `${data.capability ?? "?"} · ${data.lane ?? "?"} · ${data.valid ? "valid" : "invalid"}`;
     default:
       return "";

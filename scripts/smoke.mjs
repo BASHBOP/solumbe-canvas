@@ -7,7 +7,7 @@
 //
 //   node scripts/smoke.mjs [path-to-node]     default: the one fetch-node wrote for this machine
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { requiredChecks, runCheck } from "../src/tasks/checks.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const runtime = path.resolve(process.argv[3] ?? root);
 const PORT = Number(process.env.SMOKE_PORT ?? 7899);
 const url = `http://127.0.0.1:${PORT}`;
 
@@ -42,7 +43,7 @@ async function main() {
   if (!check.passed) throw new Error(`The project check failed: ${check.output}`);
 
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "canvas-smoke-"));
-  const child = spawn(node, [path.join(root, "src", "cli.js"), "serve", "--repo", repo, "--port", String(PORT)], {
+  const child = spawn(node, [path.join(runtime, "src", "cli.js"), "serve", "--repo", repo, "--port", String(PORT)], {
     cwd: root,
     env: { ...process.env, SOLUMBE_CANVAS_APP: "1", SOLUMBE_CANVAS_DATA_DIR: dataDir },
     stdio: ["pipe", "ignore", "inherit"],
@@ -71,10 +72,41 @@ async function main() {
     const ingest = await request("/ingest", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ request: "fix the session cookie in auth middleware", source: "smoke" }),
+      body: JSON.stringify({ request: "where is the auth middleware", source: "smoke" }),
     }).then((response) => response.json());
     if (!ingest.ok || !ingest.id) throw new Error(`/ingest refused the request: ${JSON.stringify(ingest)}`);
 
+    step = "packaged file search";
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await request("/events", { signal: controller.signal });
+      let matched = false;
+      let stream = "";
+      for await (const chunk of response.body) {
+        stream += Buffer.from(chunk).toString("utf8");
+        const events = stream
+          .split("\n\n")
+          .slice(0, -1)
+          .filter((line) => line.startsWith("data: "))
+          .map((line) => JSON.parse(line.slice(6)));
+        const execution = events.find((event) => event.id === ingest.id && event.stage === "execute");
+        if (!execution) continue;
+        const match = execution.data.output?.matches?.[0];
+        if (match?.path !== "src/auth/middleware.js" || !match.reasons.length) throw new Error("Expected a ranked middleware file");
+        matched = true;
+        break;
+      }
+      if (!matched) throw new Error("Search ended without a middleware match");
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+    }
+    step = "packaged task gate";
+    execFileSync(node, ["--test", path.join(root, "tests", "packaged-gate.test.js")], {
+      env: { ...process.env, CANVAS_TEST_RUNTIME: runtime },
+      stdio: "inherit",
+    });
     step = "workspace tree";
     const tree = await request("/workspace/tree").then((response) => response.json());
     if (!tree.ok || !tree.files.includes("src/auth/session.js"))
