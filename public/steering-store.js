@@ -19,6 +19,23 @@ let starter = null;
 /** @type {null | ((id: string) => void)} */
 let revealer = null;
 let postable = false;
+/** What the server says about this task's agent: whether it takes messages while it runs, and which runs are running now. */
+let delivery = {
+  agent: /** @type {string|null} */ (null),
+  label: /** @type {string|null} */ (null),
+  live: false,
+  open: false,
+  running: /** @type {string[]} */ ([]),
+};
+
+/** @param {any} next the server's `steeringDelivery`, plus the ids of the runs running now */
+export function setDelivery(next) {
+  const value = { agent: next?.agent ?? null, label: next?.label ?? null, live: next?.live === true, open: next?.open === true, running: next?.running ?? [] };
+  if (JSON.stringify(value) === JSON.stringify(delivery)) return;
+  delivery = value;
+  for (const listener of changed) listener();
+}
+export const deliveryInfo = () => delivery;
 
 /** @param {any[]} next @param {boolean} canPost */
 export function setSteering(next, canPost) {
@@ -109,8 +126,32 @@ export function chipLabel(anchor) {
 }
 
 export const NEXT_ATTEMPT_LONG = "Next attempt. The agent can't take messages while it runs, so this goes into its next attempt.";
-/** @param {any} message @param {boolean} first the first message still waiting */
+
+/** The line above the thread: what this agent does with a message, from the server's capability flag. @param {typeof delivery} info */
+export function introLine(info) {
+  if (!info.agent)
+    return "Messages go into the agent's next attempt, with what you pointed at. Once an agent that takes messages live is running, they reach it while it works.";
+  if (info.live)
+    return `${info.label} takes messages while it runs. What you send reaches it now, with what you pointed at; if it has finished, it goes into its next attempt.`;
+  return `${info.label} can't take messages while it runs, so they go into its next attempt, with what you pointed at.`;
+}
+
+/** The label on the send button. @param {typeof delivery} info */
+export const sendLabel = (info) => (info.live ? "Send" : "Send to next attempt");
+
+/**
+ * Where a message stands, in plain words. Delivered means written to the agent's input, nothing more; Answered means the
+ * agent then replied; a delivered message whose run ended without a reply says so.
+ * @param {any} message @param {boolean} first the first message still waiting
+ */
 export function stateLabel(message, first) {
   if (message.state === "sent") return `Sent with attempt ${message.sentAttempt}`;
-  return first ? NEXT_ATTEMPT_LONG : "Next attempt";
+  if (message.state === "answered") return `Answered · attempt ${message.deliveredAttempt}`;
+  if (message.state === "delivered")
+    return delivery.running.includes(message.deliveredRunId)
+      ? `Delivered to ${delivery.label ?? "the agent"} · attempt ${message.deliveredAttempt}. Waiting for its reply.`
+      : `Delivered, no reply · attempt ${message.deliveredAttempt}. The agent finished without answering it.`;
+  if (message.untakenAt) return "Not read before the run ended, so it goes into the next attempt.";
+  if (!first) return "Next attempt";
+  return delivery.live ? `Next attempt. ${delivery.label} was not taking messages when you sent this, so it goes into its next attempt.` : NEXT_ATTEMPT_LONG;
 }

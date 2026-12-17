@@ -179,7 +179,7 @@ The split is a starting judgement, not a measured one. Every launch records what
 With `--agents`, the **Agent** panel offers to launch the pick (or the other agent) for a finished run. A launch asks for confirmation first. Then it:
 
 - cuts a git worktree from `HEAD` on branch `canvas/<run id>` under `.solumbe/worktrees/` in the primary checkout. Uncommitted changes in your checkout are not included, and nothing is committed or pushed;
-- runs `claude -p --output-format stream-json` (permission mode `acceptEdits`; shell limited to read-only git and the project's checks; `--setting-sources project,local`, so your user hooks, which restart this canvas when a session opens elsewhere, do not fire), `codex exec --json --sandbox workspace-write`, `copilot -p … --output-format json --no-ask-user` (allowed to read, write and run the same read-only git and project checks; solumbe's `context_pack` is its only MCP tool), or Cursor (see below);
+- runs `claude -p --input-format stream-json --output-format stream-json --replay-user-messages` (the prompt is the first user message on stdin; see Messages to a running agent below; permission mode `acceptEdits`; shell limited to read-only git and the project's checks; `--setting-sources project,local`, so your user hooks, which restart this canvas when a session opens elsewhere, do not fire), `codex exec --json --sandbox workspace-write`, `copilot -p … --output-format json --no-ask-user` (allowed to read, write and run the same read-only git and project checks; solumbe's `context_pack` is its only MCP tool), or Cursor (see below);
 - streams each step (messages, file reads and edits, commands, and their success or failure) to the canvas as `agent` records under the run's id, adds a ninth box to the flow diagram, and ends with the files changed and a `git diff` command to review them.
 
 New worktrees are excluded through Git’s local info/exclude file. Existing tasks resume in their recorded worktrees, including worktrees in the former home-directory layout.
@@ -208,6 +208,31 @@ Copilot (read tool only) and Codex (read-only sandbox) can take a decision-first
 The desktop IDE streams Codex patches by default using an app-server-capable Codex CLI (tested with 0.171.0). Standalone workspace servers can opt in with `SOLUMBE_CODEX_LIVE=1`. Open the running task to follow a proposed patch at your chosen speed. The display marks the tool result as soon as it arrives. An existing agent declaration naming the file and line supplies the inline reason.
 
 The launch endpoints (`POST /runs/<id>/launch` with `{"agent"?: "claude"|"codex"|"copilot"|"cursor"}`, and `POST /runs/<id>/cancel`) edit files, so they refuse anything a page on another origin could send: they require a JSON body, a loopback `Host`, and no `Origin` or this server's own.
+
+### Messages to a running agent
+
+A message the user sends while an agent runs is written to the agent's input when its CLI is known to take one, and shown as **Delivered**. Otherwise it goes into the next attempt's prompt (**Next attempt**, then **Sent**). Which agents take messages is read from `GET /agents/status` (`liveInput`) and each task's `steeringDelivery`, never guessed by the page.
+
+| State | Meaning |
+| --- | --- |
+| `next_attempt` | Saved; the agent cannot take it now (Copilot, Cursor, input already closed, a write failed). It goes into the next attempt's prompt. |
+| `delivered` | Written to the running agent's stdin. This says nothing about what the agent did with it. |
+| `answered` | The agent took it (Claude echoed its `uuid`; Codex accepted `turn/steer`) and then said something: the agent's next message, kept beside the message. |
+| `sent` | Went into a later attempt's prompt. |
+
+A delivered message the run ended without answering stays `delivered` and the page says "Delivered, no reply". It is not repeated in the next attempt's prompt: the user can send it again. "Answered" means the agent's next message after it took yours; that message may be a progress note rather than a direct answer, so the page labels it "the agent's next message" and does not call it a reply to the question.
+
+**Confirmed behaviour** (probed 17 December 2026 with Claude Code 2.1.337 and codex-cli 0.171.0, in a throwaway repository, with the flags Canvas uses, and once end to end through this server with Claude Code):
+
+- **Claude Code.** With `--input-format stream-json` the CLI waits for the first user message on stdin before it emits anything (not even `system init`). A user message is one line: `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"…"}]},"parent_tool_use_id":null,"session_id":"","uuid":"<uuid>"}`.
+  - A second message sent **mid-turn is accepted immediately** and folded into the turn that is running: the agent reads it between tool calls, and there is still a single `result`. It is not queued until the turn ends.
+  - A message sent **after a `result`** starts a new turn, with its own `system init`, assistant messages and `result`.
+  - With stdin still open after the last `result`, the process **waits indefinitely** (it was still alive 6 s later, and a probe left open ran until it was killed at 120 s). Closing stdin then exits it cleanly with **code 0**, about 0.5 s later. Canvas therefore closes stdin itself.
+  - With `--replay-user-messages`, each user message is echoed on stdout with its own `uuid` and `isReplay: true` when the model takes it. A mid-turn message is echoed after the next tool result, before the agent's next assistant message. This is how a delivered message is told apart from one the agent has not yet read, and how "answered" is attributed.
+- **Codex.** `codex exec --json` takes its prompt once and has no way to receive more input. `codex app-server` (JSON-RPC over stdio, what Canvas runs through `src/codex-live.js` when `SOLUMBE_CODEX_LIVE=1` or inside the desktop app) does: `turn/steer` with `{threadId, expectedTurnId, input}` during a turn returns `{turnId}`, the app-server echoes a `userMessage` item and the agent's following messages answer it; with a stale `expectedTurnId` it returns an error. Once the turn completes, stdin can be closed and the process exits with code 0. Canvas's wrapper now keeps stdin open for the turn and forwards each `{"type":"steer","id","text"}` line as `turn/steer`. Plain `codex exec` runs, and Codex outside the desktop app unless `SOLUMBE_CODEX_LIVE=1`, stay on Next attempt.
+- **Copilot and Cursor.** No live input is known. They stay on Next attempt.
+
+**When stdin closes.** After a `result` with no delivered message still waiting for its turn; on Stop agent; on a process error; when the 30-minute run timeout fires; and 60 seconds after a `result` if a delivered message was never taken (so a process never waits forever). A message posted once stdin is closed is saved as Next attempt. Writes are serialised per run in the order sent, and a failed write leaves the message as Next attempt.
 
 ## Transports
 

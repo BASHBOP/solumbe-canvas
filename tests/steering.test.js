@@ -94,7 +94,7 @@ test("anchors are validated strictly and file excerpts are masked before they ar
   assert.ok(!validateAnchor({ kind: "reason", file: "a.js", line: 1, reason: `token ${FAKE_KEY}` }).reason.includes(FAKE_KEY));
 });
 
-test("the store keeps messages append-only, in order, with their anchors, and migrates to schema 5", async () => {
+test("the store keeps messages append-only, in order, with their anchors, and migrates to schema 6", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-steer-store-"));
   const dataDir = path.join(directory, "data");
   let store = await createTaskStore({ repo, dataDir });
@@ -124,8 +124,8 @@ test("the store keeps messages append-only, in order, with their anchors, and mi
     assert.equal((await store.call("steering", { taskId })).steering.length, 2, "messages survive reopening");
     await store.close();
     const database = new DatabaseSync(path.join(dataDir, "workspace.sqlite"));
-    assert.equal(database.prepare("PRAGMA user_version").get().user_version, 5);
-    assert.ok(database.prepare("SELECT version FROM schema_migrations WHERE version=5").get());
+    assert.equal(database.prepare("PRAGMA user_version").get().user_version, 6);
+    assert.ok(database.prepare("SELECT version FROM schema_migrations WHERE version=6").get());
     assert.ok(!JSON.stringify(database.prepare("SELECT * FROM steering_messages").all()).includes(FAKE_KEY), "the database holds no secret");
     database.close();
   } finally {

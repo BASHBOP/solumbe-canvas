@@ -1,6 +1,7 @@
 import { requestsDraftPr } from "../../public/pr-criterion.js";
 import { validateAttachments } from "./attachments.js";
-import { PENDING_CHARS_MAX, PENDING_MAX, STEERING_TEXT_MAX, validateAnchor } from "./steering.js";
+import { maskSecrets } from "../../public/mask.js";
+import { PENDING_CHARS_MAX, PENDING_MAX, STEERING_REPLY_MAX, STEERING_TEXT_MAX, validateAnchor } from "./steering.js";
 import { fileLimit } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -118,11 +119,16 @@ function changeState(taskId, state, reason = null) {
   );
 }
 
+/** The attempt number the page shows counts coding attempts only, not the context runs between them. @param {string} taskId @param {number} attempt */
+function attemptNumber(taskId, attempt) {
+  return Number(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE task_id=? AND purpose='execution' AND attempt<=?").get(taskId, attempt)?.n);
+}
+
 /** @param {string} taskId */
 function steeringFor(taskId) {
   return db
     .prepare(
-      "SELECT id, run_id AS runId, created_at AS createdAt, author, body, anchor, state, sent_run_id AS sentRunId, sent_attempt AS sentAttempt FROM steering_messages WHERE task_id=? ORDER BY sequence",
+      "SELECT id, run_id AS runId, created_at AS createdAt, author, body, anchor, state, sent_run_id AS sentRunId, sent_attempt AS sentAttempt, delivered_run_id AS deliveredRunId, delivered_attempt AS deliveredAttempt, delivered_at AS deliveredAt, answered_at AS answeredAt, reply, untaken_at AS untakenAt FROM steering_messages WHERE task_id=? ORDER BY sequence",
     )
     .all(taskId)
     .map((row) => ({ ...row, anchor: row.anchor ? JSON.parse(String(row.anchor)) : null }));
@@ -258,7 +264,7 @@ function cursor() {
 function initialize() {
   if (initialized) return { sqlite: version(), journal: journal(), repository, durable: filename !== ":memory:" };
   const schema = Number(db.prepare("PRAGMA user_version").get()?.user_version);
-  if (schema > 5) fail("This task database was created by a newer Canvas version. Update the app before opening it.", 503);
+  if (schema > 6) fail("This task database was created by a newer Canvas version. Update the app before opening it.", 503);
   db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;");
   const parts = version().split(".").map(Number);
   const patched = parts[0] > 3 || (parts[0] === 3 && (parts[1] > 51 || (parts[1] === 51 && parts[2] >= 3)));
@@ -345,6 +351,29 @@ function initialize() {
         PRAGMA user_version=5;
       `);
       db.prepare("INSERT INTO schema_migrations VALUES (5, ?)").run(now());
+    });
+  if (schema < 6)
+    transaction(() => {
+      // Live delivery: a message can now be written to the running agent (`delivered`) and can be answered by it (`answered`).
+      // SQLite cannot change a CHECK in place, so the table is rebuilt with the same rows. The body and anchor are copied
+      // as they were and never updated; only the state and the delivery columns change, once each, as the message moves on.
+      db.exec(`
+        CREATE TABLE steering_messages_v6 (
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, task_id TEXT NOT NULL REFERENCES tasks(id),
+          run_id TEXT REFERENCES runs(id), created_at TEXT NOT NULL, author TEXT NOT NULL CHECK(author IN ('user')),
+          body TEXT NOT NULL, anchor TEXT, state TEXT NOT NULL CHECK(state IN ('next_attempt','delivered','answered','sent')),
+          sent_run_id TEXT REFERENCES runs(id), sent_attempt INTEGER,
+          delivered_run_id TEXT REFERENCES runs(id), delivered_attempt INTEGER, delivered_at TEXT,
+          answered_at TEXT, reply TEXT, untaken_at TEXT
+        ) STRICT;
+        INSERT INTO steering_messages_v6 (sequence, id, task_id, run_id, created_at, author, body, anchor, state, sent_run_id, sent_attempt)
+          SELECT sequence, id, task_id, run_id, created_at, author, body, anchor, state, sent_run_id, sent_attempt FROM steering_messages;
+        DROP TABLE steering_messages;
+        ALTER TABLE steering_messages_v6 RENAME TO steering_messages;
+        CREATE INDEX steering_messages_task ON steering_messages(task_id, sequence);
+        PRAGMA user_version=6;
+      `);
+      db.prepare("INSERT INTO schema_migrations VALUES (6, ?)").run(now());
     });
   transaction(() => {
     db.prepare(
@@ -643,16 +672,48 @@ const methods = {
       return { message: steeringFor(task.id).find((/** @type {any} */ message) => message.id === id), steering: steeringFor(task.id) };
     });
   },
+  markSteeringDelivered(input) {
+    return transaction(() => {
+      const found = db.prepare("SELECT id, attempt FROM runs WHERE id=? AND task_id=?").get(input.runId, input.taskId);
+      if (!found) fail("Attempt not found", 404);
+      const attempt = attemptNumber(input.taskId, Number(/** @type {any} */ (found).attempt));
+      const changed = db
+        .prepare(
+          "UPDATE steering_messages SET state='delivered', delivered_run_id=?, delivered_attempt=?, delivered_at=? WHERE id=? AND task_id=? AND state='next_attempt'",
+        )
+        .run(input.runId, attempt, now(), input.id, input.taskId).changes;
+      // The stage log records every change of state, beside the agent's own events.
+      if (changed) event(input.taskId, String(input.runId), "steering-delivered", { id: input.id, attempt });
+      return { delivered: Number(changed), steering: steeringFor(input.taskId) };
+    });
+  },
+  markSteeringUntaken(input) {
+    return transaction(() => {
+      // The agent ended before it read the message, so it was not delivered after all: it goes into the next attempt.
+      const changed = db
+        .prepare(
+          "UPDATE steering_messages SET state='next_attempt', delivered_run_id=NULL, delivered_attempt=NULL, delivered_at=NULL, untaken_at=? WHERE id=? AND task_id=? AND state='delivered'",
+        )
+        .run(now(), input.id, input.taskId).changes;
+      if (changed) event(input.taskId, input.runId ? String(input.runId) : null, "steering-untaken", { id: input.id });
+      return { untaken: Number(changed), steering: steeringFor(input.taskId) };
+    });
+  },
+  markSteeringAnswered(input) {
+    return transaction(() => {
+      const reply = typeof input.reply === "string" ? maskSecrets(input.reply).slice(0, STEERING_REPLY_MAX) : "";
+      const changed = db
+        .prepare("UPDATE steering_messages SET state='answered', answered_at=?, reply=? WHERE id=? AND task_id=? AND state='delivered'")
+        .run(now(), reply, input.id, input.taskId).changes;
+      if (changed) event(input.taskId, input.runId ? String(input.runId) : null, "steering-answered", { id: input.id, reply });
+      return { answered: Number(changed), steering: steeringFor(input.taskId) };
+    });
+  },
   markSteeringSent(input) {
     return transaction(() => {
       const found = db.prepare("SELECT id, attempt FROM runs WHERE id=? AND task_id=?").get(input.runId, input.taskId);
       if (!found) fail("Attempt not found", 404);
-      // The attempt number the page shows counts coding attempts only, not the context runs between them.
-      const ordinal = Number(
-        db
-          .prepare("SELECT COUNT(*) AS n FROM runs WHERE task_id=? AND purpose='execution' AND attempt<=?")
-          .get(input.taskId, /** @type {any} */ (found).attempt)?.n,
-      );
+      const ordinal = attemptNumber(input.taskId, Number(/** @type {any} */ (found).attempt));
       const run = /** @type {any} */ ({ ...found, attempt: ordinal });
       if (!Array.isArray(input.ids) || input.ids.some((/** @type {unknown} */ id) => typeof id !== "string")) fail("ids must be message ids");
       const mark = db.prepare("UPDATE steering_messages SET state='sent', sent_run_id=?, sent_attempt=? WHERE id=? AND task_id=? AND state='next_attempt'");

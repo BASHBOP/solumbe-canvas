@@ -223,6 +223,9 @@ function fakeChild(/** @type {string[]} */ lines, { code = 0, hold = false } = {
   const child = /** @type {any} */ (new EventEmitter());
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
+  // Claude Code and live Codex are given their prompt on stdin, and it stays open until the run should end.
+  child.stdin = new PassThrough();
+  child.stdin.resume();
   child.kill = (/** @type {string} */ signal) => {
     child.stdout.end();
     setImmediate(() => child.emit("close", null, signal));
@@ -722,7 +725,10 @@ test("a launch from a Claude Code session: Claude forks it, Codex reads its tran
   const codexEvents = await waitFor(codex.bus, (all) => all.some((event) => event.data?.phase === "running"));
   assert.deepEqual(codexEvents.find((event) => event.data.phase === "running").data.session, { id: SESSION, mode: "transcript", turns: 3 });
 
-  const gone = managerWith({ child: () => fakeChild([result]) });
+  const goneChild = fakeChild([result]);
+  const goneInput = [];
+  goneChild.stdin.on("data", (chunk) => goneInput.push(String(chunk)));
+  const gone = managerWith({ child: () => goneChild });
   await gone.manager.launch({
     id: "run_s_3",
     request: "Yes, fix formatting",
@@ -731,7 +737,8 @@ test("a launch from a Claude Code session: Claude forks it, Codex reads its tran
     session: { id: SESSION, transcript: "/nowhere/x.jsonl" },
   });
   assert.ok(!gone.spawned[0].args.includes("--resume"), "no transcript on disk, nothing to resume");
-  assert.match(gone.spawned[0].args[1], /the login page is blank/, "the earlier requests are the fallback");
+  await waitFor(gone.bus, (all) => all.some((event) => event.data?.phase === "done"));
+  assert.match(goneInput.join(""), /the login page is blank/, "the earlier requests are the fallback, in the prompt Claude is sent on stdin");
 });
 
 test("the manager finds a run's worktree by id and lists the ones on disk, and nothing else", () => {
