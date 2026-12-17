@@ -508,19 +508,16 @@ body {
 /* ── Source and diff ────────────────────────────────────────────────── */
 
 .code {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  min-width: max-content;
+  padding-block: 10px;
   font: 12px/1.55 var(--mono);
 }
-.code pre {
-  margin: 0;
-  padding: 10px 12px;
-  font: inherit;
+.code-line {
+  display: flex;
 }
 .code-gutter {
-  position: sticky;
-  left: 0;
+  flex-shrink: 0;
+  min-width: 3.5em;
+  padding: 0 12px;
   text-align: right;
   color: var(--muted);
   background: var(--bg);
@@ -528,19 +525,22 @@ body {
   user-select: none;
 }
 .code-text {
-  white-space: pre;
+  flex: 1;
+  min-width: 0;
+  padding: 0 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   tab-size: 2;
   color: var(--ink);
 }
 
 .diff {
-  min-width: max-content;
   padding: 6px 0 24px;
   font: 12px/1.55 var(--mono);
 }
 .d-row {
   display: grid;
-  grid-template-columns: 52px 52px 22px 1fr;
+  grid-template-columns: 52px 52px 22px minmax(0, 1fr);
 }
 .d-no {
   padding: 0 8px;
@@ -554,13 +554,15 @@ body {
 }
 .d-text {
   padding-right: 16px;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   tab-size: 2;
 }
 .d-wide {
   grid-column: 1 / -1;
   padding: 3px 12px;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .d-row.add {
   background: color-mix(in srgb, var(--deterministic) 13%, transparent);

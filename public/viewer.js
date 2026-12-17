@@ -50,10 +50,16 @@ let drawing = 0;
 function sourceView(text, path) {
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  // One row per line, so a long line wraps beside its own number. Colouring
+  // a line alone matches colouring the whole text: no token spans a line.
   const box = el("div", "code");
-  const gutter = el("pre", "code-gutter", lines.map((_, index) => index + 1).join("\n"));
-  gutter.setAttribute("aria-hidden", "true");
-  box.append(gutter, colourCode(el("pre", "code-text"), lines.join("\n"), path));
+  for (const [index, line] of lines.entries()) {
+    const number = el("span", "code-gutter", String(index + 1));
+    number.setAttribute("aria-hidden", "true");
+    const row = el("div", "code-line");
+    row.append(number, colourCode(el("span", "code-text"), line, path));
+    box.append(row);
+  }
   return box;
 }
 

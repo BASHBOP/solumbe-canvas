@@ -1327,28 +1327,36 @@ dialog::backdrop {
   color: var(--danger);
 }
 .code {
-  display: flex;
-  min-width: max-content;
+  padding-block: 12px;
   background: var(--surface);
+  font: 12px/1.7 var(--mono);
 }
-.code pre {
-  white-space: pre;
-  margin: 0;
-  padding: 12px;
+.code-line {
+  display: flex;
 }
 .code-gutter {
+  flex-shrink: 0;
+  min-width: 3.5em;
+  padding: 0 12px;
   color: var(--muted);
   text-align: right;
   user-select: none;
   border-right: 1px solid var(--border);
 }
+.code-text {
+  flex: 1;
+  min-width: 0;
+  padding: 0 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .diff {
   font: 12px/1.8 var(--mono);
-  min-width: max-content;
 }
 .d-row {
   display: flex;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .d-row.add {
   background: var(--added);
@@ -1357,6 +1365,7 @@ dialog::backdrop {
   background: var(--removed);
 }
 .d-no {
+  flex-shrink: 0;
   min-width: 44px;
   text-align: right;
   padding-right: 10px;
@@ -1364,9 +1373,12 @@ dialog::backdrop {
   user-select: none;
 }
 .d-sign {
+  flex-shrink: 0;
   min-width: 20px;
 }
 .d-text {
+  flex: 1;
+  min-width: 0;
   padding-right: 16px;
 }
 .d-wide {
@@ -2089,7 +2101,8 @@ body[data-finding-severity]::after {
 #edit-code,
 #edit-original pre {
   overflow: auto;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font:
     13px/1.8 ui-monospace,
     monospace;
@@ -2097,7 +2110,6 @@ body[data-finding-severity]::after {
 }
 .edit-line {
   display: flex;
-  min-width: max-content;
 }
 .edit-no {
   color: var(--sl-muted);
@@ -2267,7 +2279,8 @@ body[data-finding-severity]::after {
 #live-edit-text {
   min-width: 0;
   overflow: auto;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font: 13px/1.8 var(--mono);
 }
 .edit-no {
@@ -2276,6 +2289,8 @@ body[data-finding-severity]::after {
   flex-shrink: 0;
 }
 .edit-line code {
+  flex: 1;
+  min-width: 0;
   font: inherit;
 }
 .edit-panes aside {
@@ -2916,7 +2931,8 @@ button.primary:hover:not(:disabled),
   white-space: normal;
 }
 #live-edit-text :is(.edit-line, #live-edit-before, #live-edit-after) {
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Planning area inside the composer: questions, criteria checklist, suggestions. */
