@@ -3,6 +3,7 @@ import { colourCode } from "/code-colour.js";
 import { api, el } from "/dom.js";
 import { createLiveEditView } from "/live-edit-view.js";
 import { parseDiff } from "/diff.js";
+import { SECRET_FILE_NOTE, isSecretFile, shown as safeText, shownRows } from "/mask-view.js";
 
 export function fileEvents(run) {
   const entries = [],
@@ -96,7 +97,7 @@ export function createEditView() {
       balloon.hidden = !(target.reason || declaration);
       balloon.open = !balloon.hidden;
     }
-    note.textContent = target.reason || declaration?.slice(anchor.length + 3) || "";
+    note.textContent = safeText(target.reason || declaration?.slice(anchor.length + 3) || "");
   }
   function tick() {
     stop();
@@ -155,11 +156,14 @@ export function createEditView() {
         if (token !== generation) return;
         if (typeof data.content !== "string") throw Error("File preview unavailable");
         const start = Math.max(0, (entry.offset ?? 1) - 1);
-        code.textContent = data.content
-          .split("\n")
-          .slice(start, start + 6)
-          .map((l, i) => start + i + 1 + "   " + l)
-          .join("\n");
+        // A secret file is never shown; any other file is masked, with one row per line so numbers stay true.
+        code.textContent =
+          data.secret || isSecretFile(entry.file)
+            ? SECRET_FILE_NOTE
+            : shownRows(data.content.split("\n"))
+                .slice(start, start + 6)
+                .map((l, i) => start + i + 1 + "   " + l)
+                .join("\n");
         state.textContent = entry.offset ? "Read requested from line " + entry.offset : "Read requested · file preview";
         play.textContent = "Next event";
         const next = entries[entries.findIndex((e) => e.key === active) + 1];
@@ -186,9 +190,15 @@ export function createEditView() {
       }
       if (token !== generation) return;
       provenance = data.exact ? "Recorded edit" : "Current worktree diff against HEAD";
-      const rows = parseDiff(data.diff).rows;
-      original.querySelector("pre").textContent = data.diff ?? "";
-      original.hidden = !data.diff;
+      if (data.secret || isSecretFile(entry.file)) {
+        state.textContent = provenance + " · " + SECRET_FILE_NOTE;
+        code.textContent = SECRET_FILE_NOTE;
+        return;
+      }
+      const diff = safeText(data.diff ?? "");
+      const rows = parseDiff(diff).rows;
+      original.querySelector("pre").textContent = diff;
+      original.hidden = !diff;
       let comments = [];
       for (const [i, row] of rows.entries()) {
         if (row.type !== "add") {
@@ -208,7 +218,7 @@ export function createEditView() {
       }
       if (!frames.length) {
         state.textContent = provenance + " · No added code line to play";
-        if (data.diff) original.open = true;
+        if (diff) original.open = true;
         return;
       }
       play.disabled = false;
@@ -258,6 +268,10 @@ export function createEditView() {
     if (open && entries.length) void show(entries.at(-1));
   }
   toggle.onclick = () => setHistory(host.hidden);
+  window.addEventListener("canvas:presentation", () => {
+    const entry = entries.find((e) => e.key === active);
+    if (entry && !host.hidden) void show(entry);
+  });
   return {
     update(run) {
       updateLive(run);

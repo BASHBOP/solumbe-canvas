@@ -1,3 +1,5 @@
+import { shown } from "/mask-view.js";
+
 // One user-initiated utterance per workspace. Cancel queued and playing audio together.
 export function setupSpeech() {
   let active;
@@ -21,7 +23,8 @@ export function setupSpeech() {
       const same = active?.button === button;
       stop();
       if (same) return;
-      const text = document.getElementById(button.dataset.speak).textContent.trim();
+      // The voice reads the masked plain text, as the screen shows it; the server masks it again before it reaches the voice.
+      const text = shown(document.getElementById(button.dataset.speak).textContent).trim();
       if (!text) return;
       const request = { button, label: button.textContent, controller: new window.AbortController(), audio: new window.Audio(), url: null };
       active = request;

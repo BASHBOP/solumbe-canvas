@@ -12,6 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { maskDeep } from "../public/mask.js";
 import { invalidReason, SCHEMA_VERSION } from "./schema.js";
 
 export const DEFAULT_BUFFER = 500;
@@ -34,14 +35,17 @@ export class EventBus {
   }
 
   /**
-   * Stamp a sequence number, persist, then fan out. Persisting first means a
-   * subscriber can never observe an event the log does not have.
+   * Mask, stamp a sequence number, persist, then fan out. Persisting first means a
+   * subscriber can never observe an event the log does not have. Masking comes
+   * first of all: the log, the backfill buffer, the event stream and the WebSocket
+   * all hold the masked event, never what the agent produced. (The agent's own
+   * input and its worktree are not touched: this is the record, not the run.)
    * @param {import('./schema.js').StageEvent} event
    * @returns {import('./schema.js').StageEvent}
    */
   publish(event) {
     this.seq += 1;
-    const stamped = { ...event, seq: this.seq };
+    const stamped = { ...maskDeep(event), seq: this.seq };
 
     if (this.logPath) {
       try {
@@ -123,7 +127,8 @@ export function readLog(file) {
       skipped.push({ line: index + 1, reason });
       return;
     }
-    events.push(parsed);
+    // A log written before masking existed may hold a secret; it is masked on the way out too.
+    events.push(maskDeep(parsed));
   });
   return { events, skipped, version: SCHEMA_VERSION };
 }

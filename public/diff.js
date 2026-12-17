@@ -4,6 +4,7 @@ import { colourCode } from "/code-colour.js";
 
 import { el } from "/dom.js";
 import { parseDiff } from "./diff-parse.js";
+import { SECRET_FILE_NOTE, isSecretFile, shown } from "./mask-view.js";
 
 export { parseDiff };
 
@@ -15,8 +16,11 @@ const SIGN = { add: "+", del: "−", ctx: "", hunk: "", meta: "", note: "" };
  * @param {((row: DiffRow) => void)|null} onAsk
  */
 export function renderDiff(text, path = "", onAsk = null) {
-  const { rows } = parseDiff(text);
+  // Every line is agent or file text: masked and stripped of escape codes first, and a secret file shows no lines.
+  const secret = isSecretFile(path);
+  const { rows } = parseDiff(secret ? "" : shown(text));
   const box = el("div", "diff");
+  if (secret) box.append(el("div", "d-row note secret-note", SECRET_FILE_NOTE));
   box.setAttribute("role", "table");
   box.setAttribute("aria-label", "Changes against HEAD");
   for (const row of rows) {

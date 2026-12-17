@@ -5,6 +5,7 @@ import { drawPipeline } from "/pipeline-wave.js";
 import { activityRunSummary, currentFailedCheck, failureMessage, checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
 import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
 import { api, el, pref } from "/dom.js";
+import { setPresentation, shown } from "/mask-view.js";
 import { createComposerPlan, createCriteriaEditor } from "/composer-plan.js";
 import { renderDoc, resolveRelative } from "/viewer.js";
 import { renderDiff } from "/diff.js";
@@ -589,7 +590,7 @@ function renderEvidence(run) {
   if (statuses.textContent !== labels.join(" · ")) {
     statuses.replaceChildren(...labels.map((label, i) => el("span", null, (i ? " · " : "") + label)));
   }
-  const report = reportEvidence(run.agent.result ?? "");
+  const report = reportEvidence(shown(run.agent.result ?? ""));
   const checks = checkEvidence(detail);
   function section(title, lines) {
     const group = el("section");
@@ -900,7 +901,7 @@ function renderHeader(run) {
   }
   const stepNode = byId("request-live-step");
   const latest = agentWorking && latestAgentEvent(run)?.data.step;
-  const step = latest?.type === "message" ? latest.label : "";
+  const step = latest?.type === "message" ? shown(latest.label) : "";
   stepNode.hidden = !step;
   if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
@@ -1136,11 +1137,11 @@ function renderActivity(run) {
     }
     panel.append(gallery);
   }
-  const result = run.agent?.result ?? (run.task ? null : execution?.data?.output?.text);
+  const result = shown(run.agent?.result ?? (run.task ? null : execution?.data?.output?.text));
   const latestEvent = latestAgentEvent(run);
   const summary =
     result ??
-    run.agent?.error ??
+    shown(run.agent?.error) ??
     (run.task?.state === "draft"
       ? run.task.criteria.length
         ? "Ready to prepare repository context."
@@ -1210,7 +1211,7 @@ function renderActivity(run) {
     );
     activity.append(row);
     const step = event.data.step;
-    if (step?.label && (step.type === "command" || step.tool === "Bash")) activity.append(el("code", "command-detail", step.label));
+    if (step?.label && (step.type === "command" || step.tool === "Bash")) activity.append(el("code", "command-detail", shown(step.label)));
   }
   if (useful.length) panel.append(activity);
   const displayedReport = run.agent?.result;
@@ -1458,7 +1459,7 @@ function renderCriterionReview(run, panel, rows, check) {
               .join(" · "),
           ),
         );
-        if (result.output) body.append(el("pre", null, result.output));
+        if (result.output) body.append(el("pre", null, shown(result.output)));
       }
     } else body.append(el("p", "quiet", "No project check linked to this criterion."));
     if (rows.length && run.task.state === "review" && !run.task.archivedAt) {
@@ -1512,7 +1513,7 @@ function renderFailedCheck(check) {
     const line = el("p");
     if (command) line.append(el("code", null, command.join(" ")), " · ");
     line.append(typeof result.exitCode === "number" ? "Exit code " + result.exitCode : "Exit code unavailable");
-    section.append(line, el("pre", null, failureMessage(result)));
+    section.append(line, el("pre", null, shown(failureMessage(result))));
   }
   if (section.childElementCount === 1) section.append(el("p", null, "No command result recorded."));
 }
@@ -2397,6 +2398,22 @@ editorTheme.onchange = () => {
 window.addEventListener("storage", (event) => {
   if (event.key === "canvas:editor-theme" || event.key === null) setEditorTheme(pref.get("editor-theme"));
 });
+// Presentation mode: the server already masks the normal patterns; this hides more, for screen sharing.
+const presentation = byId("presentation-mode");
+presentation.checked = pref.get("presentation") === "on";
+setPresentation(presentation.checked);
+presentation.addEventListener("change", () => {
+  pref.set("presentation", presentation.checked ? "on" : "off");
+  setPresentation(presentation.checked);
+  render();
+});
+window.addEventListener("storage", (event) => {
+  if (event.key === "canvas:presentation" || event.key === null) {
+    presentation.checked = pref.get("presentation") === "on";
+    setPresentation(presentation.checked);
+    render();
+  }
+});
 const appearance = byId("appearance");
 appearance.value = document.documentElement.dataset.appearance;
 appearance.addEventListener("change", async () => {
@@ -2552,7 +2569,8 @@ function renderWatchFailure(run) {
   if (!failure) return;
   const title = "Failing tests · " + failure.tests.join(" · ");
   if (byId("watch-failure-title").textContent !== title) byId("watch-failure-title").textContent = title;
-  if (byId("watch-output").textContent !== failure.output) byId("watch-output").textContent = failure.output;
+  const output = shown(failure.output);
+  if (byId("watch-output").textContent !== output) byId("watch-output").textContent = output;
   byId("watch-suggest").hidden = !run?.task || !run.detail?.base?.workspaceId;
 }
 byId("watch-suggest").addEventListener("click", () => {

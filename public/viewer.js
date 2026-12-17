@@ -5,6 +5,7 @@ import { colourCode } from "/code-colour.js";
 
 import { api, el } from "/dom.js";
 import { renderDiff } from "/diff.js";
+import { SECRET_FILE_NOTE, isSecretFile, shown } from "/mask-view.js";
 import { renderMarkdown } from "/markdown.js";
 
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
@@ -203,8 +204,11 @@ export function renderDoc(doc, pane, ctx) {
         if (token !== drawing) return;
         title.append(el("span", "doc-meta", kb(file.size)));
         body.replaceChildren();
+        if (file.secret || isSecretFile(doc.path)) return say(SECRET_FILE_NOTE);
+        const content = shown(file.content);
         if (file.truncated) body.append(el("div", "doc-note", `Showing the first ${kb(file.content.length)} of ${kb(file.size)}.`));
-        body.append(doc.mode === "preview" ? markdownView(file.content) : sourceView(file.content, doc.path));
+        body.append(doc.mode === "preview" ? markdownView(content) : sourceView(content, doc.path));
+        return undefined;
       })
       .catch(fail);
     return;
@@ -256,8 +260,10 @@ export function renderDoc(doc, pane, ctx) {
       .then((file) => {
         if (token !== drawing) return;
         body.replaceChildren();
+        if (file.secret || isSecretFile(doc.path)) return say(SECRET_FILE_NOTE);
         if (doc.status === "D") body.append(el("div", "doc-note", "Deleted. This is the version in HEAD."));
-        body.append(markdownView(file.content));
+        body.append(markdownView(shown(file.content)));
+        return undefined;
       })
       .catch(fail);
     return;
@@ -266,6 +272,7 @@ export function renderDoc(doc, pane, ctx) {
     .then((answer) => {
       if (token !== drawing) return;
       body.replaceChildren();
+      if (answer.secret || isSecretFile(doc.path)) return say(SECRET_FILE_NOTE);
       if (answer.binary) return say("A binary file: there is no text diff to show.");
       if (!answer.diff) return say("No changes against HEAD.");
       if (answer.truncated) body.append(el("div", "doc-note", "A long diff: only its first megabyte is shown."));

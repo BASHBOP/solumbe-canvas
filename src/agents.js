@@ -41,6 +41,7 @@ import { fileURLToPath } from "node:url";
 
 import { localWorktreeRoot, prepareWorktreeRoot, registeredWorktrees } from "./worktree-paths.js";
 import { runGit, runGitBuffer } from "./git.js";
+import { maskDeep } from "../public/mask.js";
 import { stageEvent } from "./schema.js";
 import { imageExtensions } from "./tasks/attachments.js";
 
@@ -1049,7 +1050,8 @@ export function createAgentManager(options) {
           t: performance.now() - started,
           latencyMs: performance.now() - started,
           tokens: event.tokens ?? null,
-          data: { ...base, ...event.data },
+          // Masked here, before the task store and the bus see it: the store keeps what it is given.
+          data: maskDeep({ ...base, ...event.data }),
         }),
       );
 
