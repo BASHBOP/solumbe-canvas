@@ -284,14 +284,33 @@ git push origin "v$(node -p 'require("./package.json").version')"
 
 ### Signed macOS updates
 
-Build and notarize the **Solumbe** app on the release Mac, then publish it with the matching source commit:
+Build, sign, notarize and publish the universal **Solumbe** app on the release Mac, from the commit being released. The Mac needs the `Developer ID Application: BASHBOP LTD (H4272QZF9P)` certificate in its keychain, a `notarytool` keychain profile named `solumbe-notary`, both Rust targets (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`) and Rosetta, which runs the Intel load checks.
 
 ```bash
-npm run tauri -- build --bundles app --config '{"productName":"Solumbe"}'
-bash scripts/publish-macos-update.sh src-tauri/target/release/bundle/macos/Solumbe.app
+npm ci
+node scripts/fetch-node.mjs universal-apple-darwin   # both Node builds, checked against SHASUMS256.txt, then lipo'd into one
+node scripts/fetch-canvas-darwin.mjs                 # the Apple silicon and Intel @napi-rs/canvas packages, checked against the lockfile
+export APPLE_SIGNING_IDENTITY="Developer ID Application: BASHBOP LTD (H4272QZF9P)"
+env -u APPLE_ID -u APPLE_PASSWORD -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
+  npm run tauri -- build --target universal-apple-darwin --bundles app --config '{"productName":"Solumbe"}'
+app=src-tauri/target/universal-apple-darwin/release/bundle/macos/Solumbe.app
+bash scripts/sign-macos-resources.sh "$app"
+ditto -c -k --keepParent "$app" src-tauri/target/Solumbe-notarize.zip
+xcrun notarytool submit src-tauri/target/Solumbe-notarize.zip --keychain-profile solumbe-notary --wait
+xcrun stapler staple "$app"
+spctl --assess --type execute --verbose "$app"
+bash scripts/publish-macos-update.sh "$app"
 ```
 
-The build uses the release Mac’s Developer ID signing and Apple notarization environment. The publisher verifies the app, signs the archive with the updater key stored on the release Mac, and publishes a `desktop-update-v<version>` release after both assets are uploaded. Keep the updater signing key backed up in secure storage. Installed apps use its corresponding public key to verify future releases.
+What each step is for:
+
+- **`fetch-node.mjs universal-apple-darwin`** writes `src-tauri/binaries/node-aarch64-apple-darwin`, `node-x86_64-apple-darwin` and, merged from them, `node-universal-apple-darwin`. Tauri compiles each slice against its own sidecar and bundles the merged one.
+- **`fetch-canvas-darwin.mjs`** adds `@napi-rs/canvas-darwin-x64` beside the Apple silicon package that `npm ci` installs, so PDF pages render on Intel Macs too. It loads the canvas under each architecture's Node before it finishes. Run it after `npm ci`, which removes it.
+- **The build** signs the app's executables with the Developer ID. Clearing the `APPLE_ID` and `APPLE_API_*` variables stops Tauri notarizing the bundle itself, which Apple would reject: Tauri does not sign the native Node modules bundled as resources.
+- **`sign-macos-resources.sh`** signs every Mach-O file under `Contents/Resources` (`skia.darwin-arm64.node`, `skia.darwin-x64.node`) and the Node sidecar with a secure timestamp and the hardened runtime, then re-signs the app with `src-tauri/entitlements.plist`. It fails unless every Mach-O file in the bundle carries the team's signature, a timestamp and the runtime flag, and it loads `@napi-rs/canvas` from the bundle under both architectures.
+- **`notarytool submit --wait`** uploads the archive with the credentials stored in the keychain profile and waits for Apple's verdict. Anything other than `Accepted` stops the release: `xcrun notarytool log <submission id> --keychain-profile solumbe-notary` lists the files Apple objected to. **`stapler staple`** attaches the ticket to the app, so Gatekeeper accepts it offline. `spctl` should report `accepted` and `source=Notarized Developer ID`.
+
+The publisher verifies the stapled app, signs the archive with the updater key stored on the release Mac, and publishes a `desktop-update-v<version>` release after both assets are uploaded. Keep the updater signing key backed up in secure storage. Installed apps use its corresponding public key to verify future releases.
 
 ## Tests
 
