@@ -2,6 +2,7 @@ node_modules
 .playwright-mcp
 package-lock.json
 .solumbe
+.claude
 src-tauri/target
 src-tauri/gen
 src-tauri/binaries
