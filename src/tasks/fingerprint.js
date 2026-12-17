@@ -23,13 +23,33 @@ export async function fingerprint(repo) {
       throw error;
     });
     let content = "deleted";
+    let mode = stat?.mode ?? null;
     if (stat?.isSymbolicLink()) content = await fs.readlink(file);
     else if (stat?.isFile()) {
       const digest = crypto.createHash("sha256");
       for await (const chunk of createReadStream(file)) digest.update(chunk);
       content = digest.digest("hex");
+    } else if (stat?.isDirectory() && (await isNestedRepo(file))) {
+      mode = 0o160000; // git's gitlink mode: directory permissions never matter
+      content = await nestedHead(file);
     } else if (stat) throw new Error(`Cannot fingerprint changed repository entry: ${name}`);
-    hash.update(JSON.stringify([name, stat?.mode ?? null, content]));
+    hash.update(JSON.stringify([name, mode, content]));
   }
   return { head, tool, commands, digest: hash.digest("hex") };
 }
+
+/** A nested git repository has a `.git` entry, as a directory or a gitlink file.
+ * @param {string} dir */
+const isNestedRepo = (dir) =>
+  fs.lstat(path.join(dir, ".git")).then(
+    () => true,
+    () => false,
+  );
+
+/** Record a nested repository the way git records a gitlink: by its HEAD commit.
+ * @param {string} dir */
+const nestedHead = (dir) =>
+  runGit(["rev-parse", "--verify", "HEAD"], dir).then(
+    (sha) => `nested-repo:${sha}`,
+    () => "nested-repo:no-head",
+  );
