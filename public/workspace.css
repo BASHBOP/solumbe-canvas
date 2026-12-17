@@ -1182,6 +1182,53 @@ dialog::backdrop {
   padding-top: 20px;
   border-top: 1px solid var(--border);
 }
+.agent-status-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.agent-status small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+}
+.agent-status-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 13px;
+}
+.agent-status-head strong {
+  font-weight: 500;
+}
+.agent-state {
+  font-size: 12px;
+  text-align: right;
+}
+.agent-state.ok {
+  color: var(--success);
+}
+.agent-state.bad,
+.agent-status .agent-error {
+  color: var(--danger);
+}
+.agent-state.unknown {
+  color: var(--muted);
+}
+.agent-status-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+.agent-warning {
+  color: var(--sl-warning);
+  font-size: 12px;
+}
 .settings-note p {
   color: var(--muted);
   font-size: 12px;
