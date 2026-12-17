@@ -35,6 +35,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { checkAgents } from "../agent-status.js";
 import { AGENT_NAMES, EVIDENCE_TYPES, claudeSession, createAgentManager } from "../agents.js";
 import { createRepositoryChecks } from "../checks/service.js";
 import { EventBus } from "../bus.js";
@@ -103,7 +104,7 @@ const CONTENT_TYPES = {
 };
 
 /**
- * @param {{ app?: boolean, bus?: EventBus, repo?: string, dataDir?: string|null, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, autoLaunch?: boolean, agentManager?: ReturnType<typeof createAgentManager> }} [options]
+ * @param {{ app?: boolean, bus?: EventBus, repo?: string, dataDir?: string|null, host?: string, port?: number, logPath?: string|null, concurrency?: number, offline?: boolean, apiKey?: string, dedupeWindowMs?: number, agents?: boolean, autoLaunch?: boolean, agentManager?: ReturnType<typeof createAgentManager>, checkAgents?: () => Promise<{ checkedAt: number, agents: any[] }> }} [options]
  */
 export function createCanvasServer(options = {}) {
   const bus = options.bus ?? new EventBus({ logPath: options.logPath ?? null, buffer: SERVER_BUFFER });
@@ -153,6 +154,10 @@ export function createCanvasServer(options = {}) {
   /** @type {Map<string, { id: string, at: number }>} request text -> the run showing it */
   const recentRequests = new Map();
   const dedupeWindowMs = options.dedupeWindowMs ?? DEDUPE_WINDOW_MS;
+  /** Agent readiness: checked on first ask, then again only when asked. */
+  const checkAgentStatus = options.checkAgents ?? (() => checkAgents());
+  /** @type {Promise<{ checkedAt: number, agents: any[] }>|null} */
+  let agentStatus = null;
 
   bus.subscribe((event) => {
     const frame = `data: ${JSON.stringify(event)}\n\n`;
@@ -595,6 +600,34 @@ export function createCanvasServer(options = {}) {
     }
 
     // The auto-launch switch. It starts agents, so it gets the launch endpoint's guards.
+    // Which agents are installed and signed in. It runs their CLIs, so it is
+    // closed to other sites, and the answer is kept until a refresh is asked
+    // for. A session key from Settings stands in for a CLI sign-in, as it
+    // does at launch, and is applied here so it is always current.
+    if (req.method === "GET" && url.pathname === "/agents/status") {
+      const refused = refuseCrossSiteRead(req, "read agent status");
+      if (refused) return sendJson(res, refused.status, { ok: false, error: refused.error });
+      if (!agentStatus || url.searchParams.get("refresh") === "1")
+        agentStatus = Promise.resolve()
+          .then(checkAgentStatus)
+          .catch((error) => {
+            agentStatus = null;
+            throw error;
+          });
+      return void agentStatus
+        .then((status) =>
+          sendJson(res, 200, {
+            ok: true,
+            launching: Boolean(agents),
+            checkedAt: status.checkedAt,
+            agents: status.agents.map((agent) =>
+              agent.installed && sessionKeys.has(agent.name) ? { ...agent, sessionKey: true, ready: true, hint: null } : { ...agent, sessionKey: false },
+            ),
+          }),
+        )
+        .catch((error) => sendJson(res, 500, { ok: false, error: String(error?.message ?? error) }));
+    }
+
     if (req.method === "POST" && url.pathname === "/agents/auto") {
       if (!agents) return sendJson(res, 403, { ok: false, error: "launching agents is off. Restart the canvas with --agents to turn it on." });
       const refused = refuseCrossSite(req);
