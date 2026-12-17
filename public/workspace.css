@@ -3676,3 +3676,100 @@ button.primary:hover:not(:disabled),
   font-family: inherit;
   font-style: italic;
 }
+
+/* Messages to the agent (steering-view.js): a plain thread, oldest first, with the anchor each message is about. */
+.steering-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.steering-item {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.steering-item[data-state="sent"] {
+  border-left-color: var(--control-border);
+}
+.steering-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.steering-item p {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+.steering-head,
+.steering-state,
+.steering-anchor {
+  color: var(--muted);
+}
+.steering-body {
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.steering-excerpt {
+  display: block;
+  margin: 0 0 4px;
+  font: 12px/1.5 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.steering-chip {
+  margin: 0 0 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 13px;
+}
+.steering-chip[hidden] {
+  display: none;
+}
+#steering-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+.steering-foot {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 6px;
+}
+button.edit-no-button {
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ed-muted, var(--muted));
+  cursor: pointer;
+}
+button.edit-no-button:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+button.edit-no-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.message-marker {
+  flex-shrink: 0;
+  align-self: center;
+  margin: 0 8px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: none;
+  color: var(--accent);
+  font: 12px/1.5 var(--sans);
+  cursor: pointer;
+}
+.check-comment {
+  margin-left: 4px;
+}

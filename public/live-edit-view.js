@@ -3,6 +3,7 @@ import { colourCode } from "/code-colour.js";
 import { el } from "/dom.js";
 import { SECRET_FILE_NOTE, isSecretFile, presenting, shown as safeText, shownRows } from "./mask-view.js";
 import { checkAfter, checkedText, declarationIndex, isPatchFile, patchTarget } from "./pair-margin.js";
+import { canMessage, clip, lineButton, marker, onSteeringChange, startMessage } from "./steering-store.js";
 
 export function createLiveEditView(speed) {
   const get = (id) => document.getElementById(id);
@@ -53,7 +54,9 @@ export function createLiveEditView(speed) {
 
   function row(value, line, file, highlight) {
     const node = el("div", highlight ? "edit-line at-line" : "edit-line");
-    node.append(el("span", "edit-no", line ? String(line) : ""), colourCode(el("code"), value, file));
+    node.append(lineButton(file, line, value), colourCode(el("code"), value, file));
+    const messages = line && marker("line", { file, line });
+    if (messages) node.append(messages);
     return node;
   }
   let lastContext, lastTarget;
@@ -88,8 +91,16 @@ export function createLiveEditView(speed) {
   }
   // The reason sits in a margin beside the code, never between its lines.
   // "Checked" says only whether a test or check was recorded after the edit.
-  function showMargin(reason, line, evidence) {
+  let reasonAnchor = null;
+  function showMargin(reason, line, evidence, file) {
     margin.hidden = !reason;
+    // What a reply is about: this file, this line, and the reason as the agent wrote it.
+    reasonAnchor = reason && file && line ? { kind: "reason", file, line, reason: clip(safeText(reason)) } : null;
+    const reply = get("live-edit-reply"),
+      marked = get("live-edit-reason-marker");
+    reply.hidden = !reasonAnchor || !canMessage();
+    reply.setAttribute("aria-label", reasonAnchor ? `Reply to the reason at ${file} line ${line}` : "Reply");
+    marked.replaceChildren(...[reasonAnchor && marker("reason", { file, line })].filter(Boolean));
     get("live-edit-margin-title").textContent = line ? "Reason · line " + line : "Reason";
     get("live-edit-reason").textContent = safeText(reason) ?? "";
     const checked = get("live-edit-checked");
@@ -110,7 +121,13 @@ export function createLiveEditView(speed) {
     const node = el("div", "edit-line" + kind + (current ? " at-line" : ""));
     const mark = el("span", "edit-mark", row.type === "add" ? "+" : row.type === "del" ? "−" : "");
     if (kind) mark.setAttribute("aria-label", row.type === "add" ? "added" : "removed");
-    node.append(el("span", "edit-no", String(row.newNo ?? row.oldNo ?? "")), mark, colourCode(el("code"), row.text, path));
+    node.append(
+      row.newNo === undefined ? el("span", "edit-no", String(row.oldNo ?? "")) : lineButton(path, row.newNo, row.text),
+      mark,
+      colourCode(el("code"), row.text, path),
+    );
+    const messages = row.newNo !== undefined && marker("line", { file: path, line: row.newNo });
+    if (messages) node.append(messages);
     return node;
   }
   function patchDraw(snapshot, line) {
@@ -158,7 +175,7 @@ export function createLiveEditView(speed) {
         text.replaceChildren(...(line ? [row(rows[line - 1] ?? "", line, file, true)] : []));
       }
       const declared = declarationIndex(steps, file, line);
-      showMargin(reason, target?.line ?? line, checkAfter(steps, declared < 0 ? steps.length : declared));
+      showMargin(reason, target?.line ?? line, checkAfter(steps, declared < 0 ? steps.length : declared), target?.path ?? file);
       follow(file, line);
       return;
     }
@@ -211,7 +228,7 @@ export function createLiveEditView(speed) {
         .flatMap((s) => s.declarations ?? s.label.split("\n"))
         .findLast((m) => m.trim().startsWith(anchor));
     const explanation = line === draft.line && view.reason ? view.reason : reason ? reason.trim().slice(anchor.length) : "";
-    showMargin(explanation, target?.line ?? line, checkAfter(steps, start < 0 ? steps.length : start));
+    showMargin(explanation, target?.line ?? line, checkAfter(steps, start < 0 ? steps.length : start), target?.path ?? draft.file);
     follow(draft.file, line);
   }
   function render() {
@@ -249,6 +266,11 @@ export function createLiveEditView(speed) {
     render();
   };
   get("live-edit-text").addEventListener("scroll", alignMargin, { passive: true });
+  get("live-edit-reply").onclick = () => reasonAnchor && startMessage(reasonAnchor);
+  onSteeringChange(() => {
+    lastContext = lastTarget = null;
+    render();
+  });
   window.addEventListener("canvas:presentation", () => {
     lastContext = lastTarget = null;
     render();

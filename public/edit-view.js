@@ -3,6 +3,7 @@ import { colourCode } from "/code-colour.js";
 import { api, el } from "/dom.js";
 import { createLiveEditView } from "/live-edit-view.js";
 import { parseDiff } from "/diff.js";
+import { lineButton, marker, onSteeringChange } from "/steering-store.js";
 import { SECRET_FILE_NOTE, isSecretFile, shown as safeText, shownRows } from "/mask-view.js";
 
 export function fileEvents(run) {
@@ -70,9 +71,11 @@ export function createEditView() {
     for (const r of rows) {
       const line = el("div", r === target.row ? "edit-line at-line" : "edit-line");
       line.append(
-        el("span", "edit-no", String(r.newNo ?? r.oldNo ?? "")),
+        r.newNo === undefined ? el("span", "edit-no", String(r.oldNo ?? "")) : lineButton(selectedFile, r.newNo, r.text),
         colourCode(el("code"), r === target.row ? r.text.slice(0, count) : r.text, selectedFile),
       );
+      const messages = r.newNo !== undefined && marker("line", { file: selectedFile, line: r.newNo });
+      if (messages) line.append(messages);
       (rows.indexOf(r) > rows.indexOf(target.row) ? after : code).append(line);
     }
     renderNote(target);
@@ -256,6 +259,9 @@ export function createEditView() {
     window.localStorage.setItem("canvas-edit-speed", speed.value);
     if (!paused && play.textContent === "Pause") tick();
   };
+  onSteeringChange(() => {
+    if (frames[index]) renderLines();
+  });
   const updateLive = createLiveEditView(speed);
   function setHistory(open) {
     toggle.setAttribute("aria-expanded", String(open));
