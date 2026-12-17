@@ -7,6 +7,11 @@
 // target from nodejs.org and checks it against the release's SHASUMS256.txt
 // before anything is kept. A file that does not match is deleted.
 //
+// universal-apple-darwin, the target of a universal macOS build, fetches both
+// macOS builds and merges them with lipo into node-universal-apple-darwin. The
+// two single-architecture files stay too: Tauri compiles each slice on its own
+// and looks for the sidecar of that slice's triple before it bundles.
+//
 //   node scripts/fetch-node.mjs [target-triple]
 
 import { execFileSync } from "node:child_process";
@@ -49,18 +54,28 @@ async function download(/** @type {string} */ url) {
   return Buffer.from(await response.arrayBuffer());
 }
 
-async function main() {
-  const triple = process.argv[2] ?? process.env.TAURI_ENV_TARGET_TRIPLE ?? hostTriple();
-  const target = TARGETS[triple];
-  if (!target) throw new Error(`no Node build is mapped for ${triple}. Known: ${Object.keys(TARGETS).join(", ")}`);
+const UNIVERSAL = "universal-apple-darwin";
+const UNIVERSAL_SLICES = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const outDir = path.join(root, "src-tauri", "binaries");
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const outDir = path.join(root, "src-tauri", "binaries");
+
+/** True when `out` exists and its stamp names the Node this script ships. */
+function current(/** @type {string} */ out) {
+  const stamp = `${out}.version`;
+  return fs.existsSync(out) && fs.existsSync(stamp) && fs.readFileSync(stamp, "utf8").trim() === NODE_VERSION;
+}
+
+/** Fetch, check and write the Node for one target triple. Returns the path it is at. */
+async function fetchTriple(/** @type {string} */ triple) {
+  const target = TARGETS[triple];
+  if (!target) throw new Error(`no Node build is mapped for ${triple}. Known: ${[...Object.keys(TARGETS), UNIVERSAL].join(", ")}`);
+
   const out = path.join(outDir, `node-${triple}${target.archive === "exe" ? ".exe" : ""}`);
   const stamp = `${out}.version`;
-  if (fs.existsSync(out) && fs.existsSync(stamp) && fs.readFileSync(stamp, "utf8").trim() === NODE_VERSION) {
+  if (current(out)) {
     console.log(`node ${NODE_VERSION} for ${triple} is already at ${path.relative(root, out)}`);
-    return;
+    return out;
   }
 
   const base = `https://nodejs.org/dist/v${NODE_VERSION}`;
@@ -94,6 +109,31 @@ async function main() {
   }
   fs.writeFileSync(stamp, `${NODE_VERSION}\n`);
   console.log(`node ${NODE_VERSION} (sha256 ${expected.slice(0, 12)}…) written to ${path.relative(root, out)}`);
+  return out;
+}
+
+/** Both macOS slices, then one fat binary made of them. */
+async function fetchUniversal() {
+  const slices = [];
+  for (const triple of UNIVERSAL_SLICES) slices.push(await fetchTriple(triple));
+  const out = path.join(outDir, `node-${UNIVERSAL}`);
+  const archs = () => execFileSync("lipo", ["-archs", out], { encoding: "utf8" }).trim().split(/\s+/).sort().join(" ");
+  if (current(out) && archs() === "arm64 x86_64") {
+    console.log(`node ${NODE_VERSION} for ${UNIVERSAL} is already at ${path.relative(root, out)}`);
+    return;
+  }
+  fs.rmSync(`${out}.version`, { force: true });
+  execFileSync("lipo", ["-create", ...slices, "-output", out]);
+  fs.chmodSync(out, 0o755);
+  if (archs() !== "arm64 x86_64") throw new Error(`lipo made ${out} with ${archs()}, not arm64 and x86_64`);
+  fs.writeFileSync(`${out}.version`, `${NODE_VERSION}\n`);
+  console.log(`node ${NODE_VERSION} for arm64 and x86_64 merged into ${path.relative(root, out)}`);
+}
+
+async function main() {
+  const triple = process.argv[2] ?? process.env.TAURI_ENV_TARGET_TRIPLE ?? hostTriple();
+  if (triple === UNIVERSAL) await fetchUniversal();
+  else await fetchTriple(triple);
 }
 
 main().catch((error) => {

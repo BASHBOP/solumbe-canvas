@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The universal macOS app includes the Intel build of the PDF renderer's canvas, so PDF pages render on Intel Macs. The release steps sign the bundled native modules, which Apple's notarization requires, and build the universal Node runtime without manual steps.
+
 ## 0.2.7
 
 - Launch tasks and runs with GitHub Copilot and Cursor, beside Claude Code and Codex. Copilot can read, edit and run the project's checks, and can take a read-only decision. Cursor uses Grok Build's `grok` CLI when it is installed and the legacy `cursor-agent` otherwise.
