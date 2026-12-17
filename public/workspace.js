@@ -63,6 +63,9 @@ const compactLayout = window.matchMedia("(max-width: 999px)");
 let selected = null;
 let tab = "activity";
 let health = null;
+/** Agent readiness from /agents/status: installed, version, signed in, and what a launch may do. */
+let agentStatus = null;
+let checkingAgents = false;
 let files = [];
 let changesRequest = null;
 let changesRoot = null;
@@ -1371,6 +1374,10 @@ function renderContext(run) {
   if (run.pick) {
     const agent = el("section", "context-block");
     agent.append(el("h3", null, "Suggested agent"), el("p", null, `${run.pick.label ?? run.pick.agent} · ${run.pick.why ?? "Selected by Solumbe routing"}`));
+    const status = agentStatus?.agents.find((item) => item.name === run.pick.agent);
+    if (status?.installed) agent.append(el("p", "quiet", describeAccess(status.access)));
+    if (status && !status.installed) agent.append(el("p", "agent-warning", `${status.label} is not installed. ${status.hint}`));
+    else if (status?.signedIn === false && !status.sessionKey) agent.append(el("p", "agent-warning", `${status.label} is not signed in. ${status.hint}`));
     if (run.task?.state === "ready" && !run.task.archivedAt && health?.agents?.enabled) {
       const other = run.pick.agent === "codex" ? "claude" : "codex";
       if (health.agents.available?.[other] && !run.detail.attachments?.length)
@@ -2201,7 +2208,10 @@ async function updateKey(action) {
         ? await api(route)
         : await post(route, action === "save" ? { key: keyInput.value.trim() } : {}, action === "save" ? "POST" : "DELETE");
     if (request !== keyRequest) return;
-    if (action !== "status") keyInput.value = "";
+    if (action !== "status") {
+      keyInput.value = "";
+      void refreshAgentStatus();
+    }
     removeKey.hidden = result.source !== "session";
     keyStatus.textContent = {
       session: "Session key configured.",
@@ -2224,6 +2234,78 @@ keyForm.addEventListener("submit", (e) => {
   void updateKey("save");
 });
 removeKey.addEventListener("click", () => void updateKey("remove"));
+/** What a launched agent may do, in one sentence, from the command line the server builds. */
+function describeAccess(access) {
+  if (!access) return "";
+  if (access.sandbox) return `Runs in its own git worktree. Can edit files and run commands there, inside ${access.sandbox}.`;
+  const commands = access.commands?.length ? ` The only commands it may run are ${access.commands.join(", ")}.` : " It may not run commands.";
+  return `Runs in its own git worktree. ${access.edits ? "Can edit files there without asking." : "Cannot edit files."}${commands}`;
+}
+
+/** One line on whether an agent can be launched. Unknown stays unknown. */
+function agentState(agent) {
+  if (!agent.installed) return { text: "Not installed", tone: "bad" };
+  const version = agent.version ? ` · ${agent.version}` : "";
+  if (agent.sessionKey) return { text: `Ready · session API key${version}`, tone: "ok" };
+  if (agent.signedIn === true) return { text: `Ready${agent.method ? ` · signed in with ${agent.method}` : ""}${version}`, tone: "ok" };
+  if (agent.signedIn === false) return { text: `Not signed in${version}`, tone: "bad" };
+  return { text: `Installed · sign-in not checked${version}`, tone: "unknown" };
+}
+
+function checkedAgo(at) {
+  const minutes = Math.floor((Date.now() - at) / 60_000);
+  if (minutes < 1) return "Checked just now";
+  if (minutes < 60) return `Checked ${minutes} min ago`;
+  return `Checked at ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+function renderAgentStatus(error) {
+  const list = byId("agents-list");
+  list.replaceChildren();
+  byId("agents-refresh").disabled = checkingAgents;
+  byId("agents-refresh").textContent = checkingAgents ? "Checking…" : "Check again";
+  if (error) {
+    byId("agents-summary").textContent = `Could not check agents: ${error}`;
+    return;
+  }
+  if (!agentStatus) {
+    byId("agents-summary").textContent = "Checking agents…";
+    return;
+  }
+  const ready = agentStatus.agents.filter((agent) => agent.ready).length;
+  byId("agents-summary").textContent =
+    `${ready} of ${agentStatus.agents.length} agents ready.` +
+    (agentStatus.launching ? "" : " Launching agents is off for this server: start the canvas with --agents to turn it on.");
+  for (const agent of agentStatus.agents) {
+    const state = agentState(agent);
+    const row = el("li", "agent-status");
+    const head = el("div", "agent-status-head");
+    head.append(el("strong", null, agent.label), el("span", `agent-state ${state.tone}`, state.text));
+    row.append(head);
+    if (agent.hint) row.append(el("small", null, agent.hint));
+    if (agent.error) row.append(el("small", "agent-error", `The check failed: ${agent.error}`));
+    if (agent.installed) row.append(el("small", null, describeAccess(agent.access)));
+    list.append(row);
+  }
+  byId("agents-checked").textContent = checkedAgo(agentStatus.checkedAt);
+}
+
+async function refreshAgentStatus(refresh = false) {
+  if (checkingAgents) return;
+  checkingAgents = true;
+  renderAgentStatus();
+  let error = null;
+  try {
+    agentStatus = await api("/agents/status", { refresh: refresh ? "1" : null });
+  } catch (failure) {
+    error = String(failure.message ?? failure);
+  }
+  checkingAgents = false;
+  renderAgentStatus(error);
+  if (currentRun() && tab === "context" && !documentOpen) render();
+}
+byId("agents-refresh").addEventListener("click", () => refreshAgentStatus(true));
+
 let afterPageReturn;
 function syncPage() {
   const settings = byId("settings");
@@ -2245,6 +2327,7 @@ function syncPage() {
     byId("settings-title").focus();
     void updateKey("status");
     void refreshHealth();
+    void refreshAgentStatus();
   } else if (showReports) {
     byId("repo-checks").scrollTop = 0;
     byId("checks-title").focus();
@@ -2562,6 +2645,7 @@ window.setInterval(() => {
 setSidebar(sidebarOpen);
 render();
 refreshHealth();
+refreshAgentStatus();
 async function restoreSelection() {
   const params = new URLSearchParams(window.location.search);
   const saved = params.get("task") ?? pref.get("workspace-task");

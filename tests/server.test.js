@@ -727,3 +727,40 @@ test("analysis key is session scoped and only its source is returned", async () 
     await server.close();
   }
 });
+
+test("agent status is checked once, refreshed on request, counts a session key, and is closed to other sites", async () => {
+  let checks = 0;
+  const signedOut = { name: "claude", installed: true, signedIn: false, ready: false, hint: "Run `claude auth login`" };
+  const canvas = createCanvasServer({
+    repo,
+    offline: true,
+    checkAgents: async () => {
+      checks += 1;
+      return { checkedAt: checks, agents: [signedOut] };
+    },
+  });
+  try {
+    const { url, port } = await canvas.listen({ port: 0 });
+    const status = async (query = "") => (await fetch(`${url}/agents/status${query}`)).json();
+    const first = await status();
+    assert.equal(first.ok, true);
+    assert.equal(first.launching, false, "no agent manager, so launching is off");
+    assert.equal(first.agents[0].ready, false);
+    assert.equal(first.agents[0].sessionKey, false);
+    await status();
+    assert.equal(checks, 1, "a second read reuses the first check");
+    assert.equal((await status("?refresh=1")).checkedAt, 2);
+    const headers = { "content-type": "application/json" };
+    await fetch(`${url}/settings/analysis-key?provider=claude`, { method: "POST", headers, body: JSON.stringify({ key: "dummy" }) });
+    const keyed = await status();
+    assert.equal(checks, 2, "a session key is applied without rerunning the CLIs");
+    assert.equal(keyed.agents[0].ready, true);
+    assert.equal(keyed.agents[0].sessionKey, true);
+    assert.equal(keyed.agents[0].hint, null);
+    assert.equal(await rawRequest(port, { path: "/agents/status?refresh=1", headers: { host: `127.0.0.1:${port}`, origin: "https://evil.example" } }), 403);
+    assert.equal(await rawRequest(port, { path: "/agents/status?refresh=1", headers: { host: `evil.example:${port}` } }), 403);
+    assert.equal(checks, 2, "a refused request runs no check");
+  } finally {
+    await canvas.close();
+  }
+});

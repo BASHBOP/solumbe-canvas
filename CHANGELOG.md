@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Settings lists each coding agent: whether it is installed, its version, whether it is signed in, and what it may do in its worktree. The suggested agent shows the same note and warns when the agent is missing or signed out without a session key. Cursor's sign-in is not checked, because its status command starts a login.
 - The universal macOS app includes the Intel build of the PDF renderer's canvas, so PDF pages render on Intel Macs. The release steps sign the bundled native modules, which Apple's notarization requires, and build the universal Node runtime without manual steps.
 
 ## 0.2.7
