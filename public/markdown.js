@@ -6,9 +6,10 @@ import { el } from "/dom.js";
  * DOM calls only. The text came from a model or a file, so none of it is ever
  * parsed as HTML: a `<script>` in the source is shown as the text it is.
  *
- * With no options this is the agent's closing report: small headings, and only
- * http(s) links become anchors. A document preview passes:
- *   - `document: true` for real heading levels;
+ * With no options this is the agent's closing report: small headings, and no
+ * link is clickable, because the text is the agent's (a link shows as text with
+ * its address). A document preview passes:
+ *   - `document: true` for real heading levels and clickable http(s) links;
  *   - `resolveImage(src)` giving the URL to load a relative image from, or null
  *     to show its alt text instead (a remote image is never loaded);
  *   - `onLink(href)` to open a relative link inside the canvas.
@@ -171,7 +172,10 @@ export function inlineMarkdown(parent, text, options = {}) {
       } else parent.append(el("span", "md-image-skipped", alt ? `[image: ${alt}]` : "[image]"));
     } else if (linkText !== undefined) {
       const target = href.startsWith("<") ? href.slice(1, -1) : href;
-      if (/^https?:\/\//i.test(target)) {
+      if (/^https?:\/\//i.test(target) && !options.document) {
+        // Agent text is untrusted: a link is shown as plain text, never made clickable (principle 5).
+        parent.append(document.createTextNode(linkText === target ? target : `${linkText} (${target})`));
+      } else if (/^https?:\/\//i.test(target)) {
         const a = el("a", null, linkText);
         a.href = target;
         a.target = "_blank";
@@ -189,6 +193,11 @@ export function inlineMarkdown(parent, text, options = {}) {
       } else parent.append(document.createTextNode(whole));
     } else if (angleUrl || bareUrl) {
       const url = angleUrl ?? bareUrl.replace(/[.,;:!?)}\]]+$/, "");
+      if (!options.document) {
+        parent.append(document.createTextNode(whole));
+        last = match.index + match[0].length;
+        continue;
+      }
       const a = el("a", null, url);
       a.href = url;
       a.target = "_blank";

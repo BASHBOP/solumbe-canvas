@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Secrets are hidden before they reach the screen, the stage log, replay or read-aloud: `.env`-style assignments (`API_KEY=…`), private key blocks, tokens with a known prefix, long random strings next to a secret word, credentials in URLs and `Authorization` headers. The key stays, so the line still reads (`API_KEY=[hidden]`). The files themselves and what the agent reads are unchanged. A `.env`, `.pem`, `.key` or SSH key file shows "Secret file, contents hidden" instead of its lines in the live edit view, the edit history and the file view.
+- Agent text is shown as plain text: terminal escape codes, hyperlinks and control characters are removed from it before it is displayed, stored or read aloud.
+- Presentation mode, in Settings, hides more while you share your screen: email addresses, any long random string, and your home folder (`/Users/you/…` shows as `~/…`). It is off by default and applies to this window only.
 - The live edit view shows the agent's reason in a margin beside the code instead of between its lines, so a statement is never split. On narrow screens the reason sits below the code. The reason is labelled "agent said", and says whether a test or check was recorded after the edit: which command passed or failed, or that none was recorded. It does not say the claim is true.
 - When the agent edits a patch file, the live edit view shows the change as it lands in the target file, with that file's name and line numbers and added and removed lines marked. "Show raw patch" switches back to the patch text.
 - Long lines wrap in the file view, the diff, and the edit and live edit views instead of scrolling sideways. Each wrapped line stays beside its own line number.

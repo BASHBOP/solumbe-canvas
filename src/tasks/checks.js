@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { maskSecrets } from "../../public/mask.js";
 /** @param {string} repo */
 export async function requiredChecks(repo) {
   const config = await fs.readFile(path.join(repo, ".solumbe", "canvas-checks.json"), "utf8").catch((error) => {
@@ -82,7 +83,8 @@ export async function runCheck(cwd, command, signal) {
         exitCode: error ? (error.code ?? null) : 0,
         passed: !error,
         elapsedMs: Date.now() - started,
-        output: [stdout, stderr, error?.message].filter(Boolean).join("\n").slice(-16000),
+        // Stored and shown, so masked (and stripped of colour codes) before it is kept.
+        output: maskSecrets([stdout, stderr, error?.message].filter(Boolean).join("\n")).slice(-16000),
       });
     });
   });

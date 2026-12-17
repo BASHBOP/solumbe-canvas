@@ -47,6 +47,7 @@ import { suggestForRequest } from "../tasks/suggest.js";
 import { ATTACHMENT_BODY_LIMIT } from "../tasks/attachments.js";
 import { explainExcerpt } from "../repository-map.js";
 import { WorkspaceError, createWorkspace } from "../workspace.js";
+import { SECRET_FILE_NOTE, isSecretFile, maskDeep, maskSecrets, maskSnapshot } from "../../public/mask.js";
 import { handleUpgrade } from "./websocket.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -519,7 +520,24 @@ export function createCanvasServer(options = {}) {
     if (req.method === "GET" && url.pathname === "/log") {
       if (!bus.logPath || !fs.existsSync(bus.logPath)) return sendJson(res, 404, { ok: false, error: "no stage log is being written" });
       res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8" });
-      return fs.createReadStream(bus.logPath).pipe(res);
+      // An older log may predate masking, so every line is masked on the way out.
+      return void fs.promises.readFile(bus.logPath, "utf8").then(
+        (raw) => {
+          res.end(
+            raw
+              .split("\n")
+              .map((line) => {
+                try {
+                  return line.trim() ? JSON.stringify(maskDeep(JSON.parse(line))) : line;
+                } catch {
+                  return maskSecrets(line);
+                }
+              })
+              .join("\n"),
+          );
+        },
+        () => res.end(),
+      );
     }
 
     if (req.method === "POST" && url.pathname === "/ingest") {
@@ -574,7 +592,7 @@ export function createCanvasServer(options = {}) {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
         let previous = "";
         const send = () => {
-          const data = JSON.stringify(manager.liveEdits.get(id)?.snapshot() ?? null);
+          const data = JSON.stringify(maskSnapshot(manager.liveEdits.get(id)?.snapshot() ?? null));
           if (data !== previous) {
             if (res.writableLength > 256000) {
               res.destroy();
@@ -591,7 +609,9 @@ export function createCanvasServer(options = {}) {
       }
       if (url.pathname === "/workspace/edit-receipt") {
         const item = agents?.receipts?.get(url.searchParams.get("id") ?? "");
-        return sendJson(res, item ? 200 : 404, item ? { ok: true, ...item } : { ok: false, error: "Recorded patch expired" });
+        // Shown, so masked; the agent's own edit is unchanged. A secret file's patch is never shown.
+        const shown = item && { ...item, diff: isSecretFile(item.file) ? "" : maskSecrets(item.diff), ...(isSecretFile(item.file) && { secret: true }) };
+        return sendJson(res, item ? 200 : 404, item ? { ok: true, ...shown } : { ok: false, error: "Recorded patch expired" });
       }
       return void workspaceRoute(workspace, url, res).catch((error) => {
         const status = error instanceof WorkspaceError ? error.status : 500;
@@ -841,10 +861,16 @@ async function workspaceRoute(workspace, url, res) {
     case "/workspace/changes":
       return sendJson(res, 200, { ok: true, ...(await workspace.changes(root)) });
     case "/workspace/diff":
-      return sendJson(res, 200, { ok: true, ...(await workspace.diff(root, file)) });
+      return sendJson(res, 200, { ok: true, ...maskedDiff(file, await workspace.diff(root, file)) });
     case "/workspace/file": {
       const found = await workspace.file(root, file, { rev: url.searchParams.get("rev") });
-      if (found.kind === "text") return sendJson(res, 200, { ok: true, ...found });
+      if (found.kind === "text")
+        return sendJson(res, 200, {
+          ok: true,
+          ...(isSecretFile(found.path ?? file)
+            ? { ...found, content: "", secret: true, note: SECRET_FILE_NOTE }
+            : { ...found, content: maskSecrets(found.content) }),
+        });
       // An image goes out as its own bytes so the page can show it. It is never
       // sniffed into another type and can load nothing itself.
       res.writeHead(200, {
@@ -859,6 +885,17 @@ async function workspaceRoute(workspace, url, res) {
     default:
       return sendJson(res, 404, { ok: false, error: `no route for GET ${url.pathname}` });
   }
+}
+
+/**
+ * What the page may show of a diff: masked, and nothing at all for a secret file.
+ * The file on disk is never changed.
+ * @param {string|null} file
+ * @param {any} answer
+ */
+function maskedDiff(file, answer) {
+  if (isSecretFile(file)) return { ...answer, diff: "", secret: true, note: SECRET_FILE_NOTE };
+  return typeof answer?.diff === "string" ? { ...answer, diff: maskSecrets(answer.diff) } : answer;
 }
 
 /**

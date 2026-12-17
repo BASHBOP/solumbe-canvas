@@ -1,6 +1,7 @@
 import { colourCode } from "/code-colour.js";
 // The tool owns execution. This clock only controls how much received text is visible.
 import { el } from "/dom.js";
+import { SECRET_FILE_NOTE, isSecretFile, presenting, shown as safeText, shownRows } from "./mask-view.js";
 import { checkAfter, checkedText, declarationIndex, isPatchFile, patchTarget } from "./pair-margin.js";
 
 export function createLiveEditView(speed) {
@@ -22,6 +23,30 @@ export function createLiveEditView(speed) {
     paused = false,
     showRaw = false,
     connected = true;
+  // What the page may show of a snapshot. Agent text is untrusted: it is masked, stripped of
+  // escape codes, and set as text only. A secret file shows a note and no lines.
+  const seen = new WeakMap();
+  function safe(snapshot) {
+    if (!snapshot) return snapshot;
+    const mode = presenting();
+    const known = seen.get(snapshot);
+    if (known?.mode === mode) return known.value;
+    const secret = Boolean(snapshot.secret) || isSecretFile(snapshot.file);
+    const value = {
+      ...snapshot,
+      secret,
+      rows: secret ? [] : shownRows(snapshot.rows ?? []),
+      reason: snapshot.reason === undefined ? undefined : safeText(snapshot.reason),
+      text: secret ? "" : snapshot.text,
+    };
+    seen.set(snapshot, { mode, value });
+    return value;
+  }
+  function secretNote() {
+    const note = el("div", "edit-line secret-note", SECRET_FILE_NOTE);
+    note.setAttribute("role", "note");
+    return note;
+  }
   const margin = get("live-edit-margin"),
     raw = get("live-edit-raw"),
     targetNote = get("live-edit-target");
@@ -66,7 +91,7 @@ export function createLiveEditView(speed) {
   function showMargin(reason, line, evidence) {
     margin.hidden = !reason;
     get("live-edit-margin-title").textContent = line ? "Reason · line " + line : "Reason";
-    get("live-edit-reason").textContent = reason ?? "";
+    get("live-edit-reason").textContent = safeText(reason) ?? "";
     const checked = get("live-edit-checked");
     checked.textContent = reason ? checkedText(evidence) : "";
     checked.dataset.state = evidence.state;
@@ -109,7 +134,8 @@ export function createLiveEditView(speed) {
       .map((e) => e.data.step)
       .filter(Boolean);
     if (navigation) {
-      const { phase, file, rows = [], line, reason } = navigation;
+      const view = safe(navigation);
+      const { phase, file, rows = [], line, reason } = view;
       panel.hidden = !stream;
       panel.classList.toggle("awaiting-patch", !file);
       const status = !connected
@@ -122,9 +148,13 @@ export function createLiveEditView(speed) {
       if (state.textContent !== status) state.textContent = status;
       pause.disabled = true;
       get("live-edit-file").textContent = file ?? "";
-      const target = patchDraw(navigation, line);
-      if (!target) {
-        context(navigation, line, line ? 1 : 0);
+      const target = view.secret ? null : patchDraw(view, line);
+      if (view.secret) {
+        raw.hidden = targetNote.hidden = true;
+        context(null, null, 0);
+        text.replaceChildren(secretNote());
+      } else if (!target) {
+        context(view, line, line ? 1 : 0);
         text.replaceChildren(...(line ? [row(rows[line - 1] ?? "", line, file, true)] : []));
       }
       const declared = declarationIndex(steps, file, line);
@@ -156,11 +186,17 @@ export function createLiveEditView(speed) {
     pause.disabled = !draft;
     if (!draft) return;
     get("live-edit-file").textContent = draft.file;
-    const lines = draft.text.slice(0, shown).split("\n");
+    const view = safe(draft);
+    // Mask the part shown so far: a half-typed value is hidden as soon as its key is.
+    const lines = view.secret ? [""] : safeText(draft.text.slice(0, shown)).split("\n");
     const line = draft.line && draft.line + lines.length - 1;
-    const target = patchDraw(draft, line);
-    if (!target) {
-      context(draft, draft.line, draft.text.split("\n").length);
+    const target = view.secret ? null : patchDraw(view, line);
+    if (view.secret) {
+      raw.hidden = targetNote.hidden = true;
+      context(null, null, 0);
+      text.replaceChildren(secretNote());
+    } else if (!target) {
+      context(view, draft.line, draft.text.split("\n").length);
       text.replaceChildren(...lines.map((value, i) => row(value, draft.line && draft.line + i, draft.file, i === lines.length - 1)));
     }
     const anchor = draft.file + ":" + line + " — ";
@@ -174,7 +210,7 @@ export function createLiveEditView(speed) {
         .filter((s) => s.type === "message")
         .flatMap((s) => s.declarations ?? s.label.split("\n"))
         .findLast((m) => m.trim().startsWith(anchor));
-    const explanation = line === draft.line && draft.reason ? draft.reason : reason ? reason.trim().slice(anchor.length) : "";
+    const explanation = line === draft.line && view.reason ? view.reason : reason ? reason.trim().slice(anchor.length) : "";
     showMargin(explanation, target?.line ?? line, checkAfter(steps, start < 0 ? steps.length : start));
     follow(draft.file, line);
   }
@@ -213,6 +249,10 @@ export function createLiveEditView(speed) {
     render();
   };
   get("live-edit-text").addEventListener("scroll", alignMargin, { passive: true });
+  window.addEventListener("canvas:presentation", () => {
+    lastContext = lastTarget = null;
+    render();
+  });
   pause.onclick = () => {
     paused = !paused;
     render();

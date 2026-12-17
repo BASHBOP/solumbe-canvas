@@ -3668,3 +3668,11 @@ button.primary:hover:not(:disabled),
   cursor: pointer;
   font-weight: 600;
 }
+
+.secret-note {
+  display: block;
+  padding: 12px 14px;
+  color: var(--muted);
+  font-family: inherit;
+  font-style: italic;
+}
