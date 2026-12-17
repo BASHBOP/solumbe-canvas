@@ -2,12 +2,12 @@ import { requestsDraftPr } from "../../public/pr-criterion.js";
 import { handoffMode } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 
-import { AGENT_NAMES, READ_ONLY_AGENTS } from "../agents.js";
+import { AGENTS, AGENT_NAMES, READ_ONLY_AGENTS } from "../agents.js";
 import { runPipeline } from "../pipeline.js";
 import { publishDraft, readPrState } from "./draft-pr.js";
 import { startWorkspace } from "./task-base.js";
 import { startAttemptDiff } from "./attempt-diff.js";
-import { steeringSection } from "./steering.js";
+import { liveSteeringText, steeringSection } from "./steering.js";
 import { fingerprint } from "./fingerprint.js";
 import { runCheck } from "./checks.js";
 import { createTaskStore } from "./store.js";
@@ -27,6 +27,9 @@ export function createTaskService(options) {
   const contextTrees = new Map();
   /** @type {Set<Promise<unknown>>} */
   const jobs = new Set();
+  /** Replies still being recorded against the messages they answered. Kept apart from `jobs`, which limits context preparation. */
+  /** @type {Set<Promise<unknown>>} */
+  const answering = new Set();
   /** @type {string|null} */
   let failure = null;
   let online = false;
@@ -291,7 +294,7 @@ export function createTaskService(options) {
     }
     // The agent now has the messages: say so, and only for the ones this prompt carried.
     if (steering.length) await call("markSteeringSent", { taskId: body.taskId, runId: id, ids: steering.map((/** @type {any} */ message) => message.id) });
-    return call("getTask", body);
+    return withDelivery(await call("getTask", body));
   }
 
   /** @param {any} body */
@@ -384,6 +387,35 @@ export function createTaskService(options) {
 
   /** @param {any} input */
   async function taskDetail(input) {
+    return withDelivery(await baseTaskDetail(input));
+  }
+
+  /**
+   * Whether the agent for this task takes messages while it runs, read from the agent manager (never guessed by the page):
+   * `live` is what the agent can do, `open` whether its input is open right now.
+   * @param {any} detail
+   */
+  function withDelivery(detail) {
+    const current = detail.runs?.findLast((/** @type {any} */ run) => run.purpose === "execution");
+    const context = detail.runs?.findLast((/** @type {any} */ run) => run.purpose === "context" && run.status === "succeeded")?.context;
+    /** @type {import('../agents.js').AgentName|null} */
+    const agent = current?.input?.agent ?? context?.pick?.agent ?? null;
+    if (!agent || !AGENT_NAMES.includes(agent)) return { ...detail, steeringDelivery: { agent: null, label: null, live: false, open: false } };
+    const manager = options.agents();
+    const running = current && ["queued", "running"].includes(current.status);
+    return {
+      ...detail,
+      steeringDelivery: {
+        agent,
+        label: AGENTS[agent].label,
+        live: /** @type {any} */ (manager?.status().liveInput)?.[agent] === true,
+        open: Boolean(running && manager?.takesMessages?.(current.id)),
+      },
+    };
+  }
+
+  /** @param {any} input */
+  async function baseTaskDetail(input) {
     const detail = await call("getTask", input);
     const check = detail.checks.at(-1);
     const execution = detail.runs.at(-1);
@@ -485,8 +517,57 @@ export function createTaskService(options) {
     },
     decide,
     /** A message from the user to the agent, with its anchor. It goes into the next attempt's prompt. */
-    steer: (/** @type {any} */ body) => call("addSteering", { taskId: body.taskId, body: body.body, anchor: body.anchor }),
-    steering: (/** @type {any} */ body) => call("steering", { taskId: body.taskId }),
+    /**
+     * A message from the user to the agent. It is saved first. If the agent is running and takes input, it is also written
+     * to the agent now and shown as Delivered; otherwise it stays Next attempt and goes into the next attempt's prompt.
+     */
+    async steer(/** @type {any} */ body) {
+      const saved = await call("addSteering", { taskId: body.taskId, body: body.body, anchor: body.anchor });
+      const message = saved.message;
+      const manager = options.agents();
+      if (!message.runId || !manager?.takesMessages?.(message.runId)) return saved;
+      /** @type {(delivered: boolean) => void} */
+      let settle = () => {};
+      const marked = new Promise((resolve) => (settle = resolve));
+      const outcome = await manager.deliver(message.runId, {
+        id: message.id,
+        text: liveSteeringText(message),
+        onUntaken() {
+          const job = marked
+            .then((delivered) => delivered && call("markSteeringUntaken", { taskId: body.taskId, runId: message.runId, id: message.id }))
+            .catch((/** @type {any} */ error) => {
+              failure = String(error.message ?? error);
+            })
+            .finally(() => answering.delete(job));
+          answering.add(job);
+        },
+        onAnswered(/** @type {string} */ reply) {
+          const job = marked
+            .then((delivered) => delivered && call("markSteeringAnswered", { taskId: body.taskId, runId: message.runId, id: message.id, reply }))
+            .catch((/** @type {any} */ error) => {
+              failure = String(error.message ?? error);
+            })
+            .finally(() => answering.delete(job));
+          answering.add(job);
+        },
+      });
+      // A write that failed leaves the message as it was: Next attempt.
+      if (!outcome.ok) return (settle(false), saved);
+      try {
+        const result = await call("markSteeringDelivered", { taskId: body.taskId, runId: message.runId, id: message.id });
+        settle(true);
+        return { message: result.steering.find((/** @type {any} */ item) => item.id === message.id), steering: result.steering };
+      } catch (error) {
+        settle(false);
+        throw error;
+      }
+    },
+    async steering(/** @type {any} */ body) {
+      return {
+        ...(await call("steering", { taskId: body.taskId })),
+        steeringDelivery: withDelivery(await call("getTask", { taskId: body.taskId })).steeringDelivery,
+      };
+    },
     online: () => online,
     async settings(/** @type {any} */ values = undefined) {
       const settings = await call("settings", values ? { values } : {});
@@ -509,6 +590,7 @@ export function createTaskService(options) {
       stopping = true;
       await Promise.allSettled([...jobs, ...Array.from(publishing.values(), (pending) => pending.result)]);
       await Promise.allSettled([...writes.values()]);
+      await Promise.allSettled([...answering]);
       await Promise.allSettled(Array.from(captures.values(), (capture) => capture.close()));
       captures.clear();
       await (await storePromise).close();

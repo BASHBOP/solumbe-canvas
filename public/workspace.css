@@ -3695,6 +3695,24 @@ button.primary:hover:not(:disabled),
 .steering-item[data-state="sent"] {
   border-left-color: var(--control-border);
 }
+.steering-reply {
+  margin: 6px 0 0 14px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--control-border);
+  background: var(--raised);
+  border-radius: 0 6px 6px 0;
+}
+.steering-item .steering-reply p {
+  margin: 0 0 2px;
+}
+.steering-reply-head {
+  color: var(--muted);
+  font-weight: 600;
+}
+.steering-reply-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .steering-item:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;

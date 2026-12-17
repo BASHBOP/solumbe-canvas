@@ -9,8 +9,12 @@ import {
   anchorLabel,
   chipLabel,
   clip,
+  deliveryInfo,
+  introLine,
   onSteeringChange,
   registerSteeringView,
+  sendLabel,
+  setDelivery,
   setSteering,
   stateLabel,
   steeringMessages,
@@ -27,7 +31,8 @@ export function createSteeringView({ post, saved }) {
     text = get("steering-text"),
     chip = get("steering-anchor"),
     problem = get("steering-error"),
-    send = get("steering-send");
+    send = get("steering-send"),
+    intro = get("steering-intro");
   let taskId = null,
     anchor = null,
     sending = false;
@@ -64,6 +69,9 @@ export function createSteeringView({ post, saved }) {
   );
 
   function draw() {
+    const info = deliveryInfo();
+    intro.textContent = introLine(info);
+    send.textContent = sendLabel(info);
     const messages = steeringMessages();
     list.replaceChildren();
     if (!messages.length) {
@@ -82,6 +90,12 @@ export function createSteeringView({ post, saved }) {
       const excerpt = anchorExcerpt(message.anchor);
       if (excerpt) item.append(el("code", "steering-excerpt", shown(excerpt)));
       item.append(el("p", "steering-body", shown(message.body)), el("p", "steering-state", stateLabel(message, message.id === firstWaiting)));
+      // The agent's reply sits under the message it answered; its words are untrusted, so they are masked and set as text.
+      if (message.state === "answered" && message.reply) {
+        const reply = el("div", "steering-reply");
+        reply.append(el("p", "steering-reply-head", `${info.label ?? "The agent"}'s next message`), el("p", "steering-reply-body", shown(message.reply)));
+        item.append(reply);
+      }
       list.append(item);
     }
   }
@@ -123,6 +137,11 @@ export function createSteeringView({ post, saved }) {
         problem.hidden = true;
       }
       panel.hidden = !open;
+      const runs = detail?.runs ?? [];
+      setDelivery({
+        ...(detail?.steeringDelivery ?? {}),
+        running: runs.filter((run) => ["queued", "running"].includes(run.status)).map((run) => run.id),
+      });
       setSteering(open ? (detail.steering ?? []) : [], open);
       if (!list.childElementCount) draw();
     },
