@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The live edit view shows the agent's reason in a margin beside the code instead of between its lines, so a statement is never split. On narrow screens the reason sits below the code. The reason is labelled "agent said", and says whether a test or check was recorded after the edit: which command passed or failed, or that none was recorded. It does not say the claim is true.
+- When the agent edits a patch file, the live edit view shows the change as it lands in the target file, with that file's name and line numbers and added and removed lines marked. "Show raw patch" switches back to the patch text.
 - Long lines wrap in the file view, the diff, and the edit and live edit views instead of scrolling sideways. Each wrapped line stays beside its own line number.
 - Settings lists each coding agent: whether it is installed, its version, whether it is signed in, and what it may do in its worktree. The suggested agent shows the same note and warns when the agent is missing or signed out without a session key. Cursor's sign-in is not checked, because its status command starts a login.
 - The universal macOS app includes the Intel build of the PDF renderer's canvas, so PDF pages render on Intel Macs. The release steps sign the bundled native modules, which Apple's notarization requires, and build the universal Node runtime without manual steps.

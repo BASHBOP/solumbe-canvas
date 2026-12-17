@@ -1,6 +1,7 @@
 import { colourCode } from "/code-colour.js";
 // The tool owns execution. This clock only controls how much received text is visible.
 import { el } from "/dom.js";
+import { checkAfter, checkedText, declarationIndex, isPatchFile, patchTarget } from "./pair-margin.js";
 
 export function createLiveEditView(speed) {
   const get = (id) => document.getElementById(id);
@@ -19,7 +20,11 @@ export function createLiveEditView(speed) {
     timer,
     shown = 0,
     paused = false,
+    showRaw = false,
     connected = true;
+  const margin = get("live-edit-margin"),
+    raw = get("live-edit-raw"),
+    targetNote = get("live-edit-target");
 
   function row(value, line, file, highlight) {
     const node = el("div", highlight ? "edit-line at-line" : "edit-line");
@@ -56,19 +61,53 @@ export function createLiveEditView(speed) {
     const top = active.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
     if (top < 0 || top + active.offsetHeight > viewport.clientHeight) viewport.scrollTop += top - viewport.clientHeight / 3;
   }
-  function showReason(key, reason) {
-    const note = get("live-edit-reason");
-    const balloon = note.closest("details");
-    if (balloon.dataset.reason !== key) {
-      balloon.dataset.reason = key;
-      balloon.hidden = !reason;
-      balloon.open = Boolean(reason);
-    }
-    note.textContent = reason ?? "";
+  // The reason sits in a margin beside the code, never between its lines.
+  // "Checked" says only whether a test or check was recorded after the edit.
+  function showMargin(reason, line, evidence) {
+    margin.hidden = !reason;
+    get("live-edit-margin-title").textContent = line ? "Reason · line " + line : "Reason";
+    get("live-edit-reason").textContent = reason ?? "";
+    const checked = get("live-edit-checked");
+    checked.textContent = reason ? checkedText(evidence) : "";
+    checked.dataset.state = evidence.state;
+  }
+  function alignMargin() {
+    if (margin.hidden) return;
+    const viewport = get("live-edit-text");
+    const active = text.querySelector(".at-line");
+    const room = Math.max(0, viewport.clientHeight - margin.offsetHeight);
+    const top = active ? active.getBoundingClientRect().top - viewport.getBoundingClientRect().top : 0;
+    margin.style.setProperty("--margin-offset", Math.min(Math.max(top, 0), room) + "px");
+  }
+  // An edit to a patch file is shown as the change it makes to the target file.
+  function targetRow(row, path, current) {
+    const kind = row.type === "add" ? " added" : row.type === "del" ? " removed" : "";
+    const node = el("div", "edit-line" + kind + (current ? " at-line" : ""));
+    const mark = el("span", "edit-mark", row.type === "add" ? "+" : row.type === "del" ? "−" : "");
+    if (kind) mark.setAttribute("aria-label", row.type === "add" ? "added" : "removed");
+    node.append(el("span", "edit-no", String(row.newNo ?? row.oldNo ?? "")), mark, colourCode(el("code"), row.text, path));
+    return node;
+  }
+  function patchDraw(snapshot, line) {
+    const target = isPatchFile(snapshot?.file) && line && snapshot.rows ? patchTarget(snapshot.rows, line) : null;
+    raw.hidden = !target;
+    targetNote.hidden = !target || showRaw;
+    if (!target || showRaw) return null;
+    targetNote.textContent = "Changes " + target.path + " · line " + target.line;
+    lastContext = null;
+    get("live-edit-before").replaceChildren();
+    get("live-edit-after").replaceChildren();
+    const drawn = target.rows.map((row, i) => [row, i === target.current && !target.onHeader]).filter(([row]) => ["add", "del", "ctx"].includes(row.type));
+    text.replaceChildren(...drawn.map(([row, current]) => targetRow(row, target.path, current)));
+    return target;
   }
 
-  function render() {
+  function paint() {
     panel.classList.toggle("live-progress", Boolean(stream && connected && !paused && (navigation ? navigation.file : draft?.text)));
+    const steps = (run?.events ?? [])
+      .filter((e) => e.id === run.id)
+      .map((e) => e.data.step)
+      .filter(Boolean);
     if (navigation) {
       const { phase, file, rows = [], line, reason } = navigation;
       panel.hidden = !stream;
@@ -83,19 +122,19 @@ export function createLiveEditView(speed) {
       if (state.textContent !== status) state.textContent = status;
       pause.disabled = true;
       get("live-edit-file").textContent = file ?? "";
-      context(navigation, line, line ? 1 : 0);
-      text.replaceChildren(...(line ? [row(rows[line - 1] ?? "", line, file, true)] : []));
-      showReason(JSON.stringify([run.id, file, line, reason]), reason);
+      const target = patchDraw(navigation, line);
+      if (!target) {
+        context(navigation, line, line ? 1 : 0);
+        text.replaceChildren(...(line ? [row(rows[line - 1] ?? "", line, file, true)] : []));
+      }
+      const declared = declarationIndex(steps, file, line);
+      showMargin(reason, target?.line ?? line, checkAfter(steps, declared < 0 ? steps.length : declared));
       follow(file, line);
       return;
     }
     const waiting = !draft?.text;
     panel.hidden = !stream && waiting;
     panel.classList.toggle("awaiting-patch", waiting);
-    const steps = (run?.events ?? [])
-      .filter((e) => e.id === run.id)
-      .map((e) => e.data.step)
-      .filter(Boolean);
     const result = draft && steps.find((s) => s.stepId === draft.id && ["ok", "error"].includes(s.status));
     const status =
       result?.status === "ok" || draft?.phase === "applied"
@@ -118,9 +157,12 @@ export function createLiveEditView(speed) {
     if (!draft) return;
     get("live-edit-file").textContent = draft.file;
     const lines = draft.text.slice(0, shown).split("\n");
-    context(draft, draft.line, draft.text.split("\n").length);
-    text.replaceChildren(...lines.map((value, i) => row(value, draft.line && draft.line + i, draft.file, i === lines.length - 1)));
     const line = draft.line && draft.line + lines.length - 1;
+    const target = patchDraw(draft, line);
+    if (!target) {
+      context(draft, draft.line, draft.text.split("\n").length);
+      text.replaceChildren(...lines.map((value, i) => row(value, draft.line && draft.line + i, draft.file, i === lines.length - 1)));
+    }
     const anchor = draft.file + ":" + line + " — ";
     const start = steps.findIndex((s) => s.stepId === draft.id);
     const preceding = start < 0 ? steps : steps.slice(0, start);
@@ -133,8 +175,12 @@ export function createLiveEditView(speed) {
         .flatMap((s) => s.declarations ?? s.label.split("\n"))
         .findLast((m) => m.trim().startsWith(anchor));
     const explanation = line === draft.line && draft.reason ? draft.reason : reason ? reason.trim().slice(anchor.length) : "";
-    showReason(JSON.stringify([run.id, draft.file, line, explanation]), explanation);
+    showMargin(explanation, target?.line ?? line, checkAfter(steps, start < 0 ? steps.length : start));
     follow(draft.file, line);
+  }
+  function render() {
+    paint();
+    alignMargin();
   }
   function advance() {
     timer = undefined;
@@ -160,6 +206,13 @@ export function createLiveEditView(speed) {
     speed.value = pace.value;
     speed.dispatchEvent(new window.Event("change"));
   };
+  raw.onclick = () => {
+    showRaw = !showRaw;
+    raw.setAttribute("aria-pressed", String(showRaw));
+    lastContext = lastTarget = null;
+    render();
+  };
+  get("live-edit-text").addEventListener("scroll", alignMargin, { passive: true });
   pause.onclick = () => {
     paused = !paused;
     render();
@@ -181,6 +234,7 @@ export function createLiveEditView(speed) {
       pause.textContent = "Pause display";
       text.replaceChildren();
       get("live-edit-file").textContent = get("live-edit-reason").textContent = "";
+      margin.hidden = targetNote.hidden = raw.hidden = true;
     }
     run = next;
     const running =

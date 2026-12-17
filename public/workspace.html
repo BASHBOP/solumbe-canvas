@@ -161,19 +161,25 @@
               <p id="live-edit-state" role="status"></p>
               <div class="edit-toolbar">
                 <select id="live-edit-speed" aria-label="Live typing speed" title="Live typing speed"></select>
+                <button id="live-edit-raw" type="button" aria-pressed="false" hidden>Show raw patch</button>
                 <button id="live-edit-pause" type="button">Pause display</button>
               </div>
             </div>
             <div class="edit-panes">
-              <div id="live-edit-text" role="region" aria-label="Live file lines" tabindex="0">
-                <div id="live-edit-before"></div>
-                <div id="live-edit-text-lines"></div>
-                <details class="reason-balloon" hidden>
-                  <summary>Agent’s reason</summary>
+              <p id="live-edit-target" hidden></p>
+              <div class="live-edit-body">
+                <div id="live-edit-text" role="region" aria-label="Live file lines" tabindex="0">
+                  <div id="live-edit-before"></div>
+                  <div id="live-edit-text-lines"></div>
+                  <div id="live-edit-after"></div>
+                </div>
+                <section id="live-edit-margin" class="live-margin" hidden aria-label="Reason for the current line">
+                  <h3 id="live-edit-margin-title"></h3>
+                  <p class="margin-source">agent said</p>
                   <p id="live-edit-reason"></p>
+                  <p id="live-edit-checked" class="margin-checked"></p>
                   <button type="button" data-speak="live-edit-reason">Listen to reason</button>
-                </details>
-                <div id="live-edit-after"></div>
+                </section>
               </div>
             </div>
           </section>
