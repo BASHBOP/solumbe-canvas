@@ -155,12 +155,16 @@
             </details>
           </div>
           <section id="phases" class="context-block phases" hidden aria-labelledby="phases-title">
-            <h2 id="phases-title">Run timeline</h2>
+            <div class="phases-bar">
+              <h2 id="phases-title">Run timeline</h2>
+              <div class="reading-switch" data-reading-switch></div>
+            </div>
             <ol id="phases-list" class="phases-list"></ol>
           </section>
           <section id="live-edit" class="context-block" hidden aria-label="Live agent edit">
             <div class="live-edit-bar">
               <h2>Live edit</h2>
+              <div class="reading-switch" data-reading-switch></div>
               <strong id="live-edit-file"></strong>
               <p id="live-edit-state" role="status"></p>
               <div class="edit-toolbar">
@@ -182,7 +186,8 @@
                   <p class="margin-source">agent said</p>
                   <p id="live-edit-reason"></p>
                   <p id="live-edit-checked" class="margin-checked"></p>
-                  <button type="button" data-speak="live-edit-reason">Listen to reason</button>
+                  <button type="button" data-speak="live-edit-reason" id="live-edit-listen">Listen to reason</button>
+                  <button id="live-edit-open" type="button" aria-expanded="false" hidden>Show the code</button>
                   <button id="live-edit-reply" type="button">Reply</button>
                   <span id="live-edit-reason-marker"></span>
                 </section>

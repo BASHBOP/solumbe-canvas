@@ -15,6 +15,7 @@ import { el } from "/dom.js";
 import { presenting, shown } from "/mask-view.js";
 import { canMessage, clip, marker, onSteeringChange, startMessage, steeringMessages } from "/steering-store.js";
 import { EDITED_IN_PLANNING, NO_PLAN, NO_PROBLEM, ONE_OPTION, READ_ONLY_NO_PLAN, SOURCES, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
+import { getReading, onReadingChange, plainView, risks, setReading } from "/plain-reading.js";
 
 const plural = (/** @type {number} */ n, /** @type {string} */ one, /** @type {string} */ many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -203,12 +204,127 @@ function checkPhase(model) {
   return { summary: commands.length + recorded.length ? plural(commands.length + recorded.length, "check") : "", rows };
 }
 
+/** The rows opened so far, by key. A plain line shows no code until it is opened. @type {Set<string>} */
+const opened = new Set();
+
+/**
+ * The code a plain line describes, shown under it once it is opened. Everything here is the agent's or the record's own
+ * text, masked and set as text.
+ * @param {import("/plain-reading.js").Opens} opens
+ */
+function codeFor(opens) {
+  const box = el("div", "plain-code");
+  box.dataset.plainCode = opens.kind;
+  if (opens.kind === "edit") {
+    const where = el("p", "plain-code-where", "The change at ");
+    where.append(el("code", null, shown(`${opens.file}:${opens.line}`) ?? ""));
+    box.append(where);
+    box.append(opens.reason ? item("agent said", said(opens.reason)) : gap("The agent gave no technical reason for this change."));
+  } else if (opens.files.length) {
+    box.append(el("p", "plain-code-where", "The files this is about:"), fileList(opens.files));
+  } else box.append(el("p", "plain-code-where", "No files were recorded for this line."));
+  const back = el("button", "subtle plain-to-code", "Switch to Code");
+  back.type = "button";
+  back.onclick = () => setReading("code");
+  box.append(back);
+  return box;
+}
+
+/**
+ * One row of the Plain reading. An agent line is quoted under "agent said"; a count is Canvas's own and says so.
+ * A line that has code behind it is a button: pressing it opens that code underneath.
+ * @param {import("/plain-reading.js").PlainRow} row @param {string} key
+ */
+function plainRow(row, key) {
+  const node = el("li", row.kind === "gap" ? "phase-gap plain-row" : "phase-item plain-row");
+  node.dataset.kind = row.kind;
+  if (row.kind === "gap") node.dataset.gap = "true";
+  else node.dataset.source = row.kind === "agent" ? "agent said" : "Canvas counted";
+  if (row.kind !== "gap") node.append(chip(row.kind === "agent" ? "agent said" : "Canvas counted"), " ");
+  const words = row.kind === "agent" ? said(row.text) : el("span", null, shown(row.text) ?? "");
+  const code = row.opens;
+  if (!code) {
+    node.append(words);
+    return node;
+  }
+  const open = opened.has(key);
+  const line = el("button", "plain-line");
+  line.type = "button";
+  line.setAttribute("aria-expanded", String(open));
+  line.append(words);
+  line.title = "Show the code this describes";
+  line.onclick = () => {
+    if (opened.has(key)) opened.delete(key);
+    else opened.add(key);
+    refresh();
+  };
+  node.append(line);
+  const actions = el("span", "plan-actions");
+  if (canMessage() && row.kind !== "count") {
+    const anchor = row.option
+      ? { kind: "plan", option: row.option, label: clip(shown(row.text) ?? ""), reading: "plain" }
+      : row.edit
+        ? { kind: "reason", file: row.edit.file, line: row.edit.line, reason: clip(shown(row.text) ?? ""), reading: "plain" }
+        : null;
+    if (anchor) {
+      const reply = el("button", "subtle plan-reply", "Reply");
+      reply.type = "button";
+      reply.setAttribute(
+        "aria-label",
+        row.option ? `Reply about option ${shown(row.option)}, in your own words` : "Reply about this change, in your own words",
+      );
+      reply.onclick = () => startMessage(anchor);
+      actions.append(reply);
+      const sent = row.option ? marker("plan", { option: row.option }) : marker("reason", { file: row.edit?.file, line: row.edit?.line });
+      if (sent) actions.append(" ", sent);
+    }
+  }
+  if (actions.childNodes.length) node.append(actions);
+  if (open) node.append(codeFor(code));
+  return node;
+}
+
+/** The risks the run shows in both readings: Canvas's own notes, in plain words or with the files named. @param {ReturnType<typeof buildPhases>} model @param {boolean} plainMode */
+function riskBlock(model, plainMode) {
+  const found = risks(model);
+  if (!found.length) return null;
+  const block = el("li", "phase phase-risks");
+  block.dataset.phase = "risks";
+  const head = el("h3", "phase-head");
+  head.append(el("span", "phase-dot"), "Worth a look");
+  const body = el("ul", "phase-items");
+  found.forEach((risk) => {
+    const row = el("li", "phase-risk", plainMode ? risk.plain : risk.code);
+    row.dataset.risk = risk.id;
+    if (plainMode && risk.files.length) {
+      const key = "risk:" + risk.id;
+      const line = el("button", "plain-line", shown(risk.plain) ?? "");
+      line.type = "button";
+      line.setAttribute("aria-expanded", String(opened.has(key)));
+      line.onclick = () => {
+        if (opened.has(key)) opened.delete(key);
+        else opened.add(key);
+        refresh();
+      };
+      row.replaceChildren(line);
+      if (opened.has(key)) row.append(codeFor({ kind: "files", files: risk.files }));
+    } else row.textContent = shown(plainMode ? risk.plain : risk.code) ?? "";
+    body.append(row);
+  });
+  block.append(head, body);
+  return block;
+}
+
+/** @type {() => void} */
+let refresh = () => {};
+
 export function createPlanView() {
   const panel = /** @type {HTMLElement} */ (document.getElementById("phases"));
   const list = /** @type {HTMLElement} */ (document.getElementById("phases-list"));
   let key = "";
   let last = /** @type {any} */ (null);
   let lastChecks = /** @type {any[]} */ ([]);
+  let openedRun = "";
 
   /** @param {any} run @param {{ command: string, status: string }[]} checks */
   function update(run, checks = []) {
@@ -222,8 +338,15 @@ export function createPlanView() {
       return;
     }
     const model = buildPhases(run, { checks });
+    if (run.id !== openedRun) {
+      opened.clear();
+      openedRun = run.id;
+    }
+    const reading = getReading();
     const signature = JSON.stringify([
       run.id,
+      reading,
+      [...opened],
       model,
       presenting(),
       canMessage(),
@@ -237,12 +360,19 @@ export function createPlanView() {
     const type = typePhase(model);
     const check = checkPhase(model);
     const live = ["preparing", "running"].includes(run.agent.phase);
+    const plainMode = reading === "plain";
+    // Plain: the agent's own plain lines and Canvas's counts. Code: the technical record. The same four phases either way.
+    const plainRows = plainMode ? plainView(model) : null;
+    const rowsFor = (/** @type {string} */ name, /** @type {HTMLElement[]} */ code) =>
+      plainRows ? plainRows[/** @type {"understand" | "plan" | "type" | "check"} */ (name)].map((row, index) => plainRow(row, `${name}:${index}`)) : code;
+    const risk = riskBlock(model, plainMode);
     list.replaceChildren(
+      ...(risk ? [risk] : []),
       ...[
-        ["understand", "Understand", understand.summary, understand.rows],
-        ["plan", "Plan", plan.summary, [...plan.rows, ...comparison]],
-        ["type", "Type", type.summary, type.rows],
-        ["check", "Check", check.summary, check.rows],
+        ["understand", "Understand", understand.summary, rowsFor("understand", understand.rows)],
+        ["plan", "Plan", plan.summary, plainMode ? rowsFor("plan", []) : [...plan.rows, ...comparison]],
+        ["type", "Type", type.summary, rowsFor("type", type.rows)],
+        ["check", "Check", check.summary, rowsFor("check", check.rows)],
       ].map(([name, title, summary, rows]) => {
         const phase = el("li", "phase");
         phase.dataset.phase = /** @type {string} */ (name);
@@ -258,6 +388,8 @@ export function createPlanView() {
       }),
     );
   }
+  refresh = () => update(last, lastChecks);
+  onReadingChange(() => update(last, lastChecks));
   onSteeringChange(() => update(last, lastChecks));
   window.addEventListener("canvas:presentation", () => update(last, lastChecks));
   return { update };
