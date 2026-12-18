@@ -38,9 +38,7 @@ export const PLAN_OPTIONS_MAX = 6;
 export const PLAN_FILES_MAX = 30;
 const PATH_MAX = 300;
 
-/** The instruction every agent gets, in the shared prompt. */
-export const PLAN_INSTRUCTION = [
-  "Before you edit any file, write a short plan in your normal progress message as a fenced block marked plan, in exactly this form (one line per item, short and plain):",
+const PLAN_FORM = [
   "```plan",
   "problem: <the problem, in one or two sentences of your own words>",
   "option A: <one way to do it> | trade-off: <what it costs and what it buys>",
@@ -48,8 +46,33 @@ export const PLAN_INSTRUCTION = [
   "chosen: A — because <why this one>",
   "files: <repository-relative path>, <repository-relative path>",
   "```",
-  "List only options you really considered. One option is fine when there was no real alternative; do not invent options to fill the block. `files:` names the files you expect to edit. If your plan changes later, write a new plan block.",
+];
+const PLAN_RULES =
+  "List only options you really considered. One option is fine when there was no real alternative; do not invent options to fill the block. `files:` names the files you expect to edit.";
+
+/** The instruction an agent gets in its one prompt when it cannot take a planning turn of its own. */
+export const PLAN_INSTRUCTION = [
+  "Before you edit any file, write a short plan in your normal progress message as a fenced block marked plan, in exactly this form (one line per item, short and plain):",
+  ...PLAN_FORM,
+  PLAN_RULES + " If your plan changes later, write a new plan block.",
 ].join("\n");
+
+/** The first turn of an agent that takes more than one turn: plan only, edit nothing. */
+export const PLANNING_INSTRUCTION = [
+  "This is the planning turn. Do not edit any file yet. Read what you need, then reply with only the plan block, in exactly this form (one line per item, short and plain):",
+  ...PLAN_FORM,
+  PLAN_RULES + " Write nothing outside the block. You will be asked to make the change in the next turn.",
+].join("\n");
+
+/** The second turn, when the planning turn produced a plan Canvas could read. */
+export const EDIT_INSTRUCTION = "Now make the change, following your plan. If it changes, write a new plan block.";
+
+/** The second turn, when it did not. Canvas does not write a plan for the agent and does not ask again. */
+export const EDIT_INSTRUCTION_NO_PLAN =
+  "Canvas could not read a plan block from your last reply. Make the change now. If you settle on a plan, write it as a plan block in the same form as before.";
+
+/** Does a parsed plan say anything at all? @param {ReturnType<typeof parsePlan>} plan */
+export const isReadablePlan = (plan) => Boolean(plan && (plan.problem || plan.options.length || plan.chosen || plan.files.length));
 
 /** Control characters and terminal escapes out; the rest is the agent's own text. @param {string} value */
 const plain = (value) =>

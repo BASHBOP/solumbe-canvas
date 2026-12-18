@@ -25,12 +25,20 @@ let delivery = {
   label: /** @type {string|null} */ (null),
   live: false,
   open: false,
+  planning: false,
   running: /** @type {string[]} */ ([]),
 };
 
 /** @param {any} next the server's `steeringDelivery`, plus the ids of the runs running now */
 export function setDelivery(next) {
-  const value = { agent: next?.agent ?? null, label: next?.label ?? null, live: next?.live === true, open: next?.open === true, running: next?.running ?? [] };
+  const value = {
+    agent: next?.agent ?? null,
+    label: next?.label ?? null,
+    live: next?.live === true,
+    open: next?.open === true,
+    planning: next?.planning === true,
+    running: next?.running ?? [],
+  };
   if (JSON.stringify(value) === JSON.stringify(delivery)) return;
   delivery = value;
   for (const listener of changed) listener();
@@ -129,6 +137,8 @@ export function chipLabel(anchor) {
   return `About check ${anchor.name}`;
 }
 
+export const WAITING_FOR_PLAN = "Waiting for the plan. It goes to the agent with the edit turn.";
+
 export const NEXT_ATTEMPT_LONG = "Next attempt. The agent can't take messages while it runs, so this goes into its next attempt.";
 
 /** The line above the thread: what this agent does with a message, from the server's capability flag. @param {typeof delivery} info */
@@ -156,6 +166,8 @@ export function stateLabel(message, first) {
       ? `Delivered to ${delivery.label ?? "the agent"} · attempt ${message.deliveredAttempt}. Waiting for its reply.`
       : `Delivered, no reply · attempt ${message.deliveredAttempt}. The agent finished without answering it.`;
   if (message.untakenAt) return "Not read before the run ended, so it goes into the next attempt.";
+  // Saved against a run that is still writing its plan: not refused, only held until the edit turn is written.
+  if (delivery.planning && message.runId && delivery.running.includes(message.runId)) return WAITING_FOR_PLAN;
   if (!first) return "Next attempt";
   return delivery.live ? `Next attempt. ${delivery.label} was not taking messages when you sent this, so it goes into its next attempt.` : NEXT_ATTEMPT_LONG;
 }

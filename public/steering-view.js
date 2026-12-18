@@ -21,7 +21,7 @@ import {
 } from "/steering-store.js";
 
 /**
- * @param {{ post: (url: string, body: any) => Promise<any>, saved: (taskId: string, steering: any[]) => void }} deps
+ * @param {{ post: (url: string, body: any) => Promise<any>, saved: (taskId: string, steering: any[], steeringDelivery?: any) => void }} deps
  */
 export function createSteeringView({ post, saved }) {
   const get = (/** @type {string} */ id) => /** @type {any} */ (document.getElementById(id));
@@ -113,7 +113,7 @@ export function createSteeringView({ post, saved }) {
       const result = await post(`/tasks/${taskId}/steering`, payload);
       text.value = "";
       setAnchor(null);
-      saved(taskId, result.steering);
+      saved(taskId, result.steering, result.steeringDelivery);
     } catch (failure) {
       problem.textContent = failure.message;
       problem.hidden = false;

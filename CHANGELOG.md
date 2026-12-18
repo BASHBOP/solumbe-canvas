@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The plan is now a turn of its own for Claude Code and for Codex in the desktop app (or with `SOLUMBE_CODEX_LIVE=1`). The agent is first asked only for the plan and told not to edit; when it answers, Canvas sends "Now make the change, following your plan." and the run carries on. Before this, Claude Code usually skipped the plan and the run timeline said "No plan was written". If the agent writes no readable plan, the change is still made and the timeline says so. If it edits during the planning turn, the timeline says that. The Plan phase shows "planning turn" beside a plan written that way. Copilot, Cursor, `codex exec` and read-only consultations are unchanged, and `SOLUMBE_PLANNING_TURN=0` turns the planning turn off. A message you send while the agent is planning is saved at once and shows "Waiting for the plan. It goes to the agent with the edit turn.", then Delivered and Answered as usual. Screenshots are in `docs/screenshots/planning-turn/`.
+- Tokens for a Claude Code run that took more than one turn now add up across the turns; before, only the last turn's were shown.
 - A read-only run (an "ask before editing" consultation) is no longer asked to write a plan, and its run timeline says "This was a read-only consultation, so no plan was asked for" instead of "No plan was written".
 - A plan the agent writes after the 400-step display limit is still kept and shown in the run timeline. It is stored as a short step of its own, at most 20 of them, so the limit on ordinary steps still holds.
 - Run timeline screenshots for a run with no plan, a plan with one option, a reply anchored to a plan option, and the disagreements with Solumbe's ranking are in `docs/screenshots/plan-phases/`.
