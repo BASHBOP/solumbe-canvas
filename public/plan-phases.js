@@ -1,0 +1,194 @@
+// A run read as four phases: Understand, Plan, Type, Check (pair-programming view, step 5).
+// Pure functions, no DOM, so each can be tested alone.
+//
+// The phases are a reading of the recorded events, not states the agent passes
+// through. Each item says where it came from, and the label is chosen here, from
+// a fixed set, by what kind of record the item is. Nothing the agent wrote can
+// choose its own label: its words travel as `text` and the page shows them as
+// quoted text. Canvas writes no plan, no problem statement and no reason for an
+// agent that wrote none: an empty phase says so.
+//
+//   agent said        text the agent wrote (the problem, the plan's options, files and reason)
+//   tool ran          a tool call the agent made (Read, Grep, Glob, an edit, a command)
+//   test checked      a project check recorded against the task's fingerprint
+//   Solumbe inferred  Solumbe's ranked files, and where they disagree with the agent's plan or edits
+
+import { isCheckCommand } from "./pair-margin.js";
+
+export const SOURCES = /** @type {const} */ (["agent said", "tool ran", "test checked", "Solumbe inferred"]);
+/** @typedef {typeof SOURCES[number]} Source */
+
+export const NO_PLAN = "No plan was written";
+export const NO_PROBLEM = "No problem statement was written";
+export const ONE_OPTION = "one option considered";
+export const UNREADABLE_PLAN = "The agent wrote a plan block that Canvas could not read";
+
+const WRITES = ["edit", "write", "multiedit", "notebookedit", "delete", "searchreplace"];
+
+/** @param {string} file @param {string} [worktree] */
+function relative(file, worktree) {
+  let value = String(file ?? "");
+  if (worktree && value.startsWith(worktree.replace(/\/$/, "") + "/")) value = value.slice(worktree.replace(/\/$/, "").length + 1);
+  value = value.replace(/^(?:\.\/)+/, "");
+  return !value || value.startsWith("/") || value.split("/").includes("..") ? "" : value;
+}
+
+/**
+ * Where Solumbe's own prediction for this run is recorded: the files it ranked as most relevant when the context was
+ * prepared, and its risk flags. A task's launched run keeps the context it was launched with; otherwise the prepared
+ * context is used, then the context stage of an observed run. null when none was recorded.
+ * @param {any} run the open run as the workspace holds it
+ * @returns {{ files: string[], riskPaths: string[], source: string } | null}
+ */
+export function predictedFiles(run) {
+  /** @param {any} summary @param {string} source */
+  const from = (summary, source) => {
+    const ranked = summary?.topFiles ?? summary?.matches;
+    if (!Array.isArray(ranked)) return null;
+    const files = ranked
+      .map((/** @type {any} */ item) => (typeof item === "string" ? item : item?.path))
+      .filter((/** @type {unknown} */ path) => typeof path === "string" && path);
+    return { files: [...new Set(/** @type {string[]} */ (files))], riskPaths: Array.isArray(summary.riskPaths) ? summary.riskPaths.map(String) : [], source };
+  };
+  const attempts = run?.detail?.runs ?? [];
+  const launched = [...attempts].reverse().find((/** @type {any} */ attempt) => attempt.purpose === "execution");
+  const prepared = [...attempts].reverse().find((/** @type {any} */ attempt) => attempt.purpose === "context" && attempt.status === "succeeded");
+  const stage = run?.stages?.get?.("context")?.data;
+  return (
+    from(launched?.input?.context?.summary, "the context Solumbe prepared for this attempt") ??
+    from(prepared?.context?.summary, "the context Solumbe prepared for this task") ??
+    from(stage?.summary ?? stage, "Solumbe's context stage for this request")
+  );
+}
+
+/** Does a planned entry (a file, or a directory ending in "/") cover this file? @param {string} entry @param {string} file */
+const covers = (entry, file) => entry === file || (entry.endsWith("/") && file.startsWith(entry));
+
+/**
+ * @param {string[]} planned @param {{ files: string[] } | null} predicted @param {string[]} edited
+ * @returns {{ state: "unrecorded" } | { state: "compared", plannedNotPredicted: string[], predictedNotPlanned: string[], editedNeither: string[], planned: boolean }}
+ */
+export function compareFiles(planned, predicted, edited) {
+  if (!predicted) return { state: "unrecorded" };
+  const ranked = predicted.files;
+  const hasPlan = planned.length > 0;
+  return {
+    state: "compared",
+    planned: hasPlan,
+    plannedNotPredicted: planned.filter((entry) => !ranked.some((file) => covers(entry, file))),
+    predictedNotPlanned: hasPlan ? ranked.filter((file) => !planned.some((entry) => covers(entry, file))) : [],
+    editedNeither: edited.filter((file) => !ranked.includes(file) && !planned.some((entry) => covers(entry, file))),
+  };
+}
+
+/**
+ * @param {{ events?: any[], id?: string, detail?: any, stages?: Map<string, any> } | null | undefined} run
+ * @param {{ checks?: { command: string, status: string }[] }} [extra] project checks recorded against the task's fingerprint
+ */
+export function buildPhases(run, extra = {}) {
+  /** @type {any[]} */
+  const steps = [];
+  let worktree = "";
+  for (const event of run?.events ?? []) {
+    if (event.id !== run?.id || event.stage !== "agent" || !event.data?.step) continue;
+    worktree = event.data.worktree ?? worktree;
+    steps.push(event.data.step);
+  }
+  const status = new Map();
+  for (const step of steps) if (step.stepId && (step.status === "ok" || step.status === "error")) status.set(step.stepId, step.status);
+
+  // Understand: what it read and searched, from the tool calls.
+  /** @type {string[]} */
+  const read = [];
+  /** @type {string[]} */
+  const searches = [];
+  // Type: the files it edited, from the edit tools and file-change records.
+  /** @type {string[]} */
+  const edited = [];
+  /** @type {{ command: string, status: string }[]} */
+  const commands = [];
+  const plans = [];
+  let firstEdit = -1;
+  const seen = new Set();
+  steps.forEach((step, index) => {
+    const tool = String(step.tool ?? "").toLowerCase();
+    if (step.type === "message" && step.plan) plans.push({ plan: step.plan, index });
+    if (step.type === "tool" && step.status === "running" && !seen.has(step.stepId)) {
+      seen.add(step.stepId);
+      const label = String(step.label ?? "");
+      if (tool === "read" && /^read /i.test(label)) {
+        const file = relative(label.replace(/^read /i, ""), worktree);
+        if (status.get(step.stepId) === "ok" && file && !read.includes(file)) read.push(file);
+      } else if (tool === "grep" || tool === "glob") searches.push(label);
+    }
+    const writes = (step.type === "tool" && (WRITES.includes(tool) || step.files?.length)) || step.type === "file";
+    if (writes && (step.files?.length || step.status === "running")) {
+      if (firstEdit < 0) firstEdit = index;
+      for (const file of status.get(step.stepId) === "ok" ? (step.files ?? []) : []) {
+        const name = relative(file, worktree);
+        if (name && !edited.includes(name)) edited.push(name);
+      }
+    }
+    if ((step.type === "command" || (step.type === "tool" && step.tool === "Bash")) && step.stepId && !seen.has("c" + step.stepId)) {
+      const command = String(step.label ?? "")
+        .replace(/^\$\s*/, "")
+        .trim();
+      if (command && isCheckCommand(command)) {
+        seen.add("c" + step.stepId);
+        commands.push({ command, status: status.get(step.stepId) ?? "running" });
+      }
+    }
+  });
+
+  const latest = plans.at(-1);
+  const plan = latest?.plan;
+  const readable = Boolean(plan && (plan.problem || plan.options?.length || plan.chosen || plan.files?.length));
+  const predicted = predictedFiles(run);
+  const planned = readable ? (plan.files ?? []) : [];
+  const comparison = compareFiles(planned, predicted, edited);
+  const chosenOption =
+    readable && plan.chosen ? plan.options.find((/** @type {any} */ option) => option.id.toLowerCase() === plan.chosen.id.toLowerCase()) : undefined;
+
+  const checks = extra.checks ?? [];
+  const phases = {
+    understand: {
+      problem: readable ? plan.problem : "",
+      read,
+      searches,
+      // Solumbe's own ranking, shown beside what the agent read.
+      predicted,
+    },
+    plan: {
+      state: !latest ? "none" : readable ? "written" : "unreadable",
+      problem: readable ? plan.problem : "",
+      options: readable
+        ? plan.options.map((/** @type {any} */ option) => ({
+            ...option,
+            chosen: Boolean(plan.chosen && plan.chosen.id.toLowerCase() === option.id.toLowerCase()),
+          }))
+        : [],
+      chosen: readable ? plan.chosen : null,
+      chosenOption,
+      files: planned,
+      issues: latest ? (plan.issues ?? []) : [],
+      one: readable && plan.options.length === 1,
+      written: plans.length,
+      // A plan written after the first edit began was not a plan made before editing.
+      late: Boolean(latest && firstEdit >= 0 && latest.index > firstEdit),
+      source: latest ? { stepId: plan.source?.stepId ?? null, seq: plan.source?.seq ?? null } : null,
+    },
+    type: { edited },
+    check: { commands, recorded: checks },
+    comparison,
+  };
+  /** @type {Record<string, boolean>} */
+  const has = {
+    understand: Boolean(read.length || searches.length || phases.plan.problem || predicted),
+    plan: phases.plan.state !== "none",
+    type: edited.length > 0,
+    check: Boolean(commands.length || checks.length),
+  };
+  const order = ["understand", "plan", "type", "check"];
+  const reached = order.filter((name) => has[name]).at(-1) ?? null;
+  return { ...phases, has, reached };
+}

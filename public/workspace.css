@@ -3791,3 +3791,114 @@ button.edit-no-button:focus-visible {
 .check-comment {
   margin-left: 4px;
 }
+
+/* The run timeline: Understand, Plan, Type, Check. Each row names where it came from. */
+.phases-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.phase {
+  padding-left: 14px;
+  border-left: 2px solid var(--border, currentColor);
+}
+.phase[data-state="empty"] {
+  opacity: 0.8;
+}
+.phase[data-current="true"] {
+  border-left-color: var(--sl-accent);
+}
+.phase-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+.phase-head small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.phase-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--sl-accent);
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.phase[data-state="recorded"] .phase-dot {
+  background: var(--sl-accent);
+}
+.phase[data-current="true"] .phase-dot {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sl-accent) 30%, transparent);
+}
+.phase-items,
+.phase-files {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 13px/1.5 var(--sans, system-ui);
+  overflow-wrap: anywhere;
+}
+.phase-files {
+  margin: 4px 0 0 4px;
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+}
+.phase-gap {
+  color: var(--muted);
+  font-style: italic;
+}
+.prov {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid var(--border, currentColor);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.prov[data-source="Solumbe inferred"] {
+  border-color: var(--sl-accent);
+  color: var(--sl-accent);
+}
+.phase-item[data-disagreement] {
+  padding-left: 6px;
+  border-left: 3px solid var(--warning, #b7791f);
+}
+.agent-text {
+  quotes: "\201C" "\201D";
+  font-style: normal;
+}
+.phase-fold {
+  display: inline-block;
+  vertical-align: top;
+}
+.phase-fold summary {
+  cursor: pointer;
+}
+.plan-option[data-chosen="true"] {
+  font-weight: 500;
+}
+.chosen-note {
+  margin-left: 6px;
+  color: var(--sl-accent);
+  font-size: 12px;
+}
+.plan-tradeoff {
+  margin: 2px 0 0 2px;
+  color: var(--muted);
+}
+.plan-actions {
+  margin-left: 6px;
+}
+.plan-reply {
+  padding: 0 8px;
+  font-size: 12px;
+}

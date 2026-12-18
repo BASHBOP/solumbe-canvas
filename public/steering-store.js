@@ -68,24 +68,28 @@ export function clip(value, max = EXCERPT_MAX) {
   return text.length > max ? text.slice(0, max - 1) + "…" : text;
 }
 
-/** Messages about one thing. @param {"line"|"reason"|"check"} kind @param {{ file?: string, line?: number, name?: string }} where */
+/** Messages about one thing. @param {"line"|"reason"|"check"|"plan"} kind @param {{ file?: string, line?: number, name?: string, option?: string }} where */
 export function messagesAbout(kind, where) {
   return messages.filter((message) => {
     const anchor = message.anchor;
     if (anchor?.kind !== kind) return false;
+    if (kind === "plan") return anchor.option === where.option;
     return kind === "check" ? anchor.name === where.name : anchor.file === where.file && anchor.line === where.line;
   });
 }
 
 /** A small "1 message" button that opens the first of them in the thread. */
-export function marker(/** @type {"line"|"reason"|"check"} */ kind, /** @type {{ file?: string, line?: number, name?: string }} */ where) {
+export function marker(
+  /** @type {"line"|"reason"|"check"|"plan"} */ kind,
+  /** @type {{ file?: string, line?: number, name?: string, option?: string }} */ where,
+) {
   const found = messagesAbout(kind, where);
   if (!found.length) return null;
   const node = el("button", "message-marker", found.length === 1 ? "1 message" : found.length + " messages");
   node.type = "button";
   node.setAttribute(
     "aria-label",
-    `${node.textContent} from you about this ${kind === "line" ? "line" : kind === "reason" ? "reason" : "check"}: show in the thread`,
+    `${node.textContent} from you about this ${kind === "line" ? "line" : kind === "reason" ? "reason" : kind === "plan" ? "plan option" : "check"}: show in the thread`,
   );
   node.onclick = () => revealer?.(found[0].id);
   return node;
@@ -107,7 +111,7 @@ export function anchorLabel(anchor) {
   if (!anchor) return "You, not about anything in particular";
   if (anchor.kind === "line") return `You on ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "reason") return `You on the reason at ${anchor.file} line ${anchor.line}`;
-  if (anchor.kind === "plan") return `You on plan option ${anchor.label || anchor.option}`;
+  if (anchor.kind === "plan") return `You on plan option ${anchor.option}${anchor.label ? ": " + anchor.label : ""}`;
   return `You on check ${anchor.name}`;
 }
 /** What the anchor said when the message was written. @param {any} anchor */
@@ -121,7 +125,7 @@ export function anchorExcerpt(anchor) {
 export function chipLabel(anchor) {
   if (anchor.kind === "line") return `About ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "reason") return `About the reason at ${anchor.file} line ${anchor.line}`;
-  if (anchor.kind === "plan") return `About plan option ${anchor.label || anchor.option}`;
+  if (anchor.kind === "plan") return `About plan option ${anchor.option}${anchor.label ? ": " + anchor.label : ""}`;
   return `About check ${anchor.name}`;
 }
 
