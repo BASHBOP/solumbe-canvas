@@ -3992,3 +3992,131 @@ button.edit-no-button:focus-visible {
 .live-edit-bar .reading-switch {
   margin-right: 8px;
 }
+
+/* Pair and Agent modes (pair-programming view, step 7). */
+.prov[data-source="you said"] {
+  border-color: var(--sl-accent);
+  background: color-mix(in srgb, var(--sl-accent) 12%, transparent);
+  color: var(--text, inherit);
+}
+.prov[data-source="agent decided"] {
+  border-style: double;
+  border-width: 3px;
+  color: var(--text, inherit);
+}
+.phase-decisions {
+  border-left-color: var(--sl-accent);
+}
+.mode-badge {
+  margin-left: 4px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-weight: 500;
+}
+.decision-mode {
+  color: var(--muted);
+}
+.decision-switch,
+.decision-waiting,
+.decision-error {
+  list-style: none;
+}
+.decision-question {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--sl-accent);
+  border-radius: 6px;
+}
+.decision-ask {
+  margin: 0;
+}
+.decision-options {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.decision-option[data-recommended="true"] {
+  padding-left: 6px;
+  border-left: 3px solid var(--sl-accent);
+}
+.decision-option {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+}
+.decision-recommends {
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--raised);
+  font-size: 13px;
+}
+.decision-choose,
+.decision-undo,
+.decision-mode-switch,
+.decision-send {
+  padding: 4px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.decision-choose,
+.decision-undo,
+.decision-mode-switch {
+  border: 1px solid var(--sl-accent);
+  background: transparent;
+  color: var(--sl-accent);
+}
+.decision-choose:hover,
+.decision-undo:hover,
+.decision-mode-switch:hover {
+  background: var(--raised);
+}
+.decision-choose:focus-visible,
+.decision-undo:focus-visible,
+.decision-mode-switch:focus-visible,
+.decision-send:focus-visible {
+  outline: 2px solid var(--sl-accent);
+  outline-offset: 2px;
+}
+.decision-mode-switch {
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.decision-own {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.decision-own input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.decision-note {
+  margin: 0;
+  font-size: 12px;
+}
+.decision-error {
+  color: var(--error, #b42318);
+}
+.run-mode {
+  max-width: 9.5rem;
+}
+.mode-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(100%, 940px);
+  margin: 0.5rem auto;
+  padding: 8px 12px;
+  border: 1px solid var(--sl-accent);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.mode-notice[hidden] {
+  display: none;
+}

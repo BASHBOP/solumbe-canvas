@@ -12,6 +12,7 @@ import { renderDiff } from "/diff.js";
 import { renderMarkdown } from "/markdown.js";
 import { createSteeringView } from "/steering-view.js";
 import { createPlanView } from "/plan-view.js";
+import { buildPhases, decisionLines } from "/plan-phases.js";
 import { setupReadingSwitches } from "/reading-switch.js";
 import { canMessage, clip, marker, startMessage } from "/steering-store.js";
 
@@ -540,7 +541,19 @@ function renderTaskLaunch(actions, recommendation, disabled) {
   mode.value = hasAnswer && preferredMode === "decision-first" ? "ask" : preferredMode || "ask";
   mode.disabled = disabled;
   mode.onchange = () => pref.set("decision-mode-" + owner, mode.value);
-  const launch = button("Start agent", () => taskAction("launch", { agent: selector.value, decisionMode: mode.value }).catch(() => {}), "primary");
+  // Who decides during the run. A new task starts in Agent mode, which is how runs have always behaved.
+  const runMode = el("select");
+  runMode.setAttribute("aria-label", "Who decides during the run");
+  runMode.title = "Agent: the agent decides for itself and carries on. Pair: it waits for you at a decision.";
+  runMode.append(new window.Option("Agent mode", "agent"), new window.Option("Pair mode", "pair"));
+  runMode.value = pref.get("run-mode") === "pair" ? "pair" : "agent";
+  runMode.disabled = disabled;
+  runMode.onchange = () => pref.set("run-mode", runMode.value);
+  const launch = button(
+    "Start agent",
+    () => taskAction("launch", { agent: selector.value, decisionMode: mode.value, mode: runMode.value }).catch(() => {}),
+    "primary",
+  );
   const manifest = el("div", "attachment-manifest");
   const files = currentRun()?.detail?.attachments ?? [];
   const syncLaunch = () => {
@@ -571,7 +584,7 @@ function renderTaskLaunch(actions, recommendation, disabled) {
     syncLaunch();
   });
   syncLaunch();
-  actions.append(selector, mode, launch);
+  actions.append(selector, mode, runMode, launch);
   if (files.length) actions.append(manifest);
 }
 
@@ -603,6 +616,17 @@ function renderEvidence(run) {
     panel.append(group);
     return group;
   }
+  // Every decision the run took: who made it (you said, agent decided), the mode it was taken in, and when. Agent mode changes who
+  // decides during the run, nothing else: it ends here, waiting for explicit acceptance.
+  const phases = buildPhases(run);
+  const decided = decisionLines(phases.decisions, (line) => shown(line) ?? "");
+  if (decided.length || phases.decisions.mode)
+    section("Decisions", decided.length ? decided : [`No decision point was reached in ${phases.decisions.mode === "pair" ? "Pair" : "Agent"} mode.`]);
+  if (phases.blocked.length)
+    section(
+      "Blocked",
+      phases.blocked.map((step) => `Blocked, did not run · ${shown(step.what) ?? ""} · the agent had no permission for it`),
+    );
   section("What changed", [report.change ? `Agent report · ${report.change}` : "No change summary recorded. Inspect the diff below."]);
   const checkSection = section(
     "Verification",
@@ -846,6 +870,46 @@ async function refreshTitleDiff(run, force = false) {
   }
 }
 
+/** Is a Pair-mode run waiting for the user's answer right now? Read from the last decision event the run recorded. */
+function waitingForDecision(run) {
+  const last = run.events.findLast((event) => event.id === run.id && event.stage === "agent" && event.data?.step?.type === "decision");
+  return last?.data.step.state === "waiting" && ["preparing", "running"].includes(run.agent?.phase);
+}
+
+// A small in-page notice for a run in Agent mode, which does not wait for the user: when it finishes, fails or is blocked, it says
+// so in plain words. The app has no desktop notification, so this is a notice on the page; it only speaks for runs this page watched
+// running, and never claims anything was accepted or merged.
+const watchedLive = new Set();
+const noticed = new Set();
+function notice(text) {
+  byId("mode-notice-text").textContent = text;
+  byId("mode-notice").hidden = false;
+}
+byId("mode-notice-close").addEventListener("click", () => (byId("mode-notice").hidden = true));
+function runNotices(run) {
+  const attempt = run.detail?.runs?.at(-1);
+  if (!run.task || !run.agent || attempt?.purpose !== "execution" || attempt.input?.mode !== "agent") return;
+  const live = ["preparing", "running"].includes(run.agent.phase);
+  if (live) watchedLive.add(run.id);
+  if (!watchedLive.has(run.id)) return;
+  const title = '"' + (shown(run.task.title) ?? "") + '"';
+  const blocked = buildPhases(run).blocked;
+  if (live && blocked.length && !noticed.has(run.id + ":blocked:" + blocked.length)) {
+    noticed.add(run.id + ":blocked:" + blocked.length);
+    notice(`${title}: the agent was blocked. It needed a permission it does not have, so that step did not happen. The run is still going.`);
+  }
+  if (live || noticed.has(run.id + ":end")) return;
+  noticed.add(run.id + ":end");
+  if (run.agent.phase === "done")
+    notice(`${title} finished${blocked.length ? ", but some steps were blocked" : ""}. It is ready for your review. Nothing has been accepted or merged.`);
+  else if (run.agent.phase === "failed")
+    notice(
+      blocked.length
+        ? `${title} stopped: the agent was blocked from a step it needed. It is waiting for you to look.`
+        : `${title} failed. Open it to see what went wrong.`,
+    );
+}
+
 function activeAgentTask(run) {
   return run?.task?.state === "running" && Boolean(run.agent);
 }
@@ -880,7 +944,9 @@ function renderHeader(run) {
       ? "Loading task…"
       : pending === "prepare" || (run.task?.state === "running" && !run.agent)
         ? "Preparing context…"
-        : (progress?.[1] ?? status(run));
+        : agentWorking && waitingForDecision(run)
+          ? "Waiting for your decision · Pair mode"
+          : (progress?.[1] ?? status(run));
   const statusNode = byId("request-status");
   statusNode.hidden = !statusText;
   const model = byId("request-model");
@@ -1762,7 +1828,12 @@ function renderComposerTraces() {
 
 byId("edit-answer").addEventListener("click", () => byId("request").focus());
 const editView = createEditView();
-const planView = createPlanView();
+const planView = createPlanView({ post });
+{
+  const composerMode = byId("run-mode");
+  composerMode.value = pref.get("run-mode") === "pair" ? "pair" : "agent";
+  composerMode.onchange = () => pref.set("run-mode", composerMode.value);
+}
 setupReadingSwitches();
 const steeringView = createSteeringView({
   post,
@@ -1782,6 +1853,7 @@ function render() {
   renderComposerTraces();
   listRequests();
   const run = currentRun();
+  if (run) runNotices(run);
   if (reportsOpen && root(run) !== reportRoot) selectReportRoot(root(run));
   renderWatchFailure(run);
   editView.update(run);
@@ -1807,6 +1879,7 @@ function render() {
   quick.hidden =
     Boolean(run && (!run.task || run.task.state === "running" || run.task.archivedAt)) || !health?.agents?.enabled || !health.agents.available?.codex;
   quick.textContent = run?.task ? "Continue with Codex" : "Start with Codex";
+  byId("run-mode").hidden = quick.hidden;
   byId("send").hidden = Boolean(run?.task && !quick.hidden);
   quick.disabled = byId("send").disabled;
   byId("send").setAttribute("aria-keyshortcuts", quick.hidden ? "Meta+Enter Control+Enter" : "");
@@ -2175,7 +2248,12 @@ byId("ask").addEventListener("submit", async (event) => {
     const attachments = await Promise.all(images.map(({ file }) => readFile(file)));
     let saved;
     if (existingTask) {
-      saved = await taskAction("messages", { body: text, attachments, decisionRunId, ...(startCodex && { startCodex }) }, "POST", existingTask);
+      saved = await taskAction(
+        "messages",
+        { body: text, attachments, decisionRunId, ...(startCodex && { startCodex, mode: byId("run-mode").value }) },
+        "POST",
+        existingTask,
+      );
       if (!saved) return;
     } else {
       const { criteria, notes, open } = plan.collect();
@@ -2191,7 +2269,7 @@ byId("ask").addEventListener("submit", async (event) => {
         criteria,
         attachments,
         prepare: true,
-        ...(startCodex && { startCodex }),
+        ...(startCodex && { startCodex, mode: byId("run-mode").value }),
         mutationId: window.crypto.randomUUID(),
       });
       tasks.set(saved.task.id, saved.task);

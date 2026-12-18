@@ -75,6 +75,17 @@
           </p>
         </details>
         <details>
+          <summary>What are Agent and Pair modes?</summary>
+          <p>
+            Choose a mode when you start a run. <strong>Agent</strong> is the default: the agent decides for itself, and Canvas records each choice as “agent
+            decided”. In <strong>Pair</strong>, the agent stops when its plan has two or more options, or when it reaches a real fork, and waits for you to
+            choose. Your answer is recorded as “you said”. Use <strong>Take the wheel</strong> and <strong>Let it drive</strong> to switch during a run. With no
+            answer in 15 minutes the run stops as “Stopped: waiting for your decision”. Only Claude Code and Codex in the desktop app can pause; the other
+            agents say so. A step the agent had no permission for is shown as <strong>blocked</strong>, not failed. Agent mode never accepts, merges or
+            publishes for you.
+          </p>
+        </details>
+        <details>
           <summary>Where did the agent change files?</summary>
           <p>
             Canvas runs task agents in a separate Git worktree. Open <strong>Changes</strong> to review the diff. <strong>Accept changes</strong> records your

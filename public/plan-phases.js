@@ -13,11 +13,13 @@
 //   test checked      a project check recorded against the task's fingerprint
 //   Solumbe inferred  Solumbe's ranked files, and where they disagree with the agent's plan or edits
 //   Canvas counted    a count Canvas made of recorded steps, shown in the Plain reading ("3 checks passed.")
+//   agent decided     a choice the agent made for itself at a decision point, in Agent mode
+//   you said          the user's own answers and mode switches
 
 import { checkAfter, isCheckCommand } from "./pair-margin.js";
 import { parsePlainSummary, splitReason } from "./plain-reading.js";
 
-export const SOURCES = /** @type {const} */ (["agent said", "tool ran", "test checked", "Solumbe inferred", "Canvas counted"]);
+export const SOURCES = /** @type {const} */ (["agent said", "tool ran", "test checked", "Solumbe inferred", "Canvas counted", "agent decided", "you said"]);
 /** @typedef {typeof SOURCES[number]} Source */
 
 export const NO_PLAN = "No plan was written";
@@ -86,6 +88,91 @@ export function compareFiles(planned, predicted, edited) {
 }
 
 /**
+ * The run's decision points and mode switches, in the order they were recorded, read from its steps. Who decided is whatever the
+ * record says (`by`), never inferred: a choice the user made is "you said", one the agent made is "agent decided", and a
+ * decision keeps the mode label it was taken in.
+ * @param {any[]} events @param {string | undefined} id @param {any[]} steps
+ */
+export function decisionsOf(events, id, steps) {
+  const start = events.find((event) => event.id === id && event.stage === "agent" && event.data?.phase === "running");
+  /** @type {Map<string, any>} */
+  const byId = new Map();
+  /** @type {any[]} */
+  const timeline = [];
+  let mode = start?.data?.mode ?? null;
+  for (const step of steps) {
+    if (step.type === "mode") {
+      mode = step.mode;
+      timeline.push({ type: "mode", mode: step.mode, from: step.from ?? null, at: step.at ?? null, label: "you said" });
+    } else if (step.type === "decision") {
+      let item = byId.get(step.decisionId);
+      if (!item) {
+        item = { type: "decision", id: step.decisionId, state: "waiting" };
+        byId.set(step.decisionId, item);
+        timeline.push(item);
+      }
+      // The question is the agent's; keep it from the first record that carried it.
+      for (const key of ["kind", "question", "plainQuestion", "options", "recommend"]) if (item[key] === undefined) item[key] = step[key];
+      item.state = step.state;
+      item.at = step.at ?? item.at ?? null;
+      if (step.state === "decided") {
+        item.label = step.label === "you said" ? "you said" : "agent decided";
+        item.by = step.by;
+        item.mode = step.mode;
+        item.choice = step.choice ?? null;
+        item.answer = step.answer ?? "";
+      } else if (step.state === "waiting") {
+        item.mode = step.mode;
+        item.waitLimitMs = step.waitLimitMs ?? null;
+        item.askedAt = step.at ?? null;
+      }
+    }
+  }
+  const items = timeline.filter((entry) => entry.type === "decision");
+  return {
+    mode,
+    decisionPoints: start?.data?.decisionPoints ?? null,
+    waitLimitMs: start?.data?.waitLimitMs ?? null,
+    timeline,
+    items,
+    waiting: items.findLast((item) => item.state === "waiting") ?? null,
+    stopped: items.findLast((item) => item.state === "unanswered") ?? null,
+  };
+}
+
+/** @param {{ at?: string | null }} entry */
+const clock = (entry) => {
+  const date = entry.at ? new Date(entry.at) : null;
+  return date && !Number.isNaN(date.getTime()) ? date.toTimeString().slice(0, 8) : "";
+};
+
+/**
+ * Plain-text lines for the review: every decision, with who made it, the mode it was taken in and when, and every mode switch.
+ * @param {ReturnType<typeof decisionsOf>} decisions @param {(value: string) => string} [mask]
+ * @returns {string[]}
+ */
+export function decisionLines(decisions, mask = (value) => value) {
+  /** @type {string[]} */
+  const lines = [];
+  for (const entry of decisions.timeline) {
+    const when = clock(entry);
+    if (entry.type === "mode") {
+      lines.push(`you said · ${entry.mode === "pair" ? "Took the wheel (Pair)" : "Let the agent drive (Agent)"}${when ? " · " + when : ""}`);
+      continue;
+    }
+    const pick = entry.choice ? `${entry.choice.id}: ${entry.choice.label}` : entry.answer ? `“${entry.answer}”` : "no option named";
+    const head =
+      entry.state === "decided"
+        ? `${entry.label} · ${entry.mode === "pair" ? "Pair" : "Agent"}${when ? " · " + when : ""} · ${entry.question} → ${pick}`
+        : entry.state === "unanswered"
+          ? `Stopped: waiting for your decision · ${entry.question}`
+          : `Waiting for your decision · ${entry.question}`;
+    lines.push(mask(head));
+  }
+  return lines;
+}
+
+/**
  * @param {{ events?: any[], id?: string, detail?: any, stages?: Map<string, any> } | null | undefined} run
  * @param {{ checks?: { command: string, status: string }[] }} [extra] project checks recorded against the task's fingerprint
  */
@@ -107,7 +194,24 @@ export function buildPhases(run, extra = {}) {
     (/** @type {any} */ event) => event.id === run?.id && event.stage === "agent" && event.data?.phase === "running" && event.data.planningTurn === true,
   );
   const status = new Map();
-  for (const step of steps) if (step.stepId && (step.status === "ok" || step.status === "error")) status.set(step.stepId, step.status);
+  for (const step of steps) if (step.stepId && ["ok", "error", "blocked"].includes(step.status)) status.set(step.stepId, step.status);
+  // What each tool call or command was, by id, so a blocked result can say which step did not happen.
+  /** @type {Map<string, string>} */
+  const named = new Map();
+  for (const step of steps) if (step.stepId && step.label && step.status === "running") named.set(step.stepId, String(step.label).replace(/^\$\s*/, ""));
+  /** Steps that did not happen because the agent lacked a permission. They are blocked, not failed. @type {{ stepId: string, what: string, reason: string }[]} */
+  const blocked = [];
+  for (const step of steps)
+    if (step.status === "blocked" && !blocked.some((entry) => entry.stepId === step.stepId))
+      blocked.push({
+        stepId: String(step.stepId ?? ""),
+        what: named.get(step.stepId) || String(step.label ?? "a step").replace(/^\$\s*/, ""),
+        reason: String(step.label ?? ""),
+      });
+  // A refused compound command and the same command retried on its own are one refusal, shown once.
+  for (let i = blocked.length - 1; i >= 0; i--)
+    if (blocked.some((other, j) => j !== i && other.what.length > blocked[i].what.length && other.what.includes(blocked[i].what.replace(/ 2>&1$/, ""))))
+      blocked.splice(i, 1);
 
   // Understand: what it read and searched, from the tool calls.
   /** @type {string[]} */
@@ -168,6 +272,7 @@ export function buildPhases(run, extra = {}) {
     }
   });
 
+  const decisions = decisionsOf(run?.events ?? [], run?.id, steps);
   const latest = plans.at(-1);
   const plan = latest?.plan;
   const readable = Boolean(plan && (plan.problem || plan.plainProblem || plan.options?.length || plan.chosen || plan.files?.length));
@@ -218,6 +323,8 @@ export function buildPhases(run, extra = {}) {
     type: { edited, edits: [...declared.values()] },
     check: { commands, recorded: checks, plainSummary: plainSummary || parsePlainSummary(run?.agent?.result) },
     comparison,
+    blocked,
+    decisions,
   };
   /** @type {Record<string, boolean>} */
   const has = {

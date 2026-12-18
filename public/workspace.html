@@ -76,6 +76,10 @@
           <h1>What are you working on?</h1>
           <p class="welcome-tagline">Deterministic context. Verifiable changes.</p>
         </section>
+        <div id="mode-notice" class="mode-notice" role="status" hidden>
+          <span id="mode-notice-text"></span>
+          <button type="button" id="mode-notice-close" class="subtle" aria-label="Dismiss this notice">Dismiss</button>
+        </div>
         <div id="task-feedback" class="task-feedback" hidden>
           <h1 id="loading-task-title" hidden></h1>
           <span id="task-feedback-text" role="status"></span>
@@ -329,6 +333,16 @@
                 <span id="send-label">Start task</span><span class="send-arrow" aria-hidden="true">↑</span>
               </button>
               <kbd id="submit-shortcut" aria-hidden="true">⌘ ↵</kbd>
+              <select
+                id="run-mode"
+                class="run-mode"
+                aria-label="Who decides during the run"
+                title="Agent: the agent decides for itself and carries on. Pair: it waits for you at a decision."
+                hidden
+              >
+                <option value="agent">Agent mode</option>
+                <option value="pair">Pair mode</option>
+              </select>
               <button id="start-codex" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" hidden>Start with Codex</button>
             </div>
           </div>

@@ -16,6 +16,7 @@ import { presenting, shown } from "/mask-view.js";
 import { canMessage, clip, marker, onSteeringChange, startMessage, steeringMessages } from "/steering-store.js";
 import { EDITED_IN_PLANNING, NO_PLAN, NO_PROBLEM, ONE_OPTION, READ_ONLY_NO_PLAN, SOURCES, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
 import { getReading, onReadingChange, plainView, risks, setReading } from "/plain-reading.js";
+import { decisionBlock } from "/decision-view.js";
 
 const plural = (/** @type {number} */ n, /** @type {string} */ one, /** @type {string} */ many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -196,7 +197,14 @@ function checkPhase(model) {
       item(
         "tool ran",
         el("code", null, shown(run.command) ?? ""),
-        " " + (run.status === "ok" ? "passed" : run.status === "error" ? "failed" : "has not finished"),
+        " " +
+          (run.status === "ok"
+            ? "passed"
+            : run.status === "error"
+              ? "failed"
+              : run.status === "blocked"
+                ? "was blocked: no permission to run it"
+                : "has not finished"),
       ),
     );
   for (const check of recorded) rows.push(item("test checked", el("code", null, shown(check.command) ?? ""), " " + check.status));
@@ -318,13 +326,22 @@ function riskBlock(model, plainMode) {
 /** @type {() => void} */
 let refresh = () => {};
 
-export function createPlanView() {
+/**
+ * @param {{ post?: (url: string, body: any) => Promise<any> }} [options] `post` sends the user's answers and mode switches to the task
+ */
+export function createPlanView({ post } = {}) {
   const panel = /** @type {HTMLElement} */ (document.getElementById("phases"));
   const list = /** @type {HTMLElement} */ (document.getElementById("phases-list"));
   let key = "";
   let last = /** @type {any} */ (null);
   let lastChecks = /** @type {any[]} */ ([]);
   let openedRun = "";
+  /** What went wrong the last time the user answered or switched, shown in the Decisions block until the next action. */
+  let actionError = "";
+  const keepError = (/** @type {unknown} */ problem) => {
+    actionError = String(/** @type {any} */ (problem)?.message ?? problem);
+    refresh();
+  };
 
   /** @param {any} run @param {{ command: string, status: string }[]} checks */
   function update(run, checks = []) {
@@ -350,6 +367,8 @@ export function createPlanView() {
       model,
       presenting(),
       canMessage(),
+      actionError,
+      run.agent.phase,
       steeringMessages().map((message) => [message.id, message.anchor?.kind === "plan" ? message.anchor.option : null]),
     ]);
     if (signature === key) return;
@@ -366,7 +385,32 @@ export function createPlanView() {
     const rowsFor = (/** @type {string} */ name, /** @type {HTMLElement[]} */ code) =>
       plainRows ? plainRows[/** @type {"understand" | "plan" | "type" | "check"} */ (name)].map((row, index) => plainRow(row, `${name}:${index}`)) : code;
     const risk = riskBlock(model, plainMode);
+    const taskId = run.task?.id;
+    const running = ["preparing", "running"].includes(run.agent.phase);
+    const send = async (/** @type {string} */ action, /** @type {any} */ body) => {
+      try {
+        await post?.(`/tasks/${taskId}/${action}`, body);
+        actionError = "";
+      } catch (problem) {
+        return keepError(problem);
+      }
+      refresh();
+    };
+    const decisions = decisionBlock(model, plainMode, {
+      live: running,
+      canAct: Boolean(post && taskId && running),
+      error: actionError,
+      answer: (item, answer) => send("decision", { decisionId: item.id, ...answer }),
+      setMode: (mode) => send("mode", { mode }),
+      // Undo is a message to the agent asking it to reverse its choice. It does not change the record: the choice stays listed.
+      undo: (item) =>
+        send("steering", {
+          body: `Please undo your choice at "${item.question}"${item.choice ? ` (option ${item.choice.id}: ${item.choice.label})` : ""} and go another way. I want to decide this one myself.`,
+          anchor: item.kind === "plan" && item.choice ? { kind: "plan", option: item.choice.id, label: clip(item.choice.label) } : null,
+        }),
+    });
     list.replaceChildren(
+      ...(decisions ? [decisions] : []),
       ...(risk ? [risk] : []),
       ...[
         ["understand", "Understand", understand.summary, rowsFor("understand", understand.rows)],
