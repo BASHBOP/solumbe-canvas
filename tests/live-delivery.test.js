@@ -91,6 +91,7 @@ function claudeManager(child, options = {}) {
       spawned.push({ bin, args, opts });
       return child;
     },
+    planningTurn: false, // these tests are about delivery in one turn; tests/planning-turn.test.js covers the planning turn
     ...options,
   });
   return { bus, manager, spawned };
@@ -439,6 +440,75 @@ test("a message posted during a live run is written to the agent, shown Delivere
     // Every change of state is in the stage log, with its message.
     const events = (await server.tasks.call("events", { taskId, after: 0 })).events.map((event) => event.type);
     for (const type of ["steering-message", "steering-delivered", "steering-answered"]) assert.ok(events.includes(type), type + " is logged");
+  } finally {
+    await server.close();
+  }
+});
+
+test("a message sent while the agent writes its plan returns at once as waiting, then is Delivered and Answered when the edit turn is written", async () => {
+  /** @type {(outcome: { ok: boolean }) => void} */
+  let release = () => {};
+  const held = new Promise((resolve) => (release = resolve));
+  let planning = true;
+  const agentManager = liveManager({
+    deliver: async (_runId, message) => {
+      agentManager.messages.push(message);
+      return held;
+    },
+  });
+  agentManager.planning = () => planning;
+  const server = createCanvasServer({ repo, agentManager });
+  try {
+    const { port } = await server.listen({ port: 0 });
+    const { taskId, version } = await runningTask(server, "planwait", "claude");
+    const launch = await raw(port, {
+      target: `/tasks/${taskId}/launch`,
+      headers: JSON_TYPE,
+      body: { version, agent: "claude", mutationId: "launch-planwait" },
+    });
+    const runId = launch.body.runs.at(-1).id;
+    assert.equal(launch.body.steeringDelivery.planning, true, "the task says its agent is still planning");
+
+    const started = Date.now();
+    const posted = await raw(port, { target: `/tasks/${taskId}/steering`, headers: JSON_TYPE, body: { body: "use the helper" } });
+    assert.ok(Date.now() - started < 2000, "the request does not wait for the planning turn");
+    assert.equal(posted.status, 200);
+    assert.equal(posted.body.message.state, "next_attempt", "saved, not yet delivered");
+    assert.equal(posted.body.message.runId, runId);
+    assert.equal(posted.body.steeringDelivery.planning, true, "the response says the agent is planning, so the page can say what it is waiting for");
+    assert.equal(agentManager.messages.length, 1, "the manager was given the message to hold");
+
+    planning = false;
+    release({ ok: true });
+    await until(async () => (await server.tasks.call("getTask", { taskId })).steering[0].state === "delivered", "Delivered");
+    assert.equal((await server.tasks.call("getTask", { taskId })).steering[0].deliveredRunId, runId);
+    agentManager.messages[0].onAnswered("Using the helper.");
+    await until(async () => (await server.tasks.call("getTask", { taskId })).steering[0].state === "answered", "Answered");
+    assert.equal((await server.tasks.call("getTask", { taskId })).steering[0].reply, "Using the helper.");
+    const events = (await server.tasks.call("events", { taskId, after: 0 })).events.map((event) => event.type);
+    for (const type of ["steering-message", "steering-delivered", "steering-answered"]) assert.ok(events.includes(type), type + " is logged");
+  } finally {
+    await server.close();
+  }
+});
+
+test("a message sent while the planning turn fails stays Next attempt, and shutdown does not wait on the held message", async () => {
+  let planning = true;
+  const agentManager = liveManager({ deliver: async () => ({ ok: false, reason: "The agent's input is closed" }) });
+  agentManager.planning = () => planning;
+  const server = createCanvasServer({ repo, agentManager });
+  try {
+    const { port } = await server.listen({ port: 0 });
+    const { taskId, version } = await runningTask(server, "planfail", "claude");
+    await raw(port, { target: `/tasks/${taskId}/launch`, headers: JSON_TYPE, body: { version, agent: "claude", mutationId: "launch-planfail" } });
+    const posted = await raw(port, { target: `/tasks/${taskId}/steering`, headers: JSON_TYPE, body: { body: "hello" } });
+    assert.equal(posted.status, 200);
+    assert.equal(posted.body.message.state, "next_attempt");
+    planning = false;
+    await wait(100);
+    const detail = await server.tasks.call("getTask", { taskId });
+    assert.equal(detail.steering[0].state, "next_attempt", "never written, so it goes into the next attempt");
+    assert.equal(detail.steering[0].deliveredRunId, null);
   } finally {
     await server.close();
   }

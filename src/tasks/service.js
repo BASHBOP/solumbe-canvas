@@ -410,6 +410,8 @@ export function createTaskService(options) {
         label: AGENTS[agent].label,
         live: /** @type {any} */ (manager?.status().liveInput)?.[agent] === true,
         open: Boolean(running && manager?.takesMessages?.(current.id)),
+        // The agent is still writing its plan; a message sent now waits for the edit turn.
+        ...(running && manager?.planning?.(current.id) ? { planning: true } : {}),
       },
     };
   }
@@ -529,7 +531,7 @@ export function createTaskService(options) {
       /** @type {(delivered: boolean) => void} */
       let settle = () => {};
       const marked = new Promise((resolve) => (settle = resolve));
-      const outcome = await manager.deliver(message.runId, {
+      const delivery = manager.deliver(message.runId, {
         id: message.id,
         text: liveSteeringText(message),
         onUntaken() {
@@ -551,16 +553,32 @@ export function createTaskService(options) {
           answering.add(job);
         },
       });
-      // A write that failed leaves the message as it was: Next attempt.
-      if (!outcome.ok) return (settle(false), saved);
-      try {
-        const result = await call("markSteeringDelivered", { taskId: body.taskId, runId: message.runId, id: message.id });
-        settle(true);
-        return { message: result.steering.find((/** @type {any} */ item) => item.id === message.id), steering: result.steering };
-      } catch (error) {
-        settle(false);
-        throw error;
+      /** The write has an outcome: record Delivered, or leave the message as Next attempt. */
+      const finish = async () => {
+        const outcome = await delivery;
+        // A write that failed leaves the message as it was: Next attempt.
+        if (!outcome.ok) return (settle(false), saved);
+        try {
+          const result = await call("markSteeringDelivered", { taskId: body.taskId, runId: message.runId, id: message.id });
+          settle(true);
+          return { message: result.steering.find((/** @type {any} */ item) => item.id === message.id), steering: result.steering };
+        } catch (error) {
+          settle(false);
+          throw error;
+        }
+      };
+      // The agent is writing its plan first (a turn of its own that can take minutes): the message is saved now and goes to
+      // the agent with the edit turn. Delivery finishes in the background, and shutdown waits for it like the answers.
+      if (manager.planning?.(message.runId) === true) {
+        const job = finish()
+          .catch((/** @type {any} */ error) => {
+            failure = String(error.message ?? error);
+          })
+          .finally(() => answering.delete(job));
+        answering.add(job);
+        return { ...saved, steeringDelivery: withDelivery(await call("getTask", { taskId: body.taskId })).steeringDelivery };
       }
+      return finish();
     },
     async steering(/** @type {any} */ body) {
       return {

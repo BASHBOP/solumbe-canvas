@@ -22,6 +22,7 @@ export const NO_PLAN = "No plan was written";
 export const READ_ONLY_NO_PLAN = "This was a read-only consultation, so no plan was asked for";
 export const NO_PROBLEM = "No problem statement was written";
 export const ONE_OPTION = "one option considered";
+export const EDITED_IN_PLANNING = "The agent edited a file during the planning turn, before its plan was done";
 export const UNREADABLE_PLAN = "The agent wrote a plan block that Canvas could not read";
 
 const WRITES = ["edit", "write", "multiedit", "notebookedit", "delete", "searchreplace"];
@@ -99,6 +100,10 @@ export function buildPhases(run, extra = {}) {
   const readOnly = (run?.events ?? []).some(
     (/** @type {any} */ event) => event.id === run?.id && event.stage === "agent" && event.data?.phase === "running" && event.data.readOnly === true,
   );
+  // The plan was asked for as a turn of its own (the run's start event says so).
+  const planningRun = (run?.events ?? []).some(
+    (/** @type {any} */ event) => event.id === run?.id && event.stage === "agent" && event.data?.phase === "running" && event.data.planningTurn === true,
+  );
   const status = new Map();
   for (const step of steps) if (step.stepId && (step.status === "ok" || step.status === "error")) status.set(step.stepId, step.status);
 
@@ -114,10 +119,11 @@ export function buildPhases(run, extra = {}) {
   const commands = [];
   const plans = [];
   let firstEdit = -1;
+  let editedInPlanningTurn = false;
   const seen = new Set();
   steps.forEach((step, index) => {
     const tool = String(step.tool ?? "").toLowerCase();
-    if (step.type === "message" && step.plan) plans.push({ plan: step.plan, index });
+    if (step.type === "message" && step.plan) plans.push({ plan: step.plan, index, planningTurn: step.turn === "planning" });
     if (step.type === "tool" && step.status === "running" && !seen.has(step.stepId)) {
       seen.add(step.stepId);
       const label = String(step.label ?? "");
@@ -129,6 +135,7 @@ export function buildPhases(run, extra = {}) {
     const writes = (step.type === "tool" && (WRITES.includes(tool) || step.files?.length)) || step.type === "file";
     if (writes && (step.files?.length || step.status === "running")) {
       if (firstEdit < 0) firstEdit = index;
+      if (step.turn === "planning") editedInPlanningTurn = true;
       for (const file of status.get(step.stepId) === "ok" ? (step.files ?? []) : []) {
         const name = relative(file, worktree);
         if (name && !edited.includes(name)) edited.push(name);
@@ -181,6 +188,12 @@ export function buildPhases(run, extra = {}) {
       written: plans.length,
       // A plan written after the first edit began was not a plan made before editing.
       late: Boolean(latest && firstEdit >= 0 && latest.index > firstEdit),
+      // The plan came from the planning turn, a turn of its own before the edit turn.
+      planningTurn: Boolean(latest?.planningTurn),
+      // The run was asked for its plan as a first turn (whether or not it wrote one).
+      askedInPlanningTurn: planningRun,
+      // The agent edited a file during the planning turn: its tools could not be taken away for that turn.
+      editedInPlanningTurn,
       source: latest ? { stepId: plan.source?.stepId ?? null, seq: plan.source?.seq ?? null } : null,
     },
     type: { edited },

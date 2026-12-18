@@ -1764,9 +1764,9 @@ const editView = createEditView();
 const planView = createPlanView();
 const steeringView = createSteeringView({
   post,
-  saved(taskId, steering) {
+  saved(taskId, steering, steeringDelivery) {
     if (taskDetail?.task.id !== taskId) return;
-    taskDetail = { ...taskDetail, steering };
+    taskDetail = { ...taskDetail, steering, ...(steeringDelivery ? { steeringDelivery } : {}) };
     render();
   },
 });

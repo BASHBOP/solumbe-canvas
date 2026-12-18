@@ -14,7 +14,7 @@
 import { el } from "/dom.js";
 import { presenting, shown } from "/mask-view.js";
 import { canMessage, clip, marker, onSteeringChange, startMessage, steeringMessages } from "/steering-store.js";
-import { NO_PLAN, NO_PROBLEM, ONE_OPTION, READ_ONLY_NO_PLAN, SOURCES, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
+import { EDITED_IN_PLANNING, NO_PLAN, NO_PROBLEM, ONE_OPTION, READ_ONLY_NO_PLAN, SOURCES, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
 
 const plural = (/** @type {number} */ n, /** @type {string} */ one, /** @type {string} */ many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -63,13 +63,24 @@ function folded(summary, values) {
 function planPhase(model) {
   const plan = model.plan;
   const rows = [];
-  if (plan.state === "none") return { summary: "", rows: [gap(plan.readOnly ? READ_ONLY_NO_PLAN + "." : NO_PLAN)] };
+  if (plan.state === "none") {
+    const text = plan.readOnly
+      ? READ_ONLY_NO_PLAN + "."
+      : plan.askedInPlanningTurn
+        ? NO_PLAN + ". The agent was asked for one in a planning turn of its own."
+        : NO_PLAN;
+    return { summary: "", rows: [gap(text), ...(plan.editedInPlanningTurn ? [gap(EDITED_IN_PLANNING)] : [])] };
+  }
   if (plan.state === "unreadable") {
     rows.push(gap(UNREADABLE_PLAN + "."));
     for (const issue of plan.issues) rows.push(gap("Canvas could not read: " + issue + "."));
-    return { summary: "", rows };
+    if (plan.editedInPlanningTurn) rows.push(gap(EDITED_IN_PLANNING));
+    return { summary: plan.planningTurn ? "planning turn" : "", rows };
   }
-  const summary = plan.one ? ONE_OPTION : plural(plan.options.length, "option") + (plan.chosen ? ` · chose ${plan.chosen.id}` : "");
+  const summary =
+    (plan.one ? ONE_OPTION : plural(plan.options.length, "option") + (plan.chosen ? ` · chose ${plan.chosen.id}` : "")) +
+    (plan.planningTurn ? " · planning turn" : "");
+  if (plan.editedInPlanningTurn) rows.push(gap(EDITED_IN_PLANNING));
   if (plan.written > 1) rows.push(gap(`The agent wrote ${plan.written} plans. This is the latest.`));
   if (plan.late) rows.push(gap("This plan was written after the agent's first edit, not before it."));
   if (!plan.options.length) rows.push(gap("The plan listed no options."));
