@@ -33,5 +33,6 @@ Open <http://127.0.0.1:7801>. For a desktop development build, install [Tauri’
 Open a pull request with the problem, the change, and the checks you ran. Run `npm run quality` before submitting. It checks version consistency, formatting, lint, types, and the test suite. Use a disposable repository for screenshots and include only the files and task details you intend to share.
 
 - [Canvas reference](docs/reference.md) — agent launch options, task storage, integrations, and desktop builds.
+- [Website source](https://github.com/BASHBOP/solumbe-canvas-site) — the public site and getting-started guide live in their own repository. Send site changes there.
 - [macOS setup and provider credentials](docs/macos-pilot.md) — session key handling and local verification.
 - [Changelog](CHANGELOG.md) · [MIT license](LICENSE).
