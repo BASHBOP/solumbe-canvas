@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A read-only run (an "ask before editing" consultation) is no longer asked to write a plan, and its run timeline says "This was a read-only consultation, so no plan was asked for" instead of "No plan was written".
+- A plan the agent writes after the 400-step display limit is still kept and shown in the run timeline. It is stored as a short step of its own, at most 20 of them, so the limit on ordinary steps still holds.
+- Run timeline screenshots for a run with no plan, a plan with one option, a reply anchored to a plan option, and the disagreements with Solumbe's ranking are in `docs/screenshots/plan-phases/`.
 - Secrets are hidden before they reach the screen, the stage log, replay or read-aloud: `.env`-style assignments (`API_KEY=…`), private key blocks, tokens with a known prefix, long random strings next to a secret word, credentials in URLs and `Authorization` headers. The key stays, so the line still reads (`API_KEY=[hidden]`). The files themselves and what the agent reads are unchanged. A `.env`, `.pem`, `.key` or SSH key file shows "Secret file, contents hidden" instead of its lines in the live edit view, the edit history and the file view.
 - Agent text is shown as plain text: terminal escape codes, hyperlinks and control characters are removed from it before it is displayed, stored or read aloud.
 - Presentation mode, in Settings, hides more while you share your screen: email addresses, any long random string, and your home folder (`/Users/you/…` shows as `~/…`). It is off by default and applies to this window only.

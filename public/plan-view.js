@@ -14,7 +14,7 @@
 import { el } from "/dom.js";
 import { presenting, shown } from "/mask-view.js";
 import { canMessage, clip, marker, onSteeringChange, startMessage, steeringMessages } from "/steering-store.js";
-import { NO_PLAN, NO_PROBLEM, ONE_OPTION, SOURCES, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
+import { NO_PLAN, NO_PROBLEM, ONE_OPTION, READ_ONLY_NO_PLAN, SOURCES, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
 
 const plural = (/** @type {number} */ n, /** @type {string} */ one, /** @type {string} */ many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -63,7 +63,7 @@ function folded(summary, values) {
 function planPhase(model) {
   const plan = model.plan;
   const rows = [];
-  if (plan.state === "none") return { summary: "", rows: [gap(NO_PLAN)] };
+  if (plan.state === "none") return { summary: "", rows: [gap(plan.readOnly ? READ_ONLY_NO_PLAN + "." : NO_PLAN)] };
   if (plan.state === "unreadable") {
     rows.push(gap(UNREADABLE_PLAN + "."));
     for (const issue of plan.issues) rows.push(gap("Canvas could not read: " + issue + "."));

@@ -80,6 +80,8 @@ export const DEFAULT_AGENT_TIMEOUT_MS = 30 * 60_000;
 export const DEFAULT_MAX_AGENTS = 2;
 /** A launch that streams more steps than this keeps running, but stops publishing each one. */
 export const MAX_PUBLISHED_STEPS = 400;
+/** Plan blocks published past MAX_PUBLISHED_STEPS, counted apart so the cap still bounds the stream. */
+export const MAX_LATE_PLAN_STEPS = 20;
 /** Screenshots kept per launch, and the largest one kept. Past either, the image is counted, not stored. */
 export const MAX_EVIDENCE = 40;
 export const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024;
@@ -286,9 +288,9 @@ export function transcriptExcerpt(file, options = {}) {
  * A run from a Claude Code session replaces those guesses with the real thing:
  * a resumed fork already holds the conversation, so the prompt only says where
  * the agent now is; a transcript excerpt is quoted as the conversation.
- * @param {{ request: string, context?: any, branch: string, earlier?: string[], resumed?: boolean, transcript?: { role: string, text: string }[], repo?: string }} input
+ * @param {{ request: string, context?: any, branch: string, earlier?: string[], resumed?: boolean, transcript?: { role: string, text: string }[], repo?: string, readOnly?: boolean }} input
  */
-export function buildAgentPrompt({ request, context, branch, earlier = [], resumed = false, transcript = [], repo }) {
+export function buildAgentPrompt({ request, context, branch, earlier = [], resumed = false, transcript = [], repo, readOnly = false }) {
   const files = (context?.topFiles ?? []).map((/** @type {any} */ file) => `- ${file.path ?? file}`);
   const risks = context?.riskPaths ?? [];
   const before = resumed || transcript.length ? [] : earlier.map((text) => `- ${clip(text.replace(/\s+/g, " "), 300)}`);
@@ -319,7 +321,8 @@ export function buildAgentPrompt({ request, context, branch, earlier = [], resum
     `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. Make the change in this directory.`,
     "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
     prHandoff,
-    PLAN_INSTRUCTION,
+    // A read-only run edits nothing, so it has no plan to write before editing.
+    readOnly ? "" : PLAN_INSTRUCTION,
     "Finish with a short summary of what you changed and anything you could not verify.",
     "Use Markdown headings or lists for the report. Use a table for comparisons when it makes them easier to scan, and link to any GitHub pull requests or issues you reference when you know the URL.",
   ]
@@ -1132,6 +1135,7 @@ export function createAgentManager(options) {
       resumed: Boolean(resume),
       transcript,
       repo,
+      readOnly: input.readOnly === true,
     });
     const images = input.images ?? [];
     const hasReferences = Boolean(input.references?.length);
@@ -1252,6 +1256,7 @@ export function createAgentManager(options) {
 
     let published = 0;
     let suppressed = 0;
+    let lateTail = 0;
     /** @type {number|null} */
     let tokens = null;
     /** @type {{inputTokens:number,outputTokens:number}|null} */
@@ -1357,7 +1362,16 @@ export function createAgentManager(options) {
           agentErrorText = step.label || agentErrorText;
         }
         if (published >= MAX_PUBLISHED_STEPS) {
-          suppressed += 1;
+          // The cap bounds the stream, not the plan: a plan block past it is still published, as a compact step of its own,
+          // counted apart (and itself capped) so a flood of messages cannot lift the limit.
+          const late = step.type === "message" && step.text && lateTail < MAX_LATE_PLAN_STEPS ? planOf(step.text, worktree, `s${seq + 1}`, seq + 1) : {};
+          if (!late.plan) {
+            suppressed += 1;
+            continue;
+          }
+          lateTail += 1;
+          seq += 1;
+          publish({ data: { phase: "step", step: { type: "message", label: "plan (written after the step limit)", ...late, stepId: `s${seq}` } } });
           continue;
         }
         published += 1;
