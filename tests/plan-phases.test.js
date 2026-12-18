@@ -8,14 +8,14 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import test, { after, before } from "node:test";
 
-import { buildAgentPrompt, createAgentManager } from "../src/agents.js";
+import { MAX_LATE_PLAN_STEPS, MAX_PUBLISHED_STEPS, buildAgentPrompt, createAgentManager } from "../src/agents.js";
 import { EventBus } from "../src/bus.js";
 import { PLAN_INSTRUCTION, parsePlan } from "../src/plan.js";
 import { createCanvasServer } from "../src/server/index.js";
 import { fingerprint } from "../src/tasks/fingerprint.js";
 import { SECTION_HEADER } from "../src/tasks/steering.js";
 import { maskDeep } from "../public/mask.js";
-import { NO_PLAN, ONE_OPTION, SOURCES, buildPhases, compareFiles, predictedFiles } from "../public/plan-phases.js";
+import { NO_PLAN, ONE_OPTION, READ_ONLY_NO_PLAN, SOURCES, buildPhases, compareFiles, predictedFiles } from "../public/plan-phases.js";
 
 // Built at runtime so this file holds no literal key for the repository's secret gate to flag.
 const FAKE_KEY = ["sk", "ant", "FAKE" + "0123456789abcdefghij"].join("-");
@@ -48,6 +48,12 @@ test("the shared prompt asks every agent for a problem statement and a plan bloc
   assert.equal(parsed.options.length, 2);
   assert.equal(parsed.chosen.id, "A");
   assert.deepEqual(parsed.issues, []);
+});
+
+test("a read-only run's prompt leaves the plan instruction out, and every other prompt keeps it", () => {
+  assert.ok(!buildAgentPrompt({ request: "decide", branch: "b", readOnly: true }).includes(PLAN_INSTRUCTION));
+  assert.ok(!buildAgentPrompt({ request: "decide", branch: "b", readOnly: true, resumed: true }).includes("```plan"));
+  assert.ok(buildAgentPrompt({ request: "edit", branch: "b", readOnly: false }).includes(PLAN_INSTRUCTION));
 });
 
 // ---- the parser ----
@@ -237,6 +243,98 @@ test("an agent run publishes the plan on the step that carried it, with its sour
   assert.ok(!model.plan.late, "the plan came before the first edit");
 });
 
+/** Run a fake Claude Code child through the manager with these stream lines and return the bus. */
+async function runLines(lines, id, extra = {}) {
+  const bus = new EventBus({ buffer: 5000 });
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.stdin = new PassThrough();
+  child.stdin.resume();
+  child.kill = () => {};
+  setImmediate(() => {
+    for (const line of lines) child.stdout.write(JSON.stringify(line) + "\n");
+    child.stdout.end();
+    child.stdout.on("end", () => setImmediate(() => child.emit("close", 0, null)));
+    child.stdout.resume();
+  });
+  const manager = createAgentManager({
+    bus,
+    repo: "/repo",
+    worktreeRoot: "/tmp/solumbe-canvas-test-worktrees",
+    resolveBin: (agent) => `/bin/${agent}`,
+    mcpConfig: () => '{"mcpServers":{}}',
+    linkDeps: () => 0,
+    git: async (args) => (args[0] === "rev-parse" ? "abc1234" : ""),
+    spawnImpl: /** @type {any} */ (() => child),
+  });
+  assert.ok((await manager.launch({ id, request: "go", agent: "claude", ...extra })).ok);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("no done event")), 20000);
+    const check = () => {
+      if (bus.recent.some((event) => event.data?.phase === "done")) {
+        clearTimeout(timer);
+        resolve(undefined);
+      }
+    };
+    bus.subscribe(check);
+    check();
+  });
+  return bus;
+}
+const textLine = (text) => ({ type: "assistant", message: { content: [{ type: "text", text }] } });
+
+test("a plan that arrives after the published-step cap is still published, compactly, and the cap still holds for ordinary steps", async () => {
+  const filler = Array.from({ length: MAX_PUBLISHED_STEPS + 50 }, (_, i) => textLine("progress " + i));
+  const lateBlock = block("problem: Late but real.", "option A: Do it | trade-off: Small.", "chosen: A — because simple", "files: src/late.js");
+  const lines = [
+    { type: "system", subtype: "init", model: "test" },
+    ...filler,
+    textLine(lateBlock),
+    ...Array.from({ length: MAX_LATE_PLAN_STEPS + 5 }, () => textLine(lateBlock)),
+    { type: "result", subtype: "success", result: "done", usage: { input_tokens: 1, output_tokens: 1 } },
+  ];
+  const bus = await runLines(lines, "run_cap");
+  const steps = bus.recent.map((event) => event.data.step).filter(Boolean);
+  const planned = steps.filter((step) => step.plan);
+  assert.equal(planned.length, MAX_LATE_PLAN_STEPS, "late plans are published, and themselves capped");
+  assert.ok(
+    planned.every((step) => step.type === "message" && !step.text && step.label.length < 60),
+    "a late plan is a compact step",
+  );
+  assert.equal(planned[0].plan.source.stepId, planned[0].stepId);
+  assert.ok(steps.length <= MAX_PUBLISHED_STEPS + MAX_LATE_PLAN_STEPS + 2, "ordinary steps still stop at the cap");
+  assert.ok(!steps.some((step) => step.label === "progress " + (MAX_PUBLISHED_STEPS + 40)), "an ordinary step past the cap is still suppressed");
+  const model = buildPhases({ id: "run_cap", events: bus.recent, stages: new Map() });
+  assert.equal(model.plan.state, "written");
+  assert.equal(model.plan.problem, "Late but real.");
+});
+
+test("a read-only run is launched without the plan instruction and its timeline does not claim a plan is missing", async () => {
+  const bus = await runLines(
+    [
+      { type: "system", subtype: "init", model: "test" },
+      textLine("Looks fine."),
+      { type: "result", subtype: "success", result: "done", usage: { input_tokens: 1, output_tokens: 1 } },
+    ],
+    "run_ro",
+    { readOnly: true },
+  );
+  const model = buildPhases({ id: "run_ro", events: bus.recent, stages: new Map() });
+  assert.equal(model.plan.state, "none");
+  assert.equal(model.plan.readOnly, true);
+  assert.match(READ_ONLY_NO_PLAN, /read-only/);
+  const editing = await runLines(
+    [
+      { type: "system", subtype: "init", model: "test" },
+      textLine("ok"),
+      { type: "result", subtype: "success", result: "d", usage: { input_tokens: 1, output_tokens: 1 } },
+    ],
+    "run_rw",
+  );
+  assert.equal(buildPhases({ id: "run_rw", events: editing.recent, stages: new Map() }).plan.readOnly, false);
+});
+
 // ---- the timeline ----
 
 /** Events as the workspace holds them for a run. */
@@ -318,6 +416,20 @@ test("a plan written after the first edit is marked late, and a second plan repl
   assert.equal(model.plan.written, 2);
   assert.equal(model.plan.late, true);
   assert.equal(buildPhases({ id: "r5b", events: events("r5b", [say("m1", "x", first), ...edit("e1", "src/a.js")]) }).plan.late, false);
+});
+
+test("with several plans before any edit, the latest is the current one and the count says the others were replaced", () => {
+  const first = parsePlan(block("problem: first", "option A: x | trade-off: y", "chosen: A — z", "files: src/a.js"));
+  const second = parsePlan(block("problem: second", "option B: p | trade-off: q", "chosen: B — r", "files: src/b.js"));
+  const model = buildPhases({ id: "r6", events: events("r6", [say("m1", "x", first), say("m2", "y", second)]) });
+  assert.equal(model.plan.problem, "second");
+  assert.deepEqual(
+    model.plan.options.map((o) => o.id),
+    ["B"],
+  );
+  assert.deepEqual(model.plan.files, ["src/b.js"]);
+  assert.equal(model.plan.written, 2);
+  assert.equal(model.plan.late, false);
 });
 
 test("the plan's files are compared with Solumbe's prediction and the files actually edited, each disagreement named", () => {

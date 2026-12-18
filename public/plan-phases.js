@@ -19,6 +19,7 @@ export const SOURCES = /** @type {const} */ (["agent said", "tool ran", "test ch
 /** @typedef {typeof SOURCES[number]} Source */
 
 export const NO_PLAN = "No plan was written";
+export const READ_ONLY_NO_PLAN = "This was a read-only consultation, so no plan was asked for";
 export const NO_PROBLEM = "No problem statement was written";
 export const ONE_OPTION = "one option considered";
 export const UNREADABLE_PLAN = "The agent wrote a plan block that Canvas could not read";
@@ -94,6 +95,10 @@ export function buildPhases(run, extra = {}) {
     worktree = event.data.worktree ?? worktree;
     steps.push(event.data.step);
   }
+  // A read-only run (a decision consultation) edits nothing and is not asked for a plan; its start event says so.
+  const readOnly = (run?.events ?? []).some(
+    (/** @type {any} */ event) => event.id === run?.id && event.stage === "agent" && event.data?.phase === "running" && event.data.readOnly === true,
+  );
   const status = new Map();
   for (const step of steps) if (step.stepId && (step.status === "ok" || step.status === "error")) status.set(step.stepId, step.status);
 
@@ -171,6 +176,7 @@ export function buildPhases(run, extra = {}) {
       chosenOption,
       files: planned,
       issues: latest ? (plan.issues ?? []) : [],
+      readOnly,
       one: readable && plan.options.length === 1,
       written: plans.length,
       // A plan written after the first edit began was not a plan made before editing.
