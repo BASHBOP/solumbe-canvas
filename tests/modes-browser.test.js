@@ -86,6 +86,10 @@ test("a Pair decision is asked in Code and in Plain, answered through the page, 
   assert.equal(await card.locator("button.primary.decision-send").count(), 1);
   assert.equal(await card.locator(".decision-option[data-recommended] .decision-recommends").count(), 1, "the recommendation is a line of its own");
 
+  await page.getByRole("tab", { name: "Context", exact: true }).click();
+  assert.ok(await card.isVisible(), "a pending Pair decision stays reachable on another tab");
+  await page.locator("#tab-activity").click();
+
   // Plain: the agent's plain lines under "agent said"; the option with no plain line is a gap.
   await page.locator('#phases [data-reading-switch] button[data-reading="plain"]').click();
   const plain = await page.locator('#phases .decision-question[data-decision="d1"]').innerText();

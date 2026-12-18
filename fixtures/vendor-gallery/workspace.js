@@ -72,7 +72,7 @@ export async function galleryWorkspace() {
   const save = db.prepare("INSERT INTO events (id,repository_id,task_id,run_id,type,schema_version,created_at,payload) VALUES (?,?,?,?,?,1,?,?)");
   const url = "https://github.com/example/gallery-fixture/pull/1";
   for (const [type, payload] of [
-    ["draft-pr-opened", { url }],
+    ["draft-pr-opened", { url, number: 1 }],
     ["merged-pr-usage", { pr: { url, mergedAt: now } }],
     ["stage", { id: runId, stage: "agent", data: { phase: "done" }, ts: now }],
   ]) {

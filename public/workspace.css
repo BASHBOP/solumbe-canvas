@@ -650,14 +650,9 @@ kbd {
   line-height: 1.2;
   margin: 6px 0 10px;
 }
-#review-statuses,
 #request-status {
   font-size: 12px;
   color: var(--muted);
-}
-#review-statuses span {
-  display: inline-block;
-  white-space: pre;
 }
 #request-status.agent-working {
   color: var(--activity-ink);
@@ -1900,30 +1895,104 @@ dialog::backdrop {
   overflow-wrap: anywhere;
 }
 
-#review-evidence {
-  border-block: 1px solid var(--border);
-  padding-block: 12px;
-  margin-block: 10px;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 24px;
+#review-overview {
+  container-type: inline-size;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px 8px;
+  margin: 4px 0 16px;
+  background: var(--surface);
   overflow-wrap: anywhere;
 }
-#review-evidence[hidden] {
-  display: none;
+#review-heading {
+  margin: 0 0 8px;
+  font-size: 16px;
+  line-height: 1.35;
 }
+#review-statuses,
+#review-summary {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1fr;
+  gap: 8px 14px;
+}
+#review-statuses {
+  margin: 0 0 9px;
+  padding: 6px 9px;
+  background: var(--bg);
+  border-radius: 6px;
+}
+#review-statuses dt {
+  font-size: 11px;
+  color: var(--muted);
+}
+#review-statuses dd {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+#review-summary h3,
 #review-evidence h3 {
-  margin: 0 0 4px;
+  margin: 0 0 3px;
   font-size: 13px;
 }
+#review-summary p,
 #review-evidence p,
 #linked-body p {
-  margin: 3px 0;
+  margin: 0 0 4px;
   font-size: 13px;
   line-height: 1.45;
 }
+#review-reported-gap {
+  color: var(--muted);
+}
+#review-detail {
+  margin-top: 9px;
+  border-top: 1px solid var(--border);
+}
+#review-detail > summary,
+#review-steering > summary {
+  cursor: pointer;
+  padding: 7px 0 2px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--accent);
+}
+#review-steering #steering-title {
+  display: none;
+}
+#review-evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  gap: 12px 18px;
+  padding: 8px 0 2px;
+}
 #review-evidence a {
   color: var(--accent);
+}
+@container (max-width: 535px) {
+  #review-summary {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  #review-statuses {
+    gap: 6px;
+  }
+}
+#review-statuses a {
+  color: var(--accent);
+}
+#review-summary section:last-child {
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: 9px;
+}
+#review-pr:not(:empty) #pr-status:not([hidden]) {
+  margin: 6px 0;
+}
+/* Each tab has a purpose. A pending Pair decision must stay reachable on every tab. */
+.request-view:not(:has(#tab-activity[aria-selected="true"])) #phases:not(:has(.decision-question)),
+.request-view:not(:has(#tab-activity[aria-selected="true"])) #live-edit,
+.request-view:has(#tab-context[aria-selected="true"]) #edit-stage {
+  display: none;
 }
 .flow-actions {
   display: flex;
@@ -1934,32 +2003,10 @@ dialog::backdrop {
   overflow: auto;
 }
 @media (max-width: 740px) {
-  #review-evidence {
-    grid-template-columns: 1fr;
-  }
   .task-nav {
     flex-wrap: wrap;
   }
 }
-.request-view:has(#review-evidence:not([hidden])) .request-header {
-  padding-bottom: 8px;
-}
-#review-evidence {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 16px 18px;
-}
-#review-evidence h3 {
-  color: var(--muted);
-}
-@media (max-width: 740px) {
-  .request-view:has(#review-evidence:not([hidden])) .request-header {
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-}
-
 #pipeline-dialog {
   --panel-solid: var(--raised);
   --line-strong: var(--control-border);
@@ -2185,7 +2232,6 @@ body[data-finding-severity]::after {
 .work-area {
   background: var(--surface);
 }
-.request-view:has(#review-evidence:not([hidden])) .request-header,
 .request-header {
   padding: 12px 0 8px;
 }
@@ -2205,20 +2251,6 @@ body[data-finding-severity]::after {
 .task-tools .view-tools {
   z-index: 8;
   background: var(--surface);
-}
-#review-detail {
-  border-block: 1px solid var(--border);
-  margin-block: 16px 0;
-  padding: 0 2px;
-}
-#review-detail > summary {
-  cursor: pointer;
-  padding: 10px 0;
-  font-weight: 600;
-}
-#review-evidence {
-  border: 0;
-  padding: 8px 0;
 }
 #edit-stage,
 #live-edit {
@@ -2349,7 +2381,6 @@ body[data-finding-severity]::after {
   #tabs svg {
     display: none;
   }
-  .request-view:has(#review-evidence:not([hidden])) .request-header,
   .request-header {
     padding: 8px 0 6px;
     gap: 6px;
