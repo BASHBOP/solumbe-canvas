@@ -234,6 +234,17 @@ A delivered message the run ended without answering stays `delivered` and the pa
 
 **When stdin closes.** After a `result` with no delivered message still waiting for its turn (not the planning turn's result: see below); on Stop agent; on a process error; when the 30-minute run timeout fires; and 60 seconds after a `result` if a delivered message was never taken (so a process never waits forever). A message posted once stdin is closed is saved as Next attempt. Writes are serialised per run in the order sent, and a failed write leaves the message as Next attempt.
 
+### Plain reading
+
+The run timeline and the live edit view have two readings of the same run, switched with **Plain** and **Code** (the choice is kept in `localStorage` as `canvas.reading`; the default is Code). Canvas asks the agent for a plain line beside each technical one, in one tagged line each:
+
+- `plain problem: …` beside `problem:` in the plan block;
+- `| plain: …` at the end of an option line (`option A: … | trade-off: … | plain: …`; the trade-off and plain parts may come in either order);
+- `| plain: …` at the end of an edit declaration (`relative/path:line — reason | plain: …`);
+- a closing line that starts `plain:`, with its following lines up to a blank line.
+
+All of it is untrusted text: escapes and control characters are removed, each line is capped (300 characters; 600 for the summary), and the page sets it as text. Canvas never writes a plain line for the agent. A missing one shows "No plain line was written". In Plain, the Check phase shows Canvas's own counts of recorded checks, labelled "Canvas counted", and a "Worth a look" list names failed checks, changes with no check run after them, Solumbe risk flags, edits before the plan, and files neither the plan nor Solumbe named, in plain words. The same list is shown in Code with the files named. No file path, line number or diff marker shows in Plain until a plain line is pressed, which opens the code it describes: the edit's file and line for a change, the plan's files for an option, the files read for the problem. A message sent with **Reply** from Plain carries `reading: "plain"` in its anchor (the same `plan` and `reason` kinds), the thread says it was sent from Plain, and the text delivered to the agent ends with a note asking it to reply in plain words. **Listen** reads the plain line in Plain and the technical reason in Code. Plain decision questions wait for the decision points of step 7.
+
 ### The planning turn
 
 An agent that has to be asked for a plan often does not write one: in five real runs Claude Code (Sonnet 5.5) went from Read to Edit to a final summary. So where an agent takes more than one turn in one process, the plan is a turn of its own.

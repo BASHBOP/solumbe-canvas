@@ -3902,3 +3902,93 @@ button.edit-no-button:focus-visible {
   padding: 0 8px;
   font-size: 12px;
 }
+
+/* The Plain / Code switch, and the Plain reading of the run timeline and the live edit view. */
+.phases-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.phases-bar h2 {
+  margin: 0;
+}
+.reading-switch {
+  display: inline-flex;
+  border: 1px solid var(--border, currentColor);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.reading-switch button {
+  padding: 2px 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: 13px/1.6 var(--sans, system-ui);
+  cursor: pointer;
+}
+.reading-switch button[aria-pressed="true"] {
+  background: var(--sl-accent);
+  color: var(--on-accent, #fff);
+}
+.reading-switch button:focus-visible {
+  outline: 2px solid var(--sl-accent);
+  outline-offset: -2px;
+}
+.prov[data-source="Canvas counted"] {
+  border-style: dashed;
+}
+.plain-line {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.plain-line:hover,
+.plain-line:focus-visible {
+  text-decoration: underline dotted;
+}
+.plain-line[aria-expanded="true"] {
+  font-weight: 500;
+}
+.plain-code {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 2px 4px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--border, currentColor);
+  font-size: 12px;
+}
+.plain-code-where {
+  margin: 0;
+  color: var(--muted);
+}
+.plain-to-code {
+  justify-self: start;
+}
+.phase-risks {
+  border-left-color: var(--warning, #b7791f);
+}
+.phase-risk {
+  padding-left: 6px;
+  border-left: 3px solid var(--warning, #b7791f);
+}
+/* In Plain the live edit view shows the plain line first; the code waits until it is opened. */
+#live-edit[data-reading="plain"]:not([data-opened="true"]) :is(#live-edit-text, #live-edit-file, #live-edit-target, #live-edit-raw) {
+  display: none;
+}
+#live-edit[data-reading="plain"]:not([data-opened="true"]) .live-edit-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+#live-edit[data-reading="plain"]:not([data-opened="true"]) .live-margin {
+  margin-top: 0;
+}
+.live-edit-bar .reading-switch {
+  margin-right: 8px;
+}

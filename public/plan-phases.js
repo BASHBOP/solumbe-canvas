@@ -12,10 +12,12 @@
 //   tool ran          a tool call the agent made (Read, Grep, Glob, an edit, a command)
 //   test checked      a project check recorded against the task's fingerprint
 //   Solumbe inferred  Solumbe's ranked files, and where they disagree with the agent's plan or edits
+//   Canvas counted    a count Canvas made of recorded steps, shown in the Plain reading ("3 checks passed.")
 
-import { isCheckCommand } from "./pair-margin.js";
+import { checkAfter, isCheckCommand } from "./pair-margin.js";
+import { parsePlainSummary, splitReason } from "./plain-reading.js";
 
-export const SOURCES = /** @type {const} */ (["agent said", "tool ran", "test checked", "Solumbe inferred"]);
+export const SOURCES = /** @type {const} */ (["agent said", "tool ran", "test checked", "Solumbe inferred", "Canvas counted"]);
 /** @typedef {typeof SOURCES[number]} Source */
 
 export const NO_PLAN = "No plan was written";
@@ -118,11 +120,25 @@ export function buildPhases(run, extra = {}) {
   /** @type {{ command: string, status: string }[]} */
   const commands = [];
   const plans = [];
+  // The agent's own `path:line — reason | plain: …` declarations, with whether anything was checked after each.
+  /** @type {Map<string, { file: string, line: number, reason: string, plain: string, check: "passed" | "failed" | "none" }>} */
+  const declared = new Map();
+  let plainSummary = "";
   let firstEdit = -1;
   let editedInPlanningTurn = false;
   const seen = new Set();
   steps.forEach((step, index) => {
     const tool = String(step.tool ?? "").toLowerCase();
+    if (step.type === "message") {
+      if (step.plainSummary) plainSummary = step.plainSummary;
+      for (const line of step.declarations ?? []) {
+        const found = /^(.{1,512}?):(\d+) — (.+)$/.exec(line.trim());
+        const file = found ? relative(found[1], worktree) : "";
+        if (!found || !file) continue;
+        const { reason, plain } = splitReason(found[3]);
+        declared.set(`${file}:${found[2]}`, { file, line: Number(found[2]), reason, plain, check: checkAfter(steps, index).state });
+      }
+    }
     if (step.type === "message" && step.plan) plans.push({ plan: step.plan, index, planningTurn: step.turn === "planning" });
     if (step.type === "tool" && step.status === "running" && !seen.has(step.stepId)) {
       seen.add(step.stepId);
@@ -154,7 +170,7 @@ export function buildPhases(run, extra = {}) {
 
   const latest = plans.at(-1);
   const plan = latest?.plan;
-  const readable = Boolean(plan && (plan.problem || plan.options?.length || plan.chosen || plan.files?.length));
+  const readable = Boolean(plan && (plan.problem || plan.plainProblem || plan.options?.length || plan.chosen || plan.files?.length));
   const predicted = predictedFiles(run);
   const planned = readable ? (plan.files ?? []) : [];
   const comparison = compareFiles(planned, predicted, edited);
@@ -173,9 +189,12 @@ export function buildPhases(run, extra = {}) {
     plan: {
       state: !latest ? "none" : readable ? "written" : "unreadable",
       problem: readable ? plan.problem : "",
+      // The agent's own plain version of the problem, when it wrote one.
+      plainProblem: readable ? (plan.plainProblem ?? "") : "",
       options: readable
         ? plan.options.map((/** @type {any} */ option) => ({
             ...option,
+            plain: option.plain ?? "",
             chosen: Boolean(plan.chosen && plan.chosen.id.toLowerCase() === option.id.toLowerCase()),
           }))
         : [],
@@ -196,8 +215,8 @@ export function buildPhases(run, extra = {}) {
       editedInPlanningTurn,
       source: latest ? { stepId: plan.source?.stepId ?? null, seq: plan.source?.seq ?? null } : null,
     },
-    type: { edited },
-    check: { commands, recorded: checks },
+    type: { edited, edits: [...declared.values()] },
+    check: { commands, recorded: checks, plainSummary: plainSummary || parsePlainSummary(run?.agent?.result) },
     comparison,
   };
   /** @type {Record<string, boolean>} */

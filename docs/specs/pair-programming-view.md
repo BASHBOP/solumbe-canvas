@@ -33,6 +33,8 @@ Rules for the plain reading:
 - **Anyone can steer in their own words.** A message in **Plain** ("don't charge them at all") goes to the agent like any other, anchored to the plain line it answers. The agent replies in plain words in **Plain** and technically in **Code**.
 - **No jargon by default in Plain.** No file paths, function names or diff markers unless the user opens the code.
 
+The agent writes its plain lines as `plain problem: …`, `| plain: …` on an option and on an edit declaration (`path:line — reason | plain: …`), and a closing `plain:` line; `docs/reference.md` has the form. **Plain** defaults to **Code** until the open question below is settled. Decision questions in plain words wait for step 7, because there are no decision points before it.
+
 The same rules apply to speech: **Listen** reads the plain line in **Plain** and the technical reason in **Code**.
 
 ## What the live edit view does today
@@ -183,6 +185,7 @@ Every item on the timeline carries one source label.
 | tool ran         | A tool call and its recorded result.                                  | Read, Edit, Bash with exit code              |
 | test checked     | A project check recorded against the task's fingerprint.              | `npm test` passed at fingerprint X           |
 | Solumbe inferred | Deterministic analysis, or labelled model advice.                     | Context pack, change impact, convergence     |
+| Canvas counted   | A count Canvas made of recorded steps, shown in **Plain**.            | "0 checks passed. 1 failed."                 |
 | agent decided    | A choice the agent made for itself at a decision point in Agent mode. | Took option B because tests already cover it |
 | you said         | The user's own messages and decisions.                                | Steers, approvals, mode switches             |
 

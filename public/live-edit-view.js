@@ -3,6 +3,7 @@ import { colourCode } from "/code-colour.js";
 import { el } from "/dom.js";
 import { SECRET_FILE_NOTE, isSecretFile, presenting, shown as safeText, shownRows } from "./mask-view.js";
 import { checkAfter, checkedText, declarationIndex, isPatchFile, patchTarget } from "./pair-margin.js";
+import { NO_PLAIN, getReading, onReadingChange, splitReason } from "./plain-reading.js";
 import { canMessage, clip, lineButton, marker, onSteeringChange, startMessage } from "./steering-store.js";
 
 export function createLiveEditView(speed) {
@@ -23,6 +24,7 @@ export function createLiveEditView(speed) {
     shown = 0,
     paused = false,
     showRaw = false,
+    codeOpened = false,
     connected = true;
   // What the page may show of a snapshot. Agent text is untrusted: it is masked, stripped of
   // escape codes, and set as text only. A secret file shows a note and no lines.
@@ -33,11 +35,14 @@ export function createLiveEditView(speed) {
     const known = seen.get(snapshot);
     if (known?.mode === mode) return known.value;
     const secret = Boolean(snapshot.secret) || isSecretFile(snapshot.file);
+    // A reason is `technical reason | plain: plain line`: Code shows the first, Plain the second.
+    const split = snapshot.reason === undefined ? null : splitReason(snapshot.reason);
     const value = {
       ...snapshot,
       secret,
       rows: secret ? [] : shownRows(snapshot.rows ?? []),
-      reason: snapshot.reason === undefined ? undefined : safeText(snapshot.reason),
+      reason: split ? safeText(split.reason) : undefined,
+      plain: split ? safeText(split.plain) : "",
       text: secret ? "" : snapshot.text,
     };
     seen.set(snapshot, { mode, value });
@@ -92,19 +97,35 @@ export function createLiveEditView(speed) {
   // The reason sits in a margin beside the code, never between its lines.
   // "Checked" says only whether a test or check was recorded after the edit.
   let reasonAnchor = null;
-  function showMargin(reason, line, evidence, file) {
-    margin.hidden = !reason;
-    // What a reply is about: this file, this line, and the reason as the agent wrote it.
-    reasonAnchor = reason && file && line ? { kind: "reason", file, line, reason: clip(safeText(reason)) } : null;
+  const PLAIN_CHECKED = {
+    passed: "A check passed after this change.",
+    failed: "A check failed after this change.",
+    none: "Nothing was run after this change to check it.",
+  };
+  function showMargin(reason, line, evidence, file, plain = "") {
+    const plainMode = getReading() === "plain";
+    // Plain shows the agent's plain line, or says there was none. It never shows a line Canvas wrote about the code.
+    margin.hidden = plainMode ? !(reason || plain) : !reason;
+    // What a reply is about: this file, this line, and the words as the agent wrote them in the reading shown.
+    const words = plainMode ? plain : reason;
+    reasonAnchor = words && file && line ? { kind: "reason", file, line, reason: clip(safeText(words)), ...(plainMode ? { reading: "plain" } : {}) } : null;
     const reply = get("live-edit-reply"),
       marked = get("live-edit-reason-marker");
     reply.hidden = !reasonAnchor || !canMessage();
-    reply.setAttribute("aria-label", reasonAnchor ? `Reply to the reason at ${file} line ${line}` : "Reply");
+    reply.setAttribute(
+      "aria-label",
+      reasonAnchor ? (plainMode ? "Reply to this change, in your own words" : `Reply to the reason at ${file} line ${line}`) : "Reply",
+    );
     marked.replaceChildren(...[reasonAnchor && marker("reason", { file, line })].filter(Boolean));
-    get("live-edit-margin-title").textContent = line ? "Reason · line " + line : "Reason";
-    get("live-edit-reason").textContent = safeText(reason) ?? "";
+    get("live-edit-margin-title").textContent = plainMode ? "What changed" : line ? "Reason · line " + line : "Reason";
+    get("live-edit-reason").textContent = (plainMode ? plain || NO_PLAIN + " for this change." : safeText(reason)) ?? "";
+    get("live-edit-listen").hidden = plainMode && !plain;
+    const opener = get("live-edit-open");
+    opener.hidden = !plainMode || margin.hidden;
+    opener.textContent = codeOpened ? "Hide the code" : "Show the code";
+    opener.setAttribute("aria-expanded", String(codeOpened));
     const checked = get("live-edit-checked");
-    checked.textContent = reason ? checkedText(evidence) : "";
+    checked.textContent = reason || plain ? (plainMode ? PLAIN_CHECKED[evidence.state] : checkedText(evidence)) : "";
     checked.dataset.state = evidence.state;
   }
   function alignMargin() {
@@ -175,7 +196,7 @@ export function createLiveEditView(speed) {
         text.replaceChildren(...(line ? [row(rows[line - 1] ?? "", line, file, true)] : []));
       }
       const declared = declarationIndex(steps, file, line);
-      showMargin(reason, target?.line ?? line, checkAfter(steps, declared < 0 ? steps.length : declared), target?.path ?? file);
+      showMargin(reason, target?.line ?? line, checkAfter(steps, declared < 0 ? steps.length : declared), target?.path ?? file, view.plain);
       follow(file, line);
       return;
     }
@@ -227,11 +248,16 @@ export function createLiveEditView(speed) {
         .filter((s) => s.type === "message")
         .flatMap((s) => s.declarations ?? s.label.split("\n"))
         .findLast((m) => m.trim().startsWith(anchor));
-    const explanation = line === draft.line && view.reason ? view.reason : reason ? reason.trim().slice(anchor.length) : "";
-    showMargin(explanation, target?.line ?? line, checkAfter(steps, start < 0 ? steps.length : start), target?.path ?? draft.file);
+    const declaredText = reason ? splitReason(reason.trim().slice(anchor.length)) : { reason: "", plain: "" };
+    const fromView = line === draft.line && (view.reason || view.plain);
+    const explanation = fromView ? view.reason : safeText(declaredText.reason);
+    const plainLine = fromView ? view.plain : safeText(declaredText.plain);
+    showMargin(explanation, target?.line ?? line, checkAfter(steps, start < 0 ? steps.length : start), target?.path ?? draft.file, plainLine);
     follow(draft.file, line);
   }
   function render() {
+    panel.dataset.reading = getReading();
+    panel.dataset.opened = String(codeOpened);
     paint();
     alignMargin();
   }
@@ -266,6 +292,15 @@ export function createLiveEditView(speed) {
     render();
   };
   get("live-edit-text").addEventListener("scroll", alignMargin, { passive: true });
+  get("live-edit-open").onclick = () => {
+    codeOpened = !codeOpened;
+    lastContext = lastTarget = null;
+    render();
+  };
+  onReadingChange(() => {
+    lastContext = lastTarget = null;
+    render();
+  });
   get("live-edit-reply").onclick = () => reasonAnchor && startMessage(reasonAnchor);
   onSteeringChange(() => {
     lastContext = lastTarget = null;
@@ -293,6 +328,7 @@ export function createLiveEditView(speed) {
       timer = undefined;
       shown = 0;
       paused = false;
+      codeOpened = false;
       pause.textContent = "Pause display";
       text.replaceChildren();
       get("live-edit-file").textContent = get("live-edit-reason").textContent = "";

@@ -12,6 +12,7 @@ import { renderDiff } from "/diff.js";
 import { renderMarkdown } from "/markdown.js";
 import { createSteeringView } from "/steering-view.js";
 import { createPlanView } from "/plan-view.js";
+import { setupReadingSwitches } from "/reading-switch.js";
 import { canMessage, clip, marker, startMessage } from "/steering-store.js";
 
 import { describeStage, taskProgress } from "/task-progress.js";
@@ -1762,6 +1763,7 @@ function renderComposerTraces() {
 byId("edit-answer").addEventListener("click", () => byId("request").focus());
 const editView = createEditView();
 const planView = createPlanView();
+setupReadingSwitches();
 const steeringView = createSteeringView({
   post,
   saved(taskId, steering, steeringDelivery) {

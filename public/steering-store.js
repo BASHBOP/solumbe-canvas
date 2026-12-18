@@ -117,6 +117,8 @@ export function lineButton(/** @type {string} */ file, /** @type {number|undefin
 /** @param {any} anchor @returns {string} */
 export function anchorLabel(anchor) {
   if (!anchor) return "You, not about anything in particular";
+  // From the Plain reading: no file name, only what was pointed at.
+  if (anchor.reading === "plain") return anchor.kind === "plan" ? `You, from Plain, on option ${anchor.option}` : "You, from Plain, on a change";
   if (anchor.kind === "line") return `You on ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "reason") return `You on the reason at ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "plan") return `You on plan option ${anchor.option}${anchor.label ? ": " + anchor.label : ""}`;
@@ -124,6 +126,7 @@ export function anchorLabel(anchor) {
 }
 /** What the anchor said when the message was written. @param {any} anchor */
 export function anchorExcerpt(anchor) {
+  if (anchor?.reading === "plain") return anchor.kind === "plan" ? anchor.label : anchor.kind === "reason" ? anchor.reason : "";
   if (anchor?.kind === "line") return anchor.text;
   if (anchor?.kind === "reason") return anchor.reason;
   if (anchor?.kind === "check") return anchor.result ? "Result: " + anchor.result : "";
@@ -131,6 +134,7 @@ export function anchorExcerpt(anchor) {
 }
 /** @param {any} anchor */
 export function chipLabel(anchor) {
+  if (anchor.reading === "plain") return anchor.kind === "plan" ? `About option ${anchor.option}, from Plain` : "About this change, from Plain";
   if (anchor.kind === "line") return `About ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "reason") return `About the reason at ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "plan") return `About plan option ${anchor.option}${anchor.label ? ": " + anchor.label : ""}`;

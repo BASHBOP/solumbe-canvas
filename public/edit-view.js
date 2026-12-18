@@ -5,6 +5,7 @@ import { createLiveEditView } from "/live-edit-view.js";
 import { parseDiff } from "/diff.js";
 import { lineButton, marker, onSteeringChange } from "/steering-store.js";
 import { SECRET_FILE_NOTE, isSecretFile, shown as safeText, shownRows } from "/mask-view.js";
+import { NO_PLAIN, getReading, splitReason } from "/plain-reading.js";
 
 export function fileEvents(run) {
   const entries = [],
@@ -94,13 +95,15 @@ export function createEditView() {
         ? "Agent explanation · recorded message"
         : "Reason";
     const balloon = note.closest("details");
-    const key = JSON.stringify([active, anchor, target.reason, declaration]);
+    const key = JSON.stringify([active, anchor, target.reason, declaration, getReading()]);
     if (balloon.dataset.reason !== key) {
       balloon.dataset.reason = key;
       balloon.hidden = !(target.reason || declaration);
       balloon.open = !balloon.hidden;
     }
-    note.textContent = safeText(target.reason || declaration?.slice(anchor.length + 3) || "");
+    // `technical reason | plain: plain line`: Code shows the first part, Plain the agent's plain line or a gap.
+    const split = splitReason(target.reason || declaration?.slice(anchor.length + 3) || "");
+    note.textContent = safeText(getReading() === "plain" ? (split.plain ? split.plain : split.reason ? NO_PLAIN + "." : "") : split.reason);
   }
   function tick() {
     stop();
