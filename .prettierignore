@@ -8,4 +8,4 @@ src-tauri/gen
 src-tauri/binaries
 src-tauri/icons
 brag-output*
-sites/*/dist
+sites

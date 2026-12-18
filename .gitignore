@@ -15,7 +15,8 @@ src-tauri/gen/
 src-tauri/binaries/
 .playwright-mcp/
 
-# Local scratch: brag-video renders and built site output.
+# Local scratch: brag-video renders, and local copies of the website, whose
+# source lives in BASHBOP/solumbe-canvas-site.
 brag-output*/
-sites/*/dist/
+sites/
 .DS_Store
