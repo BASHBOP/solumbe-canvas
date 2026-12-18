@@ -105,6 +105,30 @@
             </div>
             <div id="request-action" class="request-action"></div>
           </header>
+          <section id="review-overview" aria-labelledby="review-heading" hidden>
+            <h2 id="review-heading">Review</h2>
+            <dl id="review-statuses"></dl>
+            <div id="review-summary">
+              <section>
+                <h3>What changed</h3>
+                <p id="review-change"></p>
+              </section>
+              <section>
+                <h3>What was tested</h3>
+                <p id="review-verified"></p>
+                <p id="review-reported-gap" hidden></p>
+              </section>
+              <section>
+                <h3>Next step</h3>
+                <p id="review-next"></p>
+              </section>
+            </div>
+            <details id="review-detail">
+              <summary>Details</summary>
+              <div id="review-pr"></div>
+              <section id="review-evidence" aria-label="Detailed review evidence"></section>
+            </details>
+          </section>
           <div class="task-nav">
             <nav id="tabs" role="tablist" aria-label="Request views">
               <button
@@ -285,10 +309,8 @@
             <button id="inline-doc-back" class="subtle back" type="button" aria-keyshortcuts="Escape">← Back</button>
             <div id="inline-doc-content"></div>
           </section>
-          <details id="review-detail" hidden>
-            <summary>Task summary and release status</summary>
-            <p id="review-statuses" hidden></p>
-            <section id="review-evidence" aria-label="Review evidence" hidden></section>
+          <details id="review-steering" hidden>
+            <summary>Messages to the agent</summary>
           </details>
           <details id="task-usage" class="output-details" hidden>
             <summary>Task usage</summary>

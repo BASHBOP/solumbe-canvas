@@ -50,6 +50,50 @@ export function checkEvidence(detail) {
   return { rows, passed: Boolean(rows.length && check?.verdict === "passed" && rows.every((r) => r.status === "Passed")) };
 }
 
+// Project checks describe a particular worktree, never whether a release is ready.
+export function reviewGuidance({ task, checks, report, linkedDependencies = [], detailStale = false, validating = false }) {
+  const statuses = checks.rows.map(({ status }) => status);
+  const passed = statuses.filter((status) => status === "Passed").length;
+  const hasDependency = Boolean(report.dependencies.length || report.reportedTask || linkedDependencies.length);
+  const browserGap = report.gaps.some((gap) => /browser/i.test(gap));
+  let verified = "No project checks recorded.";
+  if (detailStale) verified = "Task data is stale. Refresh before relying on these checks.";
+  else if (validating) verified = "Project checks are running.";
+  else if (statuses.includes("Stale evidence")) verified = "Project checks are stale for this worktree.";
+  else if (statuses.includes("Failed")) verified = "A project check failed.";
+  else if (checks.passed)
+    verified =
+      statuses.length === 1 ? `${checks.rows[0].command} passed on this worktree.` : `${passed} of ${statuses.length} project checks passed on this worktree.`;
+  else if (statuses.includes("Unverified snapshot")) verified = "The recorded checks could not be verified against this worktree.";
+  else if (passed) verified = `${passed} of ${statuses.length} project checks passed; verification is incomplete.`;
+  else if (statuses.includes("Awaiting result")) verified = "Project check results are pending.";
+  else if (statuses.length) verified = "Configured project checks have not run.";
+
+  const reportedGap = browserGap
+    ? "Browser check missing · agent report"
+    : report.gaps.length
+      ? "Agent reported a verification gap."
+      : report.claims.length
+        ? "Agent-reported checks are listed separately below."
+        : "";
+
+  let next;
+  if (detailStale) next = "Refresh task details before making a review decision.";
+  else if (task.archivedAt) next = "This task is archived.";
+  else if (task.state === "cancelled") next = "The run was cancelled. Review the evidence before starting again.";
+  else if (task.state === "blocked") next = "Read the blocker in detailed evidence before retrying.";
+  else if (validating) next = "Wait for the project checks to finish.";
+  else if (statuses.includes("Failed")) next = "Open Changes and checks, fix the failure, then rerun checks.";
+  else if (!checks.passed) next = "Run project checks on the current worktree before relying on this result.";
+  else if (browserGap && hasDependency) next = "Before release, verify the browser flow and the dependency.";
+  else if (browserGap) next = "Verify the browser flow before release.";
+  else if (hasDependency) next = "Confirm the linked or reported dependency before release.";
+  else if (report.gaps.length) next = "Resolve the reported verification gaps before release.";
+  else if (task.state === "done") next = "Verify the release separately before shipping.";
+  else next = "Compare the changes with the acceptance criteria before accepting.";
+  return { verified, reportedGap, next };
+}
+
 export function currentFailedCheck(detail) {
   const check = detail?.checks?.at(-1);
   if (

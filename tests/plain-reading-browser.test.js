@@ -23,6 +23,7 @@ test(
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
     await page.goto(`${seeded.url}/?task=${seeded.task.id}`);
+    await page.getByRole("tab", { name: "Activity", exact: true }).click();
     await page.locator("#phases .plan-option, #phases .phase").first().waitFor();
     const pressed = (name) => page.locator(`#phases [data-reading-switch] button[data-reading="${name}"]`).getAttribute("aria-pressed");
 

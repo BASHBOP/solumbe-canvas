@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { failureMessage, activityRunSummary, checkEvidence, stageTab, reportEvidence } from "../public/task-evidence.js";
+import { failureMessage, activityRunSummary, checkEvidence, stageTab, reportEvidence, reviewGuidance } from "../public/task-evidence.js";
 import { galleryWorkspace, report } from "../fixtures/vendor-gallery/workspace.js";
 
 test("task stage defaults follow execution, preserve a deliberate choice, and keep analysis review in Context", () => {
@@ -104,4 +104,42 @@ test("failed commands expose assertion text and preserve unstructured runner out
   assert.equal(failureMessage({ output: "compile failed\nerror: unknown type" }), "compile failed\nerror: unknown type");
   assert.equal(failureMessage({ error: "Could not start command" }), "Could not start command");
   assert.equal(failureMessage({}), "No diagnostic output recorded.");
+});
+
+test("review guidance separates verified checks, reported gaps, and release work", () => {
+  const task = { state: "done" };
+  const checks = { passed: true, rows: [{ command: "npm test", status: "Passed" }] };
+  const agent = reportEvidence(report);
+  const input = { task, checks, report: agent };
+  const verified = reviewGuidance(input);
+  assert.match(verified.verified, /^npm test passed on this worktree/);
+  assert.match(verified.reportedGap, /Browser check missing.*agent report/);
+  assert.match(verified.next, /Before release.*browser flow.*dependency/);
+  assert.match(reviewGuidance({ ...input, detailStale: true }).next, /Refresh task details/);
+  assert.match(reviewGuidance({ ...input, validating: true }).verified, /checks are running/);
+  const noReport = reportEvidence();
+  assert.match(reviewGuidance({ ...input, report: noReport }).next, /Verify the release separately/);
+  assert.match(reviewGuidance({ ...input, task: { state: "review" }, report: noReport }).next, /acceptance criteria/);
+});
+
+test("failed, stale, and missing checks never get a passing summary", () => {
+  const task = { state: "review" };
+  const agent = reportEvidence("The agent's tests passed.");
+  for (const [status, expected] of [
+    ["Failed", /check failed/],
+    ["Stale evidence", /checks are stale/],
+    ["Unverified snapshot", /could not be verified/],
+    ["Not run", /have not run/],
+  ]) {
+    const { verified, reportedGap } = reviewGuidance({
+      task,
+      checks: { passed: false, rows: [{ status }] },
+      report: agent,
+    });
+    assert.match(verified, expected);
+    assert.match(reportedGap, /Agent-reported checks/);
+  }
+  const untested = reviewGuidance({ task, checks: { passed: false, rows: [] }, report: agent });
+  assert.equal(untested.verified, "No project checks recorded.");
+  assert.match(untested.next, /Run project checks/);
 });

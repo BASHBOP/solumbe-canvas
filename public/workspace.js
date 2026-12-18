@@ -2,7 +2,7 @@ import { requestsDraftPr } from "/pr-criterion.js";
 import { setupSpeech } from "/speech.js";
 import { createEditView } from "/edit-view.js";
 import { drawPipeline } from "/pipeline-wave.js";
-import { activityRunSummary, currentFailedCheck, failureMessage, checkEvidence, reportEvidence, stageTab } from "/task-evidence.js";
+import { activityRunSummary, currentFailedCheck, failureMessage, checkEvidence, reportEvidence, reviewGuidance, stageTab } from "/task-evidence.js";
 import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
 import { api, el, pref } from "/dom.js";
 import { setPresentation, shown } from "/mask-view.js";
@@ -592,23 +592,71 @@ function latestAgentEvent(run) {
   return run.events.findLast((event) => event.id === run.id && event.stage === "agent" && event.data.step);
 }
 
+let evidenceTask;
+let evidenceSignature;
 function renderEvidence(run) {
+  const overview = byId("review-overview");
   const panel = byId("review-evidence");
-  panel.hidden =
+  const disclosure = byId("review-detail");
+  overview.hidden =
     !run.task || !run.agent || run.task.blockedReason?.startsWith("Decision needed: ") || !["done", "review", "blocked", "cancelled"].includes(run.task.state);
-  panel.replaceChildren();
-  const statuses = byId("review-statuses");
-  byId("review-detail").hidden = panel.hidden;
-  statuses.hidden = panel.hidden;
-  if (panel.hidden) return;
-  const { detail } = run;
-  const pr = detail.linkedPr ? "PR " + prStatusLabel(detail.linkedPr) : "PR status unknown";
-  const labels = [run.task.state === "done" ? "Accepted" : "Awaiting acceptance", pr, "Release readiness unverified"];
-  if (statuses.textContent !== labels.join(" · ")) {
-    statuses.replaceChildren(...labels.map((label, i) => el("span", null, (i ? " · " : "") + label)));
+  if (evidenceTask !== run.task?.id) {
+    disclosure.open = false;
+    evidenceTask = run.task?.id;
+    evidenceSignature = null;
   }
+  if (overview.hidden || !run.task) return;
+  const { detail, task } = run;
+  const linked = detail.linkedPr;
+  const pr = linked ? prStatusLabel(linked) : "No PR linked";
+  const stalePr = Boolean(detailError || linked?.error || prErrors.has(task.id));
+  const statuses = [
+    ["Task", { done: "Accepted", blocked: "Blocked", cancelled: "Cancelled" }[task.state] ?? "Awaiting acceptance"],
+    ["PR", pr + (linked && stalePr ? " · last known" : ""), linked?.url],
+    ["Release", "Unverified"],
+  ];
   const report = reportEvidence(shown(run.agent.result ?? ""));
   const checks = checkEvidence(detail);
+  const guidance = reviewGuidance({
+    task,
+    checks,
+    report,
+    linkedDependencies: detail.dependencies,
+    detailStale: Boolean(detailError),
+    validating: pendingActions.get(task.id) === "validate",
+  });
+  const set = (id, value) => {
+    const node = byId(id);
+    if (node.textContent !== value) node.textContent = value;
+  };
+  const statusList = byId("review-statuses");
+  const statusSignature = JSON.stringify(statuses);
+  if (statusSignature !== statusList.dataset.statuses) {
+    statusList.dataset.statuses = statusSignature;
+    statusList.replaceChildren(
+      ...statuses.map(([label, value, url]) => {
+        const term = el("div");
+        const definition = el("dd", null, value);
+        if (url) {
+          const link = el("a", null, value);
+          link.href = url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.setAttribute("aria-label", "Open pull request: " + value);
+          definition.replaceChildren(link);
+        }
+        term.append(el("dt", null, label), definition);
+        return term;
+      }),
+    );
+  }
+  const change = report.change.split(/(?<=[.!?])\s+/)[0];
+  set("review-change", change ? "Agent · " + clip(change, 145) : "No summary. See Changes and checks.");
+  set("review-verified", guidance.verified);
+  set("review-reported-gap", guidance.reportedGap);
+  byId("review-reported-gap").hidden = !guidance.reportedGap;
+  set("review-next", guidance.next);
+
   function section(title, lines) {
     const group = el("section");
     group.append(el("h3", null, title));
@@ -620,19 +668,24 @@ function renderEvidence(run) {
   // decides during the run, nothing else: it ends here, waiting for explicit acceptance.
   const phases = buildPhases(run);
   const decided = decisionLines(phases.decisions, (line) => shown(line) ?? "");
-  if (decided.length || phases.decisions.mode)
-    section("Decisions", decided.length ? decided : [`No decision point was reached in ${phases.decisions.mode === "pair" ? "Pair" : "Agent"} mode.`]);
-  if (phases.blocked.length)
-    section(
-      "Blocked",
-      phases.blocked.map((step) => `Blocked, did not run · ${shown(step.what) ?? ""} · the agent had no permission for it`),
-    );
-  section("What changed", [report.change ? `Agent report · ${report.change}` : "No change summary recorded. Inspect the diff below."]);
+  const blocked = phases.blocked.map((step) => shown(step.what) ?? "");
+  const signature = JSON.stringify([decided, phases.decisions.mode, blocked, checks, report, detail.dependencies, task.blockedReason]);
+  if (signature === evidenceSignature) return;
+  evidenceSignature = signature;
+  panel.replaceChildren();
+  if (report.change !== change || change.length > 145) section("Agent report", [report.change]);
   const checkSection = section(
-    "Verification",
+    "Project checks",
     checks.rows.length ? checks.rows.map((r) => "Solumbe · " + r.command + " · " + r.status) : ["No project-check evidence recorded"],
   );
   for (const claim of report.claims) checkSection.append(el("p", "quiet", "Agent reported · " + claim));
+  if (decided.length || phases.decisions.mode)
+    section("Decisions", decided.length ? decided : [`No decision point was reached in ${phases.decisions.mode === "pair" ? "Pair" : "Agent"} mode.`]);
+  if (blocked.length)
+    section(
+      "Blocked",
+      blocked.map((what) => `Blocked, did not run · ${what} · the agent had no permission for it`),
+    );
   const open = section("Still open", [
     ...report.gaps.map((gap) =>
       /blocked the browser test server|browser (?:verification|tests?) (?:did not run|not run)/i.test(gap)
@@ -653,15 +706,6 @@ function renderEvidence(run) {
     open.append(row);
   }
   if (open.childElementCount === 1) open.append(el("p", null, checks.passed ? "No blockers recorded" : "Current project verification is incomplete"));
-  section("Next step", [
-    report.gaps.some((gap) => /browser/i.test(gap)) && (report.dependencies.length || detail.dependencies?.length)
-      ? "Run browser verification and confirm the dependency before release."
-      : report.gaps.length || report.dependencies.length || detail.dependencies?.length
-        ? "Complete outstanding checks and confirm dependency status before release."
-        : checks.passed
-          ? "Review the diff against the acceptance criteria."
-          : "Verify the current worktree and review the results.",
-  ]);
 }
 
 function openLinked(task) {
@@ -923,6 +967,12 @@ function renderHeader(run) {
       ? ["preparing", "running"].includes(run.agent.phase)
       : !run.done && !run.failed;
   byId("tab-activity").setAttribute("aria-label", working ? "Activity, work in progress" : "Activity");
+  const prHost = byId("pr-status");
+  if (!byId("review-overview").hidden) {
+    if (prHost.parentElement !== byId("review-pr")) byId("review-pr").append(prHost);
+  } else if (prHost.parentElement !== byId("request-live-step").parentElement) {
+    byId("request-live-step").before(prHost);
+  }
   renderPrStatus(run.detail?.linkedPr, run.task?.id);
   const title = run.task?.title ?? run.request;
   const generated = run.task && title === run.task.request.split("\n")[0].slice(0, 100);
@@ -976,7 +1026,7 @@ function renderHeader(run) {
   if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
   const actionHost =
-    !agentWorking && run.task && taskProgress(run) && byId("review-evidence").hidden ? byId("task-progress") : document.querySelector(".request-header");
+    !agentWorking && run.task && taskProgress(run) && byId("review-overview").hidden ? byId("task-progress") : document.querySelector(".request-header");
   if (actions.parentElement !== actionHost) actionHost.append(actions);
   // Leave a native selector in place while someone is choosing an agent.
   if (
@@ -1103,7 +1153,7 @@ api("/workspace/overview")
 function renderProgress(run) {
   const progress = run.task && taskProgress(run);
   const card = byId("task-progress");
-  card.hidden = activeAgentTask(run) || !progress || !byId("review-evidence").hidden;
+  card.hidden = activeAgentTask(run) || !progress || !byId("review-overview").hidden;
   if (progress && !card.hidden) {
     card.dataset.state = ["validate", "draft-pr"].includes(pendingActions.get(run.task.id)) ? "running" : run.task.state;
     const latest = run.detail.runs.at(-1);
@@ -1927,6 +1977,7 @@ function render() {
   if (run && (!run.task || taskDetail)) {
     selectStageTab(run);
     renderEvidence(run);
+    steeringView.setReviewMode(!byId("review-overview").hidden);
     renderHeader(run);
     const question = run.task?.state === "blocked" && run.task.blockedReason?.match(/^Decision needed: (.+)/)?.[1];
     byId("edit-question").hidden = !question;

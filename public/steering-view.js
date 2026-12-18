@@ -32,7 +32,9 @@ export function createSteeringView({ post, saved }) {
     chip = get("steering-anchor"),
     problem = get("steering-error"),
     send = get("steering-send"),
-    intro = get("steering-intro");
+    intro = get("steering-intro"),
+    review = get("review-steering"),
+    progress = get("task-progress");
   let taskId = null,
     anchor = null,
     sending = false;
@@ -57,11 +59,13 @@ export function createSteeringView({ post, saved }) {
   registerSteeringView(
     (next) => {
       if (panel.hidden) return;
+      if (!review.hidden) review.open = true;
       setAnchor(next);
       panel.scrollIntoView({ block: "nearest" });
       text.focus();
     },
     (id) => {
+      if (!review.hidden) review.open = true;
       const item = Array.from(list.children).find((item) => item.dataset.message === id);
       item?.scrollIntoView({ block: "nearest" });
       item?.focus();
@@ -127,10 +131,17 @@ export function createSteeringView({ post, saved }) {
   });
 
   return {
+    /** @param {boolean} enabled */
+    setReviewMode(enabled) {
+      review.hidden = !enabled || panel.hidden;
+      if (enabled && panel.parentElement !== review) review.append(panel);
+      else if (!enabled && panel.parentElement === review) progress.before(panel);
+    },
     /** @param {any} detail the open task's detail, or null */
     update(detail) {
       const open = Boolean(detail && !detail.task.archivedAt && (detail.steering?.length || detail.runs?.some((run) => run.purpose === "execution")));
       if (detail?.task.id !== taskId) {
+        review.open = false;
         taskId = detail?.task.id ?? null;
         setAnchor(null);
         text.value = "";

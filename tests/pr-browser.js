@@ -53,9 +53,11 @@ export async function openPrBrowser(url) {
       return Promise.all([response, concurrent()]);
     },
     async verifyLinked(updateStatus) {
+      await page.locator("#review-detail > summary").click();
       await page.getByText(/GitHub · Unknown.*Refresh failed/s).waitFor();
       await updateStatus("OPEN");
       await page.reload();
+      await page.locator("#review-detail > summary").click();
       await page.getByText(/GitHub · Open \(Draft\)/).waitFor();
       const refresh = Promise.withResolvers();
       let attempts = 0;
@@ -85,7 +87,6 @@ export async function openPrBrowser(url) {
       await (await popup).waitForLoadState();
       assert.equal(context.pages().length, 2);
       assert.equal(submissions, before);
-      await page.locator("#review-detail > summary").click();
       for (const [state, label] of [
         ["MERGED", "GitHub · Merged"],
         ["OPEN", "GitHub · Open (Draft)"],
@@ -94,7 +95,7 @@ export async function openPrBrowser(url) {
         await updateStatus(state);
         await button("Refresh PR status").click();
         await page.locator("#pr-status").getByText(label, { exact: false }).waitFor();
-        const titleStatus = "PR " + label.replace("GitHub · ", "");
+        const titleStatus = label.replace("GitHub · ", "");
         await page.locator("#review-statuses").getByText(titleStatus, { exact: false }).waitFor();
         if (state === "MERGED") {
           const mergedTime = await page.evaluate(() => new Date("2026-01-01T10:00:00Z").toLocaleString());
