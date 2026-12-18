@@ -128,6 +128,15 @@ export function risks(model) {
       code: "Failed: " + [...failed, ...recordedFailed].map((run) => run.command).join("; "),
       files: [],
     });
+  // A step the agent had no permission for did not happen. That is not a failure, and is shown as its own thing.
+  const blocked = model.blocked ?? [];
+  if (blocked.length)
+    found.push({
+      id: "blocked",
+      plain: `${plural(blocked.length, "step was", "steps were")} blocked: the agent did not have permission, so ${blocked.length === 1 ? "it" : "they"} did not happen.`,
+      code: "Blocked, no permission: " + blocked.map((/** @type {any} */ step) => step.what).join("; "),
+      files: [],
+    });
   const unchecked = model.type.edits.filter((/** @type {any} */ edit) => edit.check === "none");
   if (unchecked.length)
     found.push({
@@ -234,10 +243,17 @@ export function plainView(model) {
   if (counted.length) {
     const passed = counted.filter((status) => status === "ok").length;
     const failed = counted.filter((status) => status === "error").length;
-    const running = counted.length - passed - failed;
+    // Blocked is neither passed nor failed: the command never ran.
+    const blockedChecks = counted.filter((status) => status === "blocked").length;
+    const running = counted.length - passed - failed - blockedChecks;
     check.push({
       kind: "count",
-      text: [`${plural(passed, "check")} passed.`, ...(failed ? [`${failed} failed.`] : []), ...(running ? [`${running} not finished.`] : [])].join(" "),
+      text: [
+        `${plural(passed, "check")} passed.`,
+        ...(failed ? [`${failed} failed.`] : []),
+        ...(blockedChecks ? [`${blockedChecks} blocked: no permission to run ${blockedChecks === 1 ? "it" : "them"}.`] : []),
+        ...(running ? [`${running} not finished.`] : []),
+      ].join(" "),
     });
   } else check.push({ kind: "gap", text: "No checks have been recorded." });
   check.push(
@@ -246,4 +262,30 @@ export function plainView(model) {
       : { kind: "gap", text: NO_PLAIN + " for the run's summary." },
   );
   return { understand, plan, type, check, risks: risks(model) };
+}
+
+/**
+ * What Plain shows for each decision point. The question and its choices are the agent's own plain lines, labelled "agent said";
+ * a missing plain line is a gap, never words Canvas wrote for it. The plan question is Canvas's own ("Which way should the agent
+ * go?") and says so: only the choices under it are the agent's.
+ * @param {any} item a decision from decisionsOf
+ * @returns {{ question: { kind: "agent" | "count" | "gap", text: string }, options: { id: string, kind: "agent" | "gap", text: string, recommended: boolean, chosen: boolean }[] }}
+ */
+export function plainDecision(item) {
+  /** @type {{ kind: "agent" | "count" | "gap", text: string }} */
+  const question =
+    item.kind === "plan"
+      ? { kind: "count", text: String(item.question ?? "") }
+      : item.plainQuestion
+        ? { kind: "agent", text: String(item.plainQuestion) }
+        : { kind: "gap", text: NO_PLAIN + " for the question." };
+  /** @type {{ id: string, kind: "agent" | "gap", text: string, recommended: boolean, chosen: boolean }[]} */
+  const options = (item.options ?? []).map((/** @type {any} */ option) => ({
+    id: String(option.id),
+    kind: option.plain ? "agent" : "gap",
+    text: option.plain ? String(option.plain) : NO_PLAIN + " for this choice.",
+    recommended: Boolean(item.recommend?.listed && String(item.recommend.id).toLowerCase() === String(option.id).toLowerCase()),
+    chosen: Boolean(item.choice && String(item.choice.id).toLowerCase() === String(option.id).toLowerCase()),
+  }));
+  return { question, options };
 }

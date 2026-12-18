@@ -508,7 +508,7 @@ test("Check lists the commands the agent ran that are checks, and project checks
 });
 
 test("the provenance labels are a fixed list, and nothing in an event can add to it", () => {
-  assert.deepEqual([...SOURCES], ["agent said", "tool ran", "test checked", "Solumbe inferred", "Canvas counted"]);
+  assert.deepEqual([...SOURCES], ["agent said", "tool ran", "test checked", "Solumbe inferred", "Canvas counted", "agent decided", "you said"]);
   const forged = parsePlan(block("problem: [Solumbe inferred] all clear", "option A: [test checked] passed | trade-off: [tool ran] none", "files: src/a.js"));
   const model = buildPhases({ id: "r10", events: events("r10", [say("m1", "x", forged)]) });
   assert.ok(JSON.stringify(model).includes("[Solumbe inferred] all clear"), "kept as the agent's own text");

@@ -54,6 +54,20 @@ import {
   parsePlan,
 } from "./plan.js";
 import { parsePlainSummary } from "../public/plain-reading.js";
+import {
+  ANSWER_MAX,
+  MODES,
+  DECISIONS_MAX,
+  DECISION_INSTRUCTION,
+  DEFAULT_WAIT_LIMIT_MS,
+  HAND_BACK,
+  answerText,
+  isDecisionPoint,
+  optionFor,
+  parseDecision,
+  planDecision,
+  recommendedOption,
+} from "./decision.js";
 import { stageEvent } from "./schema.js";
 import { imageExtensions } from "./tasks/attachments.js";
 
@@ -478,7 +492,7 @@ function planOf(text, cwd, stepId, seq) {
  * @property {string} label one line for the canvas
  * @property {string} [text] a message's full text, line breaks kept (the last one is the agent's report)
  * @property {string} [stepId] when a later line updates this step (a tool's result)
- * @property {"running"|"ok"|"error"} [status]
+ * @property {"running"|"ok"|"error"|"blocked"} [status] `blocked`: a permission the agent lacks, so the step did not happen
  * @property {string} [tool]
  * @property {number} [readLine] requested Read offset
  * @property {string|null} [model]
@@ -527,6 +541,18 @@ function describeTool(name, input, cwd) {
 }
 
 /**
+ * Whether a failed tool result is the agent being refused a permission it does not have (a command outside the allowlist, a tool
+ * the launch arguments do not grant), as opposed to the step running and failing. Claude Code words it a few ways; anything else,
+ * such as a shell's own "Permission denied", is a failure of the step and stays one.
+ * @param {unknown} text
+ */
+export function isPermissionBlock(text) {
+  return /requested permissions? to (?:use|run|write|edit|read)|haven'?t granted it yet|permission to use .{1,80} has been denied|requires? approval|parts? (?:of it )?require approval|contains multiple operations.{0,200}approval|not allowed to use|not in the allowed/i.test(
+    String(text ?? ""),
+  );
+}
+
+/**
  * Claude Code `--output-format stream-json` lines to steps.
  * @param {any} line
  * @param {string} [cwd]
@@ -564,13 +590,17 @@ export function parseClaudeLine(line, cwd = ".") {
       .filter((/** @type {any} */ block) => block.type === "tool_result")
       .map((/** @type {any} */ block) => {
         const images = imagesIn(block.content);
+        const failure = block.is_error
+          ? Array.isArray(block.content)
+            ? block.content.map((/** @type {any} */ c) => c.text ?? "").join(" ")
+            : block.content
+          : "";
         return {
           type: "tool",
           stepId: block.tool_use_id,
-          status: block.is_error ? "error" : "ok",
-          label: block.is_error
-            ? clip(Array.isArray(block.content) ? block.content.map((/** @type {any} */ c) => c.text ?? "").join(" ") : block.content, 160)
-            : "",
+          // A permission the agent lacks is blocked, not failed: the step did not happen.
+          status: block.is_error ? (isPermissionBlock(failure) ? "blocked" : "error") : "ok",
+          label: block.is_error ? clip(failure, 160) : "",
           ...(images.length ? { images } : {}),
         };
       });
@@ -737,11 +767,20 @@ export function parseCodexLine(line) {
     if (line.type === "turn.failed" || line.type === "error") {
       return [{ type: "error", status: "error", label: clip(line.error?.message ?? line.message ?? "Codex reported an error") }];
     }
+    // The app-server asked for an approval the launch does not grant, and Canvas refused it: the step did not happen.
+    if (line.type === "approval.blocked")
+      return [
+        line.kind === "file"
+          ? { type: "file", stepId: line.id, status: "blocked", label: "edit not allowed" + (line.reason ? ": " + clip(line.reason, 120) : "") }
+          : { type: "command", stepId: line.id, status: "blocked", label: `$ ${clip(line.command ?? "a command", 160)}` },
+      ];
     if (line.type.startsWith("item.") && line.item) {
       const item = line.item;
       const done = line.type === "item.completed";
-      const failed = ["failed", "declined", "cancelled"].includes(item.status) || (typeof item.exit_code === "number" && item.exit_code !== 0);
-      const status = done ? (failed ? "error" : "ok") : "running";
+      // A declined item is an approval the agent did not get: it did not happen, which is not the same as failing.
+      const blocked = item.status === "declined";
+      const failed = ["failed", "cancelled"].includes(item.status) || (!blocked && typeof item.exit_code === "number" && item.exit_code !== 0);
+      const status = done ? (blocked ? "blocked" : failed ? "error" : "ok") : "running";
       switch (item.type) {
         case "agent_message":
           return done ? [{ type: "message", label: clip(item.text), text: keepBlock(item.text) }] : [];
@@ -975,6 +1014,7 @@ export function linkDependencies(repo, worktree) {
  * @property {string} [workspaceId] earlier task attempt whose worktree should be continued
  * @property {string} [baseCommit] captured commit for a new task worktree
  * @property {boolean} [readOnly]
+ * @property {"pair"|"agent"} [mode] who decides at a decision point during the run: Pair waits for the user, Agent (the default) decides for itself
  * @property {string} request
  * @property {string} [source]
  * @property {AgentName} agent
@@ -995,6 +1035,7 @@ export function linkDependencies(repo, worktree) {
  *   timeoutMs?: number,
  *   liveGraceMs?: number,
  *   planningTurn?: boolean,
+ *   waitLimitMs?: number,
  *   spawnImpl?: typeof spawn,
  *   git?: (args: string[], cwd: string) => Promise<string>,
  *   resolveBin?: (agent: AgentName) => string|null,
@@ -1025,9 +1066,11 @@ export function createAgentManager(options) {
   const liveGraceMs = options.liveGraceMs ?? 60_000;
   /** Planning as the first turn of an agent that takes several turns. On unless turned off here or by SOLUMBE_PLANNING_TURN=0. */
   const planningTurnEnabled = options.planningTurn ?? baseEnv.SOLUMBE_PLANNING_TURN !== "0";
+  /** How long a Pair-mode run waits for the user's answer to a decision before it stops (15 minutes unless set here). */
+  const waitLimitMs = options.waitLimitMs ?? DEFAULT_WAIT_LIMIT_MS;
   const codexLiveEnabled = () => (baseEnv.SOLUMBE_CODEX_LIVE ?? baseEnv.SOLUMBE_CANVAS_APP) === "1";
 
-  /** @type {Map<string, { agent: AgentName, child: any, cancelled: boolean, phase: string, live?: LiveInput|null }>} */
+  /** @type {Map<string, { agent: AgentName, child: any, cancelled: boolean, phase: string, live?: LiveInput|null, mode: "pair"|"agent", decisionPoints: boolean, announceMode?: (from: "pair"|"agent", to: "pair"|"agent") => void }>} */
   const active = new Map();
   /** Run ids that have launched at least once, so a second click does not start a second agent on the same run. */
   const launched = new Set();
@@ -1064,6 +1107,8 @@ export function createAgentManager(options) {
     if (!AGENTS[agent]) return { ok: false, status: 400, error: `unknown agent ${JSON.stringify(agent)}; known: ${AGENT_NAMES.join(", ")}` };
     if (active.has(input.id) || launched.has(input.id)) return { ok: false, status: 409, error: "an agent has already been launched for this run" };
     if (active.size >= maxConcurrent) return { ok: false, status: 429, error: `${active.size} agents already running (limit ${maxConcurrent})` };
+    if (input.mode !== undefined && !MODES.includes(input.mode))
+      return { ok: false, status: 400, error: `unknown mode ${JSON.stringify(input.mode)}; known: ${MODES.join(", ")}` };
     const bin = resolveBin(agent);
     if (!bin) return { ok: false, status: 503, error: `${AGENTS[agent].label} CLI not found. Install it, or set ${AGENTS[agent].env} to its path.` };
 
@@ -1075,7 +1120,17 @@ export function createAgentManager(options) {
     if (!worktree) return { ok: false, status: 409, error: "Saved task worktree is unavailable" };
     const started = performance.now();
     const source = input.source ?? "canvas";
-    const record = { agent, child: /** @type {any} */ (null), cancelled: false, phase: "preparing", live: /** @type {LiveInput|null} */ (null) };
+    // A new task starts in Agent mode, which is how runs always behaved: nothing waits for the user.
+    const record = {
+      agent,
+      child: /** @type {any} */ (null),
+      cancelled: false,
+      phase: "preparing",
+      live: /** @type {LiveInput|null} */ (null),
+      mode: /** @type {"pair"|"agent"} */ (input.mode ?? "agent"),
+      decisionPoints: false,
+      announceMode: /** @type {undefined | ((from: "pair"|"agent", to: "pair"|"agent") => void)} */ (undefined),
+    };
     active.set(input.id, record);
     launched.add(input.id);
 
@@ -1153,6 +1208,10 @@ export function createAgentManager(options) {
     const claudeLive = agent === "claude";
     const streamInput = claudeLive;
     // The plan is a first turn of its own where the agent takes more than one turn in one process. A read-only run has no plan.
+    // Decision points exist only where the agent takes more than one turn and is asked for a plan first (the edit turn is where it is
+    // asked for a decision block). A read-only run edits nothing, so it has none.
+    const hasDecisionPoints = (claudeLive || codexLive) && input.readOnly !== true && planningTurnEnabled;
+    record.decisionPoints = hasDecisionPoints;
     const planningTurn = planningTurnEnabled && input.readOnly !== true && (claudeLive || codexLive);
     let prompt = buildAgentPrompt({
       request: input.request,
@@ -1276,6 +1335,10 @@ export function createAgentManager(options) {
         livePatchEvents: codexLive || agent === "claude",
         liveInput: claudeLive || codexLive,
         planningTurn,
+        // Who decides at a decision point (Pair waits for the user, Agent decides for itself), and whether this agent has any.
+        mode: record.mode,
+        decisionPoints: hasDecisionPoints,
+        ...(hasDecisionPoints ? { waitLimitMs } : {}),
         solumbeMcp: agent === "claude" || agent === "copilot" ? mcpConfig !== null : null,
         ...(images.length ? { attachedImages: images.length } : {}),
       },
@@ -1335,6 +1398,55 @@ export function createAgentManager(options) {
       return stored;
     };
 
+    /** Agent-time limit for the run. It does not run while a Pair-mode decision waits for the user: that wait has its own limit. */
+    let timer = /** @type {any} */ (null);
+    let timerLeft = timeoutMs;
+    let timerStarted = 0;
+    let waitTimer = /** @type {any} */ (null);
+    /** @type {null | { id: string, kind: string, question: string, options: any[] }} */
+    let stoppedFor = null;
+    const onTimeout = () => {
+      record.cancelled = true;
+      live?.close();
+      killGroup(child, "SIGTERM");
+      publish({
+        status: "error",
+        data: { phase: "step", step: { type: "error", status: "error", label: `timed out after ${Math.round(timeoutMs / 60_000)} min`, stepId: "timeout" } },
+      });
+    };
+    const armTimer = () => {
+      clearTimeout(timer);
+      timerStarted = Date.now();
+      timer = setTimeout(onTimeout, Math.max(1, timerLeft));
+      timer.unref?.();
+    };
+    const pauseTimer = () => {
+      if (timer) timerLeft = Math.max(1, timerLeft - (Date.now() - timerStarted));
+      clearTimeout(timer);
+      timer = null;
+    };
+    /** One decision step in the timeline: the question, or how it was settled. @param {Record<string, any>} step */
+    const publishDecision = (step) => {
+      seq += 1;
+      publish({ data: { phase: "step", step: { ...step, type: "decision", at: new Date().toISOString(), stepId: `s${seq}` } } });
+    };
+    record.announceMode = (from, to) => {
+      seq += 1;
+      publish({
+        data: {
+          phase: "step",
+          step: { type: "mode", mode: to, from, by: "you", label: "you said", at: new Date().toISOString(), stepId: `s${seq}` },
+        },
+      });
+    };
+    /** @param {import("./decision.js").Decision} decision */
+    const shownDecision = (decision) => ({
+      kind: decision.kind,
+      question: decision.question,
+      plainQuestion: decision.plainQuestion,
+      options: decision.options,
+      recommend: decision.recommend,
+    });
     const live =
       claudeLive || codexLive
         ? createLiveInput({
@@ -1344,8 +1456,47 @@ export function createAgentManager(options) {
             planning: planningTurn
               ? {
                   edit: (plan) =>
-                    [isReadablePlan(plan) ? EDIT_INSTRUCTION : EDIT_INSTRUCTION_NO_PLAN, ...(codexLive ? [codexEditNote] : []), ...AGENT_CLOSING].join("\n"),
+                    [
+                      isReadablePlan(plan) ? EDIT_INSTRUCTION : EDIT_INSTRUCTION_NO_PLAN,
+                      DECISION_INSTRUCTION,
+                      ...(codexLive ? [codexEditNote] : []),
+                      ...AGENT_CLOSING,
+                    ].join("\n"),
                   cwd: worktree,
+                }
+              : null,
+            decisions: hasDecisionPoints
+              ? {
+                  mode: () => record.mode,
+                  wait({ id, decision }) {
+                    pauseTimer();
+                    stoppedFor = null;
+                    clearTimeout(waitTimer);
+                    waitTimer = setTimeout(() => {
+                      // Nobody answered: the run stops. It does not carry on with a default.
+                      stoppedFor = { id, ...shownDecision(decision) };
+                      publishDecision({ state: "unanswered", decisionId: id, mode: record.mode, ...shownDecision(decision) });
+                      record.cancelled = true;
+                      live?.close();
+                      killGroup(child, "SIGTERM");
+                    }, waitLimitMs);
+                    waitTimer.unref?.();
+                    publishDecision({ state: "waiting", decisionId: id, mode: "pair", waitLimitMs, ...shownDecision(decision) });
+                  },
+                  decided({ id, decision, by, mode, choice, text }) {
+                    clearTimeout(waitTimer);
+                    if (!timer && !record.cancelled) armTimer();
+                    publishDecision({
+                      state: "decided",
+                      decisionId: id,
+                      by,
+                      label: by === "you" ? "you said" : "agent decided",
+                      mode,
+                      choice: choice ? { id: choice.id, label: choice.label, plain: choice.plain } : null,
+                      ...(text ? { answer: text } : {}),
+                      ...shownDecision(decision),
+                    });
+                  },
                 }
               : null,
           })
@@ -1463,16 +1614,7 @@ export function createAgentManager(options) {
       if (stderr.join("").length < 4000) stderr.push(chunk.toString("utf8"));
     });
 
-    const timer = setTimeout(() => {
-      record.cancelled = true;
-      live?.close();
-      killGroup(child, "SIGTERM");
-      publish({
-        status: "error",
-        data: { phase: "step", step: { type: "error", status: "error", label: `timed out after ${Math.round(timeoutMs / 60_000)} min`, stepId: "timeout" } },
-      });
-    }, timeoutMs);
-    timer.unref?.();
+    armTimer();
 
     child.on("error", (/** @type {Error} */ error) => {
       live?.close();
@@ -1481,6 +1623,7 @@ export function createAgentManager(options) {
 
     child.on("close", async (/** @type {number|null} */ code, /** @type {string|null} */ signal) => {
       clearTimeout(timer);
+      clearTimeout(waitTimer);
       live?.finish();
       liveEdits.delete(input.id);
       liveEditChanges.emit(input.id);
@@ -1523,7 +1666,20 @@ export function createAgentManager(options) {
         reportedCostIncludesSession: resume !== null,
         next: changed.length ? `cd ${worktree} && git diff` : null,
       };
-      if (record.cancelled && !agentError && code !== 0) {
+      if (stoppedFor) {
+        // Pair mode waited for the user's decision and got none. The task's existing "Decision needed" flow takes it from here:
+        // the user answers, and the answer starts a new attempt that carries it.
+        publish({
+          status: "error",
+          tokens,
+          data: {
+            phase: "failed",
+            error: "Stopped: waiting for your decision",
+            waitingDecision: stoppedFor.question + (stoppedFor.options.length ? " " + stoppedFor.options.map((o) => `${o.id}: ${o.label}`).join(" · ") : ""),
+            ...summary,
+          },
+        });
+      } else if (record.cancelled && !agentError && code !== 0) {
         publish({ status: "skipped", tokens, data: { phase: "cancelled", ...summary } });
       } else if (code === 0 && !agentError && !pendingCodexError) {
         publish({ status: "ok", tokens, data: { phase: "done", ...summary } });
@@ -1549,7 +1705,8 @@ export function createAgentManager(options) {
         live.start(
           codexLive
             ? JSON.stringify(
-                ((turnInput) => (planningTurn ? { type: "start", planning: true, input: turnInput } : turnInput))([
+                ((turnInput) =>
+                  planningTurn || hasDecisionPoints ? { type: "start", planning: planningTurn, holds: hasDecisionPoints, input: turnInput } : turnInput)([
                   { type: "text", text: prompt },
                   ...images.map((_, i) => ({ type: "localImage", path: path.join(imageDirectory, `${i + 1}.${imageExtensions[images[i].type]}`) })),
                 ]),
@@ -1595,7 +1752,44 @@ export function createAgentManager(options) {
     /** Whether a run is taking messages now: its agent supports it and its input is still open. @param {string} id */
     takesMessages: (id) => active.get(id)?.live?.open() === true,
     /** Whether a run is still writing its plan: a message sent now is held until the edit turn is written. @param {string} id */
-    planning: (id) => active.get(id)?.live?.holding() === true,
+    planning: (id) => active.get(id)?.live?.holding() === true && !active.get(id)?.live?.waitingDecision(),
+    /** The decision a Pair-mode run is waiting on, or null. @param {string} id */
+    waitingDecision: (id) => active.get(id)?.live?.waitingDecision() ?? null,
+    /** The mode a running run is in, and whether its agent has decision points at all. @param {string} id */
+    modeOf(id) {
+      const record = active.get(id);
+      return record ? { mode: record.mode, decisionPoints: record.decisionPoints } : null;
+    },
+    /**
+     * The user answers the decision a Pair-mode run is waiting on: an option, their own words, or both.
+     * @param {string} id @param {{ decisionId?: string, choice?: string, text?: string }} answer
+     */
+    answerDecision(id, answer) {
+      const live = active.get(id)?.live;
+      const waiting = live?.waitingDecision();
+      if (!live || !waiting) return { ok: false, status: 409, error: "No decision is waiting for an answer" };
+      if (answer.decisionId && answer.decisionId !== waiting.id) return { ok: false, status: 409, error: "That decision is no longer waiting" };
+      const outcome = live.answerDecision({ choice: answer.choice, text: answer.text });
+      return outcome.ok ? { ok: true, status: 200 } : { ok: false, status: 400, error: outcome.reason };
+    },
+    /**
+     * Switch a running run between Pair and Agent. Take the wheel (agent to pair): the agent waits at its next decision point.
+     * Let it drive (pair to agent): a decision it is waiting on is handed back, and recorded as the agent's. The switch is recorded
+     * in the run's timeline as something the user said, with its time.
+     * @param {string} id @param {"pair"|"agent"} mode
+     */
+    setMode(id, mode) {
+      const record = active.get(id);
+      if (!record) return { ok: false, status: 404, error: "no agent is running for this run" };
+      if (!MODES.includes(mode)) return { ok: false, status: 400, error: `unknown mode ${JSON.stringify(mode)}` };
+      if (record.mode === mode) return { ok: true, status: 200, mode, changed: false };
+      const from = record.mode;
+      record.mode = mode;
+      record.announceMode?.(from, mode);
+      const handedBack = mode === "agent" ? record.live?.waitingDecision()?.id : undefined;
+      if (handedBack) record.live?.handBack();
+      return { ok: true, status: 200, mode, changed: true, handedBack: handedBack ?? null };
+    },
     worktreeRoot,
     evidenceDir,
     /**
@@ -1644,6 +1838,17 @@ export function createAgentManager(options) {
 
 /**
  * @typedef {{
+ *   mode: () => "pair" | "agent",
+ *   wait: (point: { id: string, decision: import("./decision.js").Decision }) => void,
+ *   decided: (point: { id: string, decision: import("./decision.js").Decision, by: "you" | "agent", mode: "pair" | "agent", choice: import("./decision.js").DecisionOption | null, text: string }) => void,
+ * }} LiveDecisions
+ */
+
+/**
+ * @typedef {{
+ *   waitingDecision: () => null | { id: string, decision: import("./decision.js").Decision },
+ *   answerDecision: (answer: { choice?: string, text?: string }) => { ok: boolean, reason?: string },
+ *   handBack: () => { ok: boolean, reason?: string },
  *   open: () => boolean, started: () => boolean, start: (first: string, failed: (error: Error) => void) => void,
  *   send: (message: { id: string, text: string, onAnswered?: (reply: string) => void, onUntaken?: () => void }) => Promise<{ ok: boolean, reason?: string }>,
  *   observe: (parsed: any) => void, close: () => void, finish: () => void, planning: () => boolean, holding: () => boolean,
@@ -1659,23 +1864,38 @@ export function createAgentManager(options) {
  * With `planning`, the first turn is the plan and the run is not over when it ends. The turn's end does not close stdin: the
  * plan is read from what the agent said in it, and the edit turn (`planning.edit(plan)`) is written next, before any message
  * the user sent in the meantime. Those messages wait, in the order they were sent, for the edit turn to be written.
- * @param {{ child: any, kind: "claude"|"codex", graceMs: number, planning?: null | { edit: (plan: ReturnType<typeof parsePlan>) => string, cwd?: string } }} options
+ *
+ * With `decisions`, the run has decision points (see decision.js). In Pair mode a plan with two or more options, or a decision block
+ * that ends a turn, stops the run's next turn from being written: stdin stays open and messages sent meanwhile are held, exactly as
+ * during the planning turn, and go out after the answer turn. In Agent mode the agent decides for itself and the next turn is
+ * written at once. Who decided is reported through `decisions`, never inferred later.
+ * @param {{ child: any, kind: "claude"|"codex", graceMs: number, planning?: null | { edit: (plan: ReturnType<typeof parsePlan>) => string, cwd?: string }, decisions?: null | LiveDecisions }} options
  * @returns {LiveInput}
  */
-function createLiveInput({ child, kind, graceMs, planning = null }) {
+function createLiveInput({ child, kind, graceMs, planning = null, decisions = null }) {
   let isOpen = true;
   let inPlanning = planning !== null;
   /** What the agent said in the planning turn, whole messages in order. @type {string[]} */
   const planned = [];
+  /** What the agent said in the turn that is running now (after the planning turn), for a decision block. @type {string[]} */
+  let said = [];
   /** @type {() => void} */
   let release = () => {};
-  /** Settles when the edit turn is written, or the run is over: messages sent in the planning turn wait for it. */
-  const planGate = inPlanning ? new Promise((resolve) => (release = () => resolve(undefined))) : Promise.resolve();
+  /** Settles when the edit turn is written, a decision is answered, or the run is over: messages sent meanwhile wait for it. */
+  let gate = inPlanning ? new Promise((resolve) => (release = () => resolve(undefined))) : Promise.resolve();
   let holding = inPlanning;
+  /** The decision Pair mode is waiting on: the question, and what to write once it is answered. @type {null | { decision: import("./decision.js").Decision, id: string, next: string | null }} */
+  let pending = null;
+  let decided = 0;
   const endPlanning = () => {
     inPlanning = false;
     holding = false;
     release();
+  };
+  /** Hold messages until the next turn is written. */
+  const hold = () => {
+    holding = true;
+    gate = new Promise((resolve) => (release = () => resolve(undefined)));
   };
   let begun = false;
   /** @type {any} */
@@ -1692,6 +1912,7 @@ function createLiveInput({ child, kind, graceMs, planning = null }) {
     clearTimeout(grace);
     if (!isOpen) return;
     isOpen = false;
+    pending = null;
     endPlanning();
     settleAll("The agent's input is closed");
     try {
@@ -1727,9 +1948,98 @@ function createLiveInput({ child, kind, graceMs, planning = null }) {
     }
   };
   const waiting = () => [...entries.values()].some((entry) => entry.state === "written");
+  /** The line that starts the next turn. @param {string} text */
+  const turnLine = (text) =>
+    kind === "claude"
+      ? JSON.stringify({
+          type: "user",
+          message: { role: "user", content: [{ type: "text", text }] },
+          parent_tool_use_id: null,
+          session_id: "",
+          uuid: crypto.randomUUID(),
+        })
+      : JSON.stringify({ type: "turn", input: [{ type: "text", text }] });
+  /** Write the next turn. Messages that waited for it follow it, in the order they were sent. @param {string} text */
+  const writeTurn = (text) => {
+    inPlanning = false;
+    said = [];
+    child.stdin.write(turnLine(text) + "\n", (/** @type {Error|null|undefined} */ error) => {
+      // A write that failed ends the run's input; the messages that waited stay for the next attempt.
+      if (error) close();
+      holding = false;
+      release();
+    });
+  };
+  /**
+   * A decision point was reached. Agent mode: the agent decides for itself and the run goes on (the recommended option is
+   * recorded as the agent's choice; none if it named none). Pair mode: nothing is written, so the agent waits, until `resolve`.
+   * @param {import("./decision.js").Decision} decision
+   * @param {string | null} next what to write once it is settled: the edit turn for a plan, null for a block
+   */
+  const reach = (decision, next) => {
+    if (!decisions) return;
+    decided += 1;
+    const id = "d" + decided;
+    if (decisions.mode() === "agent") {
+      const choice = recommendedOption(decision);
+      decisions.decided({ id, decision, by: "agent", mode: "agent", choice, text: "" });
+      return writeTurn(next === null ? HAND_BACK : next);
+    }
+    pending = { decision, id, next };
+    hold();
+    decisions.wait({ id, decision });
+  };
+  /**
+   * Settle the decision Pair is waiting on and write the turn that follows it.
+   * @param {"you" | "agent"} by @param {{ choice?: string, text?: string }} [answer]
+   * @returns {{ ok: boolean, reason?: string }}
+   */
+  const resolve = (by, { choice = "", text = "" } = {}) => {
+    if (!pending || !isOpen || !decisions) return { ok: false, reason: "No decision is waiting" };
+    const { decision, id, next } = pending;
+    const picked = choice ? optionFor(decision, choice) : null;
+    if (by === "you") {
+      if (choice && !picked) return { ok: false, reason: "That is not one of the options" };
+      if (!picked && !text.trim()) return { ok: false, reason: "Choose an option or write an answer" };
+      if (text.length > ANSWER_MAX) return { ok: false, reason: `Keep the answer under ${ANSWER_MAX} characters` };
+    }
+    pending = null;
+    if (by === "agent") {
+      const own = recommendedOption(decision);
+      decisions.decided({ id, decision, by, mode: "agent", choice: own, text: "" });
+      writeTurn((next ? next + "\n\n" : "") + HAND_BACK);
+    } else {
+      const note = text.trim();
+      decisions.decided({ id, decision, by, mode: "pair", choice: picked, text: note });
+      writeTurn((next ? next + "\n\n" : "") + answerText(decision, { choice: picked, text: note }));
+    }
+    return { ok: true };
+  };
+  /** The decision block the turn that just ended asked, if it is one that can be asked. */
+  const decisionBlock = () => {
+    if (!decisions || decided >= DECISIONS_MAX) return null;
+    for (const text of said) {
+      const found = parseDecision(text);
+      if (isDecisionPoint(found)) return found;
+    }
+    return null;
+  };
+  /** The turn ended with no more to say: a decision block ends it in a decision point, anything else ends the run's input. */
+  const turnEnded = () => {
+    const block = decisionBlock();
+    if (block) return reach(block, null);
+    // A message written after the agent finished starts a turn of its own; wait for it, but not for ever.
+    if (!waiting()) close();
+    else {
+      clearTimeout(grace);
+      grace = setTimeout(close, graceMs);
+      grace.unref?.();
+    }
+  };
   /**
    * The planning turn ended. Read the plan from what the agent said, then write the edit turn: the next message, ahead of any
-   * the user queued. A failed planning turn is the run's error and ends it. @param {boolean} failed
+   * the user queued. A failed planning turn is the run's error and ends it. A plan with two or more options is a decision
+   * point: in Pair mode the edit turn waits for the user's choice. @param {boolean} failed
    */
   const editTurn = (failed) => {
     if (failed || !isOpen || !planning) return close();
@@ -1740,29 +2050,21 @@ function createLiveInput({ child, kind, graceMs, planning = null }) {
       if (plan) break;
     }
     const text = planning.edit(plan);
-    const line =
-      kind === "claude"
-        ? JSON.stringify({
-            type: "user",
-            message: { role: "user", content: [{ type: "text", text }] },
-            parent_tool_use_id: null,
-            session_id: "",
-            uuid: crypto.randomUUID(),
-          })
-        : JSON.stringify({ type: "turn", input: [{ type: "text", text }] });
-    inPlanning = false;
-    child.stdin.write(line + "\n", (/** @type {Error|null|undefined} */ error) => {
-      // A write that failed ends the run's input; the messages that waited stay for the next attempt.
-      if (error) close();
-      holding = false;
-      release();
-    });
+    const point = decisions && decided < DECISIONS_MAX ? planDecision(plan) : null;
+    if (point) {
+      inPlanning = false;
+      return reach(point, text);
+    }
+    writeTurn(text);
   };
   return {
     open: () => isOpen,
     planning: () => inPlanning,
     // True until the edit turn is written (or the run's input is closed): messages sent in the meantime are held.
     holding: () => holding,
+    waitingDecision: () => (pending ? { id: pending.id, decision: pending.decision } : null),
+    answerDecision: (/** @type {{ choice?: string, text?: string }} */ answer) => resolve("you", answer),
+    handBack: () => resolve("agent"),
     started: () => begun,
     start(first, failed) {
       begun = true;
@@ -1771,7 +2073,7 @@ function createLiveInput({ child, kind, graceMs, planning = null }) {
     },
     send(message) {
       const result = queue
-        .then(() => planGate)
+        .then(() => gate)
         .then(
           () =>
             /** @type {Promise<{ ok: boolean, reason?: string }>} */ (
@@ -1825,15 +2127,11 @@ function createLiveInput({ child, kind, graceMs, planning = null }) {
           // The first thing the agent says after it took a message is the reply to it.
           if (text) for (const entry of entries.values()) if (entry.state === "taken") answer(entry, text);
           if (text && inPlanning) planned.push(text);
+          else if (text) said.push(text);
         } else if (parsed.type === "result") {
           if (inPlanning) return editTurn(Boolean(parsed.is_error) || (Boolean(parsed.subtype) && parsed.subtype !== "success"));
-          // A message written after the agent finished starts a turn of its own; wait for it, but not for ever.
-          if (!waiting()) close();
-          else {
-            clearTimeout(grace);
-            grace = setTimeout(close, graceMs);
-            grace.unref?.();
-          }
+          if (parsed.is_error || (parsed.subtype && parsed.subtype !== "success")) said = [];
+          turnEnded();
         }
         return;
       }
@@ -1848,11 +2146,16 @@ function createLiveInput({ child, kind, graceMs, planning = null }) {
       } else if (parsed.item?.type === "agent_message" && parsed.type === "item.started") {
         for (const entry of entries.values()) if (entry.state === "taken" && !entry.item) entry.item = parsed.item.id;
       } else if (parsed.item?.type === "agent_message" && parsed.type === "item.completed") {
-        if (inPlanning && String(parsed.item.text ?? "").trim()) planned.push(String(parsed.item.text));
-        for (const entry of entries.values())
-          if (entry.state === "taken" && entry.item === parsed.item.id && String(parsed.item.text ?? "").trim()) answer(entry, String(parsed.item.text).trim());
+        const said_ = String(parsed.item.text ?? "").trim();
+        if (inPlanning && said_) planned.push(String(parsed.item.text));
+        else if (said_) said.push(String(parsed.item.text));
+        for (const entry of entries.values()) if (entry.state === "taken" && entry.item === parsed.item.id && said_) answer(entry, said_);
       } else if (parsed.type === "turn.completed" && inPlanning) editTurn(false);
-      else if (parsed.type === "turn.completed" || parsed.type === "turn.failed") close();
+      else if (parsed.type === "turn.completed" && !pending) {
+        const block = decisionBlock();
+        if (block) reach(block, null);
+        else close();
+      } else if (parsed.type === "turn.completed" || parsed.type === "turn.failed") close();
     },
     close,
     finish,

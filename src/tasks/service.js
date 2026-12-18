@@ -3,6 +3,7 @@ import { handoffMode } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 
 import { AGENTS, AGENT_NAMES, READ_ONLY_AGENTS } from "../agents.js";
+import { MODES } from "../decision.js";
 import { runPipeline } from "../pipeline.js";
 import { publishDraft, readPrState } from "./draft-pr.js";
 import { startWorkspace } from "./task-base.js";
@@ -181,7 +182,10 @@ export function createTaskService(options) {
         });
         if (startCodex && finished.task.state === "ready") {
           try {
-            await launch({ taskId: body.taskId, version: finished.task.version, mutationId: "launch-" + id, agent: "codex", decisionMode: "ask" }, true);
+            await launch(
+              { taskId: body.taskId, version: finished.task.version, mutationId: "launch-" + id, agent: "codex", decisionMode: "ask", mode: body.mode },
+              true,
+            );
           } catch (error) {
             await call("composerLaunchFailed", {
               taskId: body.taskId,
@@ -213,6 +217,10 @@ export function createTaskService(options) {
     const decisionMode = body.decisionMode;
     if (decisionMode !== undefined && !["ask", "delegate", "decision-first"].includes(decisionMode))
       throw Object.assign(new Error("Unknown decision mode"), { status: 400 });
+    // Who decides at a decision point during the run: Pair waits for the user, Agent decides for itself (the default).
+    // This is separate from decisionMode above, which is about what the agent does before it edits, across attempts.
+    const mode = body.mode ?? "agent";
+    if (!MODES.includes(mode)) throw Object.assign(new Error("Unknown mode: choose pair or agent"), { status: 400 });
     const readOnly = decisionMode === "decision-first";
     if (readOnly && !READ_ONLY_AGENTS.includes(agent))
       throw Object.assign(new Error("Choose Codex or GitHub Copilot for a read-only decision."), { status: 400 });
@@ -229,6 +237,7 @@ export function createTaskService(options) {
         agent,
         context,
         decisionMode,
+        mode,
         ...(fromComposer && { fromComposer: true }),
         ...(question && { decisionRunId: answer.runId }),
       },
@@ -268,6 +277,7 @@ export function createTaskService(options) {
           .filter(Boolean)
           .join("\n\n"),
         source: "task",
+        mode,
         readOnly,
         agent,
         picked: context?.pick?.agent,
@@ -307,6 +317,15 @@ export function createTaskService(options) {
     const outcome = options.agents()?.cancel(current.id);
     if (!outcome?.ok) throw Object.assign(new Error(outcome?.error ?? "Agent launching is disabled"), { status: outcome?.status ?? 403 });
     return { ...detail, cancellationRequested: true };
+  }
+
+  /** The task's running execution attempt, or a 409. @param {string} taskId */
+  async function runningExecution(taskId) {
+    const detail = await call("getTask", { taskId });
+    const current = detail.runs.at(-1);
+    if (!current || current.purpose !== "execution" || !["queued", "running"].includes(current.status))
+      throw Object.assign(new Error("There is no running coding agent for this task."), { status: 409 });
+    return current;
   }
 
   /** @type {Set<string>} */
@@ -412,7 +431,10 @@ export function createTaskService(options) {
         open: Boolean(running && manager?.takesMessages?.(current.id)),
         // The agent is still writing its plan; a message sent now waits for the edit turn.
         ...(running && manager?.planning?.(current.id) ? { planning: true } : {}),
+        // The run is waiting for the user's answer to a decision; a message sent now is held and goes out after the answer.
+        ...(running && manager?.waitingDecision?.(current.id) ? { waitingDecision: true } : {}),
       },
+      ...(running && manager?.modeOf?.(current.id) ? { runMode: manager.modeOf(current.id) } : {}),
     };
   }
 
@@ -474,7 +496,7 @@ export function createTaskService(options) {
       const saved = await call("getTask", { taskId });
       if (saved.runs.length || saved.task.version !== created.task.version) return saved;
       try {
-        return await prepare({ taskId, version: created.task.version, mutationId: `initial-${taskId}` }, body.startCodex === true);
+        return await prepare({ taskId, version: created.task.version, mutationId: `initial-${taskId}`, mode: body.mode }, body.startCodex === true);
       } catch (problem) {
         return { ...(await call("getTask", { taskId })), preparationError: String(/** @type {Error} */ (problem).message) };
       }
@@ -512,7 +534,10 @@ export function createTaskService(options) {
       const current = await call("getTask", body);
       if (current.task.version !== saved.task.version) return current;
       try {
-        return await prepare({ taskId: body.taskId, version: saved.task.version, mutationId: "follow-" + body.taskId + "-" + saved.task.version }, true);
+        return await prepare(
+          { taskId: body.taskId, version: saved.task.version, mutationId: "follow-" + body.taskId + "-" + saved.task.version, mode: body.mode },
+          true,
+        );
       } catch (error) {
         return { ...(await call("getTask", body)), preparationError: String(/** @type {Error} */ (error).message ?? error) };
       }
@@ -569,7 +594,7 @@ export function createTaskService(options) {
       };
       // The agent is writing its plan first (a turn of its own that can take minutes): the message is saved now and goes to
       // the agent with the edit turn. Delivery finishes in the background, and shutdown waits for it like the answers.
-      if (manager.planning?.(message.runId) === true) {
+      if (manager.planning?.(message.runId) === true || manager.waitingDecision?.(message.runId)) {
         const job = finish()
           .catch((/** @type {any} */ error) => {
             failure = String(error.message ?? error);
@@ -585,6 +610,29 @@ export function createTaskService(options) {
         ...(await call("steering", { taskId: body.taskId })),
         steeringDelivery: withDelivery(await call("getTask", { taskId: body.taskId })).steeringDelivery,
       };
+    },
+    /**
+     * The user answers the decision a Pair-mode run is waiting on. Only the user's own request does this: nothing the agent or a
+     * page wrote can answer for them, and the answer is recorded as "you said".
+     * @param {any} body `{ taskId, decisionId?, choice?, text? }`
+     */
+    async answerDecision(body) {
+      const current = await runningExecution(body.taskId);
+      const outcome = options
+        .agents()
+        ?.answerDecision(current.id, { decisionId: body.decisionId, choice: body.choice, text: typeof body.text === "string" ? body.text : "" });
+      if (!outcome?.ok) throw Object.assign(new Error(outcome?.error ?? "Agent launching is disabled"), { status: outcome?.status ?? 403 });
+      return { answered: true, ...(await taskDetail({ taskId: body.taskId })) };
+    },
+    /**
+     * Switch a running task between Pair and Agent: Take the wheel, or Let it drive. Recorded in the run's stage log.
+     * @param {any} body `{ taskId, mode }`
+     */
+    async setMode(body) {
+      const current = await runningExecution(body.taskId);
+      const outcome = options.agents()?.setMode(current.id, body.mode);
+      if (!outcome?.ok) throw Object.assign(new Error(outcome?.error ?? "Agent launching is disabled"), { status: outcome?.status ?? 403 });
+      return { mode: outcome.mode, changed: outcome.changed, handedBack: outcome.handedBack ?? null, ...(await taskDetail({ taskId: body.taskId })) };
     },
     online: () => online,
     async settings(/** @type {any} */ values = undefined) {

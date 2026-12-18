@@ -774,9 +774,13 @@ const methods = {
             phase === "done" && attemptInput.decisionMode && String(stage.data.result ?? "").match(/(?:^|\n)(Decision needed: [^\n]+)\s*$/i)?.[1];
           const question = decision
             ? decision.slice("Decision needed: ".length)
-            : phase === "done" && attemptInput.decisionMode === "decision-first"
-              ? "Which behaviour should the implementation use?"
-              : null;
+            : // A Pair-mode run that stopped because nobody answered its decision: the same "Decision needed" state, so the user's
+              // answer starts a new attempt that carries it.
+              typeof stage.data.waitingDecision === "string" && stage.data.waitingDecision
+              ? stage.data.waitingDecision.slice(0, 1000)
+              : phase === "done" && attemptInput.decisionMode === "decision-first"
+                ? "Which behaviour should the implementation use?"
+                : null;
           if (input.attemptDiff) db.prepare("INSERT INTO attempt_diffs VALUES (?, ?)").run(run.id, JSON.stringify(input.attemptDiff));
           const outcome = question ? { ...stage.data, decisionQuestion: question } : stage.data;
           db.prepare("UPDATE runs SET status=?, outcome=?, ended_at=? WHERE id=?").run(status, JSON.stringify(outcome), now(), run.id);

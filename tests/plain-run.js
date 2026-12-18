@@ -76,7 +76,7 @@ export const PREDICTED = {
  * A Canvas server over a throwaway repository holding one task whose Claude Code run recorded `steps`, as the browser sees it.
  * @param {any[]} steps @param {{ result?: string }} [options]
  */
-export async function seedPlainRun(steps, { result = "ok", running = false, agentManager = null } = {}) {
+export async function seedPlainRun(steps, { result = "ok", running = false, agentManager = null, start = {}, phase = "done" } = {}) {
   const repo = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-plain-"));
   const git = (/** @type {string[]} */ ...args) =>
     execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd: repo });
@@ -114,10 +114,11 @@ export async function seedPlainRun(steps, { result = "ok", running = false, agen
   });
   const base = { agent: "claude", label: "Claude Code", worktree: repo, workspaceId: "run_ctx", branch: "canvas/run_exec" };
   let n = 0;
-  if (running)
+  // A run that ended is still given its start event when `start` says how it began (its mode, for one).
+  if (running || Object.keys(start).length)
     await server.tasks.call("recordStage", {
       eventId: "s" + ++n,
-      stage: stageEvent({ id: "run_exec", stage: "agent", kind: "model", source: "task", data: maskDeep({ ...base, phase: "running" }) }),
+      stage: stageEvent({ id: "run_exec", stage: "agent", kind: "model", source: "task", data: maskDeep({ ...base, phase: "running", ...start }) }),
     });
   for (const step of steps)
     await server.tasks.call("recordStage", {
@@ -127,7 +128,13 @@ export async function seedPlainRun(steps, { result = "ok", running = false, agen
   if (!running)
     await server.tasks.call("recordStage", {
       eventId: "s" + ++n,
-      stage: stageEvent({ id: "run_exec", stage: "agent", kind: "model", source: "task", data: maskDeep({ ...base, phase: "done", result }) }),
+      stage: stageEvent({
+        id: "run_exec",
+        stage: "agent",
+        kind: "model",
+        source: "task",
+        data: maskDeep({ ...base, phase, result, ...(phase === "failed" ? { error: result } : {}) }),
+      }),
     });
   return {
     server,

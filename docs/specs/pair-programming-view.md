@@ -33,7 +33,7 @@ Rules for the plain reading:
 - **Anyone can steer in their own words.** A message in **Plain** ("don't charge them at all") goes to the agent like any other, anchored to the plain line it answers. The agent replies in plain words in **Plain** and technically in **Code**.
 - **No jargon by default in Plain.** No file paths, function names or diff markers unless the user opens the code.
 
-The agent writes its plain lines as `plain problem: …`, `| plain: …` on an option and on an edit declaration (`path:line — reason | plain: …`), and a closing `plain:` line; `docs/reference.md` has the form. **Plain** defaults to **Code** until the open question below is settled. Decision questions in plain words wait for step 7, because there are no decision points before it.
+The agent writes its plain lines as `plain problem: …`, `| plain: …` on an option and on an edit declaration (`path:line — reason | plain: …`), and a closing `plain:` line; `docs/reference.md` has the form. **Plain** defaults to **Code** until the open question below is settled. Decision questions in plain words are built with step 7 (decision points exist from there).
 
 The same rules apply to speech: **Listen** reads the plain line in **Plain** and the technical reason in **Code**.
 
@@ -206,7 +206,7 @@ A reason's "checked" marker only counts _tool ran_ and _test checked_ evidence. 
 4. **Live delivery for Claude Code and Codex.** Keep stdin open for the run and deliver messages as they are sent, behind the cross-site guard, with delivery states. Confirm each CLI's behaviour first.
 5. **Understand and Plan phases.** Ask agents for a short problem statement and a plan block before editing, and compare the plan's files with Solumbe's.
 6. **Plain reading.** Ask agents for a plain line beside each technical one, add the **Plain** and **Code** switch, and plain decision questions. It depends on the phases from step 5.
-7. **Agent mode.** Per-task mode at launch, switching during the run, _agent decided_ labels, blocked steps and the finish notification. It depends on decision points from step 5.
+7. **Agent mode.** _Built._ Per-task mode at launch, switching during the run, _agent decided_ labels, blocked steps and the finish notification. It depends on decision points from step 5. Built with the user's decisions: a new task starts in Agent, and a Pair decision waits 15 minutes. Not built: replay pausing at decision points, and a control to grant a blocked permission and resume (a blocked step is recorded and named). See "Agent and Pair modes" in `docs/reference.md`.
 
 Each step ships on its own and is useful without the next.
 
@@ -232,8 +232,8 @@ Each step ships on its own and is useful without the next.
 ## Open questions
 
 - Should a steer interrupt the agent's current tool call, or wait until it finishes? Interrupting is closer to pairing, but can leave a half-written file.
-- How long should a decision point wait before stopping the run, and should that be per task?
-- Which mode should a new task start in: always Pair, the last mode used in the repository, or a setting?
+- ~~How long should a decision point wait before stopping the run, and should that be per task?~~ Decided: **15 minutes**, a manager option (`waitLimitMs`), not per task. On timeout the run stops as "Stopped: waiting for your decision" and a later answer starts a new attempt that carries the decision. The run timeout counts agent time only and is paused during a wait.
+- ~~Which mode should a new task start in: always Pair, the last mode used in the repository, or a setting?~~ Decided: **Agent**, today's behaviour. The mode select defaults to Agent and remembers your last pick on this machine, so after you choose Pair it stays Pair until you change it.
 - Should **Plain** be the default for someone who has never opened the code view?
 - Should Agent mode be offered for an agent whose sign-in or install is not ready on the agent status page?
 - Should presentation mode be automatic when the screen is being shared, where the OS can tell?
