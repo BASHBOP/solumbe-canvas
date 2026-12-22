@@ -57,6 +57,8 @@ test("a Pair decision is asked in Code and in Plain, answered through the page, 
   });
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
+  // The timeline is behind Details, which this test reads.
+  await page.addInitScript(() => globalThis.localStorage.setItem("canvas:flow-details", "1"));
   const problems = [];
   page.on("pageerror", (error) => problems.push("pageerror: " + error.message));
   page.on("console", (message) => message.type() === "error" && problems.push("console: " + message.text()));
@@ -113,6 +115,7 @@ test("a Pair decision is asked in Code and in Plain, answered through the page, 
 });
 
 test("an Agent-mode decision shows agent decided with Undo, and no question to answer", { skip }, async (t) => {
+  const modes = [];
   const seeded = await seedPlainRun([...readSteps, planMessage(), decidedStep("agent", "agent")], {
     running: true,
     start: { ...START, mode: "agent" },
@@ -125,6 +128,10 @@ test("an Agent-mode decision shows agent decided with Undo, and no question to a
       stopAll() {},
       worktree: () => seeded.repo,
       modeOf: () => ({ mode: "agent", decisionPoints: true }),
+      setMode: (_id, mode) => {
+        modes.push(mode);
+        return { ok: true, status: 200, mode, changed: true };
+      },
     },
   });
   const browser = await chromium.launch({ channel: "chrome" });
@@ -134,6 +141,8 @@ test("an Agent-mode decision shows agent decided with Undo, and no question to a
   });
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
+  // The timeline is behind Details, which this test reads.
+  await page.addInitScript(() => globalThis.localStorage.setItem("canvas:flow-details", "1"));
   const problems = [];
   page.on("pageerror", (error) => problems.push(error.message));
   page.on("response", (response) => response.status() >= 500 && problems.push(`${response.status()} ${response.url()}`));
@@ -144,7 +153,16 @@ test("an Agent-mode decision shows agent decided with Undo, and no question to a
   assert.match(await entry.innerText(), /Agent mode/);
   assert.equal(await page.locator(".decision-question").count(), 0);
   assert.equal(await entry.locator(".decision-undo").count(), 1);
-  assert.match(await page.locator("#phases .decision-mode-switch").innerText(), /Take the wheel/);
+  // The switch is in view with Details closed, and there is only one.
+  await page.locator("#task-flow-details > summary").click();
+  assert.equal(await page.locator("#phases").isVisible(), false);
+  const toggle = page.locator(".decision-mode-switch");
+  assert.equal(await toggle.count(), 1);
+  assert.ok(await toggle.isVisible(), "the switch does not need Details");
+  assert.match(await page.locator("#task-drive").innerText(), /Agent mode\s*Take the wheel/);
+  await toggle.click();
+  await page.waitForFunction(() => globalThis.document.querySelector("#task-drive .decision-mode-switch:not([disabled])"));
+  assert.deepEqual(modes, ["pair"]);
   assert.deepEqual(problems, []);
   void planQuestion;
 });

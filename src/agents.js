@@ -387,14 +387,26 @@ export function buildAgentPrompt({
 /**
  * Command line for one agent. Exported so the tests can hold it still.
  * @param {AgentName} agent
- * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null, resume?: string|null, imagePaths?: string[], readOnly?: boolean, streamInput?: boolean, replayUser?: boolean, flavor?: "grok" | "cursor-agent" }} input
+ * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null, resume?: string|null, imagePaths?: string[], readOnly?: boolean, streamInput?: boolean, replayUser?: boolean, flavor?: "grok" | "cursor-agent", siblings?: string[] }} input
  *   mcpConfig: the `--mcp-config` JSON that hands Claude the solumbe server (see solumbeMcpConfig)
  *   resume: a Claude Code session id to fork; the original session is never written to
  * @returns {string[]}
  */
 export function agentArgs(
   agent,
-  { prompt, model, cwd, mcpConfig = null, resume = null, imagePaths = [], readOnly = false, streamInput = false, replayUser = false, flavor = "cursor-agent" },
+  {
+    prompt,
+    model,
+    cwd,
+    mcpConfig = null,
+    resume = null,
+    imagePaths = [],
+    readOnly = false,
+    streamInput = false,
+    replayUser = false,
+    flavor = "cursor-agent",
+    siblings = [],
+  },
 ) {
   if (agent === "copilot") {
     // Edits and the same read-only git and project checks Claude gets; no other shell.
@@ -451,13 +463,19 @@ export function agentArgs(
       "--include-partial-messages",
       // Echoes each user message back with its own uuid once the model takes it, which is how a live message is known to have arrived.
       ...(replayUser ? ["--replay-user-messages"] : []),
+      // The workspace's other projects, to read. --add-dir alone would let them be edited too.
+      ...siblings.flatMap((folder) => ["--add-dir", folder]),
       // Edits are allowed (the worktree is disposable); shell commands are not,
       // apart from read-only git and the project's own checks. A read-only run loses the edit tools too.
       "--permission-mode",
       readOnly ? "default" : "acceptEdits",
-      ...(readOnly ? ["--disallowedTools", "Edit", "Write", "MultiEdit", "NotebookEdit"] : []),
+      ...(readOnly || siblings.length ? ["--disallowedTools"] : []),
+      ...(readOnly ? ["Edit", "Write", "MultiEdit", "NotebookEdit"] : siblings.flatMap((folder) => [`Edit(/${folder}/**)`, `Write(/${folder}/**)`])),
       "--allowedTools",
       ...ALLOWED_CHECKS.map((command) => `Bash(${command}:*)`),
+      ...siblings.flatMap((folder) =>
+        ALLOWED_CHECKS.filter((command) => command.startsWith("git ")).map((command) => `Bash(git -C ${folder} ${command.slice(4)}:*)`),
+      ),
       ...(mcpConfig ? ["mcp__solumbe"] : []),
       // User settings carry the hooks that re-pin this canvas to whatever
       // directory a session opens in. Inside the child that would kill the
@@ -1068,6 +1086,7 @@ export function linkDependencies(repo, worktree) {
  *   mcpConfig?: (agent?: AgentName) => string|null,
  *   cursorFlavor?: (bin: string) => "grok" | "cursor-agent",
  *   linkDeps?: (repo: string, worktree: string) => number,
+ *   siblings?: () => string[],
  * }} options
  */
 export function createAgentManager(options) {
@@ -1254,6 +1273,8 @@ export function createAgentManager(options) {
       readOnly: input.readOnly === true,
       planningTurn,
     });
+    const siblings = agent === "claude" ? (options.siblings?.() ?? []) : [];
+    if (siblings.length) prompt += "\n\nOther projects in this workspace, to read and not to change (use git -C <folder> for git):\n" + siblings.join("\n");
     const images = input.images ?? [];
     const hasReferences = Boolean(input.references?.length);
     if (images.length || hasReferences)
@@ -1328,6 +1349,7 @@ export function createAgentManager(options) {
         replayUser: claudeLive,
         readOnly,
         flavor,
+        siblings,
       });
       child = spawnImpl(
         codexLive ? process.execPath : bin,

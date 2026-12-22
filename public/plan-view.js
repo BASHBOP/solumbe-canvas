@@ -121,19 +121,22 @@ function planPhase(model) {
   return { summary, rows };
 }
 
+/** One file by name, or a count that opens the list: many files make one line, not many. @param {string[]} files */
+const fileWords = (files) => (files.length === 1 ? [el("code", null, shown(files[0]) ?? "")] : [folded(plural(files.length, "file"), files)]);
+
 /** Where Solumbe's own view and the agent's plan or edits disagree. All of it is Solumbe inferred. @param {ReturnType<typeof buildPhases>} model */
 function comparisonRows(model) {
   const comparison = model.comparison;
   if (comparison.state === "unrecorded") return [gap("Solumbe has no recorded prediction for this run, so the plan's files were not compared with Solumbe's.")];
   if (!comparison.planned) return [];
   const rows = [];
-  for (const file of comparison.plannedNotPredicted) {
-    const row = item("Solumbe inferred", "The plan names ", el("code", null, shown(file) ?? ""), ", which Solumbe did not rank.");
+  if (comparison.plannedNotPredicted.length) {
+    const row = item("Solumbe inferred", "The plan names ", ...fileWords(comparison.plannedNotPredicted), ", which Solumbe did not rank.");
     row.dataset.disagreement = "plan-not-predicted";
     rows.push(row);
   }
-  for (const file of comparison.predictedNotPlanned) {
-    const row = item("Solumbe inferred", "Solumbe ranked ", el("code", null, shown(file) ?? ""), ", which the plan does not name.");
+  if (comparison.predictedNotPlanned.length) {
+    const row = item("Solumbe inferred", "Solumbe ranked ", ...fileWords(comparison.predictedNotPlanned), ", which the plan does not name.");
     row.dataset.disagreement = "predicted-not-planned";
     rows.push(row);
   }
@@ -165,17 +168,15 @@ function typePhase(model) {
   if (!edited.length) return { summary: "", rows: [gap(model.type.planOnly ? PLAN_ONLY_NO_EDITS : "No edits have been recorded.")] };
   rows.push(item("tool ran", "Edited ", folded(plural(edited.length, "file"), edited)));
   const comparison = model.comparison;
-  if (comparison.state === "compared") {
-    for (const file of comparison.editedNeither) {
-      const row = item(
-        "Solumbe inferred",
-        "Edited ",
-        el("code", null, shown(file) ?? ""),
-        comparison.planned ? ", which neither Solumbe nor the plan named." : ", which Solumbe did not rank, and no plan named it.",
-      );
-      row.dataset.disagreement = "edited-neither";
-      rows.push(row);
-    }
+  if (comparison.state === "compared" && comparison.editedNeither.length) {
+    const row = item(
+      "Solumbe inferred",
+      "Edited ",
+      ...fileWords(comparison.editedNeither),
+      comparison.planned ? ", which neither Solumbe nor the plan named." : ", which Solumbe did not rank, and no plan named.",
+    );
+    row.dataset.disagreement = "edited-neither";
+    rows.push(row);
   }
   return { summary: plural(edited.length, "file") + " edited", rows };
 }
@@ -336,6 +337,15 @@ export function createPlanView({ post } = {}) {
     dock.hidden = !question;
     if (typing && same) field?.focus({ preventScroll: true });
   };
+  const driveBar = /** @type {HTMLElement} */ (document.getElementById("task-drive"));
+  /** @param {HTMLElement[] | null} parts */
+  const showDrive = (parts) => {
+    // A live run redraws often: the switch keeps the keyboard focus.
+    const focused = driveBar.contains(document.activeElement);
+    driveBar.replaceChildren(...(parts ?? []));
+    driveBar.hidden = !parts;
+    if (focused) driveBar.querySelector("button")?.focus({ preventScroll: true });
+  };
   const panel = /** @type {HTMLElement} */ (document.getElementById("phases"));
   const list = /** @type {HTMLElement} */ (document.getElementById("phases-list"));
   let key = "";
@@ -359,6 +369,7 @@ export function createPlanView({ post } = {}) {
       key = "";
       list.replaceChildren();
       showQuestion(null);
+      showDrive(null);
       return;
     }
     const model = buildPhases(run, { checks });
@@ -417,6 +428,7 @@ export function createPlanView({ post } = {}) {
         }),
     });
     showQuestion(decisions?.question ?? null);
+    showDrive(decisions?.drive ?? null);
     const order = ["understand", "plan", "type", "check"];
     const phases = [
       ["understand", "Understand", understand.summary, rowsFor("understand", understand.rows)],

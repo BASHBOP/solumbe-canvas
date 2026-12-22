@@ -8,6 +8,9 @@
 export const UI_FILE = /(^|\/)(public|app|pages|components|ui|views)\/|\.(css|scss|html|vue|svelte|tsx|jsx)$/;
 const SIDE = /(?:^|\/)evidence\/(before|after|new)\/(.+)\.(?:png|jpe?g|gif|webp)$/i;
 
+// Agents also name the two sides by suffix: evidence/home-before.png and evidence/home-after.png.
+const SUFFIX = /(?:^|\/)(evidence\/.+)[-_](before|after)\.(?:png|jpe?g|gif|webp)$/i;
+
 /** @param {string | undefined} file */
 export const isEvidencePath = (file) => /(?:^|\/)evidence\/.+\.(?:png|jpe?g|gif|webp)$/i.test(file ?? "");
 
@@ -41,6 +44,15 @@ export function taskScreens(runs, events = []) {
     for (const shot of shots.values()) {
       const [, side, key] = SIDE.exec(shot.path ?? "") ?? [];
       const saved = { runId: run.id, attempt: index + 1, name: shot.name, ...(shot.path ? { path: shot.path } : {}) };
+      const suffixed = side ? null : SUFFIX.exec(shot.path ?? "");
+      if (suffixed) {
+        const [, stem, which] = suffixed;
+        const id = `suffix:${stem.toLowerCase()}`;
+        const screen = found.get(id) ?? { key: id, title: title(stem.slice("evidence/".length)), kind: /** @type {const} */ ("single") };
+        screen[which.toLowerCase() === "before" ? "before" : "after"] = saved;
+        found.set(id, screen);
+        continue;
+      }
       if (!side) {
         const label = shot.path?.split("/").pop() ?? `Screenshot ${shot.name.slice(0, 2)}`;
         const id = `file:${shot.path ?? run.id + shot.name}`;
@@ -57,6 +69,12 @@ export function taskScreens(runs, events = []) {
   }
   const screens = [...found.values()];
   for (const screen of screens) {
+    // A suffix alone is not a side: without its partner the image stays on its own, under its file name.
+    if (screen.key.startsWith("suffix:")) {
+      if (screen.before && screen.after) screen.kind = "pair";
+      else screen.title = (screen.before ?? screen.after)?.path?.split("/").pop() ?? screen.title;
+      continue;
+    }
     if (screen.kind === "single") continue;
     if (screen.before && screen.after) screen.kind = "pair";
     else if (screen.before) screen.kind = "removed";

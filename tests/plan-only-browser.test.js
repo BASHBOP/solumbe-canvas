@@ -93,6 +93,8 @@ test(
       assert.equal(git(spawned[0].cwd, "status", "--porcelain").trim(), "", "nothing was edited");
       assert.equal(await page.locator("#edit-question-title").textContent(), "Plan ready");
       assert.match(await page.locator("#request-status").textContent(), /Plan ready · Waiting for your go-ahead/);
+      assert.equal(await page.locator("#phases").isVisible(), false, "the record is behind Details");
+      await page.getByRole("button", { name: "See the plan" }).click();
       assert.match(await page.locator("#request-view").innerText(), /Nothing blocks it/);
 
       // A comment is not a go-ahead: the agent plans again, still read-only, with the plan it showed.

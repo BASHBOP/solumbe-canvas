@@ -764,3 +764,15 @@ test("agent status is checked once, refreshed on request, counts a session key, 
     await canvas.close();
   }
 });
+
+test("harness messages from the prompt hook are not recorded as requests", async () => {
+  await withServer(async ({ url }) => {
+    const post = async (request) => {
+      const body = JSON.stringify({ request, source: "claude-code" });
+      return (await fetch(`${url}/ingest`, { method: "POST", headers: { "content-type": "application/json" }, body })).json();
+    };
+    assert.equal((await post('<agent-message from="a1">done</agent-message>')).ignored, true);
+    assert.equal((await post("<task-notification>\n<task-id>a1</task-id>")).ignored, true);
+    assert.equal((await post("fix the <agent-message> parser")).accepted, true);
+  });
+});

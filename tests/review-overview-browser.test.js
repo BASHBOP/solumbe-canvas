@@ -24,6 +24,14 @@ test(
         const tab = (name) => page.locator("#tab-" + name);
         if (width === 390) await tab("activity").click();
         const overview = page.getByRole("region", { name: "Review", exact: true });
+        // Five steps and the files first; the long record is closed until asked for.
+        const flow = page.getByRole("region", { name: "Task flow" });
+        await flow.waitFor();
+        assert.equal(await flow.locator(".flow-step").count(), 5);
+        assert.match(await flow.locator('[data-step="review"]').innerText(), /Your turn|Accepted/);
+        await flow.getByRole("button", { name: "Edited: gallery.css" }).waitFor();
+        assert.equal(await overview.isVisible(), false);
+        await page.locator("#task-flow-details > summary").click();
         await overview.waitFor();
         assert.deepEqual(await overview.locator("dt").allTextContents(), ["Changed", "Tested", "Next"]);
         assert.match(await overview.locator("#review-change").innerText(), /Agent.*uncropped photos/);

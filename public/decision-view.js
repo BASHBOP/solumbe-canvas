@@ -231,7 +231,7 @@ function entryRow(entry, plainMode, actions) {
   return columns(row);
 }
 
-/** The outlined control that switches mode, beside the badge. @param {any} decisions @param {DecisionActions} actions */
+/** The outlined control that switches mode. @param {any} decisions @param {DecisionActions} actions */
 function modeSwitch(decisions, actions) {
   const pair = decisions.mode === "pair";
   const toggle = el("button", "decision-mode-switch", pair ? "Let it drive" : "Take the wheel");
@@ -248,14 +248,16 @@ function modeSwitch(decisions, actions) {
 }
 
 /**
- * The Decisions block, or null when the run has nothing to say about modes. The open question, if any, is returned apart: it is
- * drawn above the message box, where it stays in view.
+ * The Decisions block, or null when the run has nothing to say about modes. Two parts are returned apart because they stay in
+ * view: the open question, drawn above the message box, and the mode with its switch, drawn under the flow (`drive`).
  * @param {ReturnType<typeof import("/plan-phases.js").buildPhases>} model @param {boolean} plainMode @param {DecisionActions} actions
  */
 export function decisionBlock(model, plainMode, actions) {
   const decisions = model.decisions;
   if (!decisions.mode && !decisions.timeline.length) return null;
   let question = null;
+  /** @type {HTMLElement[] | null} */
+  let drive = null;
   const block = el("li", "phase phase-decisions");
   block.dataset.phase = "decisions";
   const head = el("h3", "phase-head");
@@ -271,7 +273,7 @@ export function decisionBlock(model, plainMode, actions) {
       el("li", "phase-gap", "This agent has no decision points: it does not take a second turn, so it never waits for you and Pair and Agent behave the same."),
     );
   else if (actions.live && decisions.decisionPoints) {
-    head.append(" ", modeSwitch(decisions, actions));
+    drive = [el("span", "mode-badge", modeName(decisions.mode) + " mode"), modeSwitch(decisions, actions)];
   }
   if (!decisions.timeline.length && decisions.decisionPoints !== false)
     body.append(
@@ -288,10 +290,13 @@ export function decisionBlock(model, plainMode, actions) {
     if (entry.type === "decision" && entry.state === "waiting" && actions.live) question = questionCard(entry, plainMode, actions);
   }
   if (actions.error) {
-    const problem = el(question ? "p" : "li", "decision-error", actions.error);
+    // Beside what the user pressed where that is in view, not inside the closed record.
+    const problem = el(question ? "p" : drive ? "span" : "li", "decision-error", actions.error);
     problem.setAttribute("role", "alert");
-    (question ?? body).append(problem);
+    if (question) question.append(problem);
+    else if (drive) drive.push(problem);
+    else body.append(problem);
   }
   block.append(head, body);
-  return { block, question };
+  return { block, question, drive };
 }

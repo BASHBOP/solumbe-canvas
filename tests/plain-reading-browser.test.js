@@ -22,6 +22,8 @@ test(
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+    // The timeline is behind Details, which this test reads.
+    await page.addInitScript(() => globalThis.localStorage.setItem("canvas:flow-details", "1"));
     await page.goto(`${seeded.url}/?task=${seeded.task.id}`);
     await page.locator("#phases .plan-option, #phases .phase").first().waitFor();
     const pressed = (name) => page.locator(`#phases [data-reading-switch] button[data-reading="${name}"]`).getAttribute("aria-pressed");

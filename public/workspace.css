@@ -134,7 +134,7 @@ pre {
   overflow-wrap: anywhere;
 }
 kbd {
-  font: 11px var(--sans);
+  font: 12px var(--sans);
   border: 1px solid var(--border);
   border-radius: 3px;
   padding: 2px 4px;
@@ -206,7 +206,7 @@ kbd {
   border-left: 2px solid var(--border);
 }
 .conversation-message h3 {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   margin-bottom: 8px;
 }
@@ -482,11 +482,11 @@ summary {
 }
 .file-status {
   color: var(--muted);
-  font: 11px var(--mono);
+  font: 12px var(--mono);
 }
 .file-count {
   color: var(--muted);
-  font: 11px var(--mono);
+  font: 12px var(--mono);
   white-space: nowrap;
 }
 .context-block {
@@ -698,7 +698,7 @@ dialog::backdrop {
   overflow-wrap: anywhere;
 }
 .doc-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   display: block;
   margin-top: 4px;
@@ -711,7 +711,7 @@ dialog::backdrop {
 }
 .seg button,
 .doc-tools button {
-  font-size: 11px;
+  font-size: 12px;
   padding: 4px 8px;
   white-space: nowrap;
 }
@@ -858,7 +858,7 @@ dialog::backdrop {
 }
 .image-note {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   margin-top: 8px;
 }
 @media (max-width: 999px) and (prefers-reduced-motion: no-preference) {
@@ -914,7 +914,7 @@ dialog::backdrop {
   border-radius: 5px;
   background: var(--raised);
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 .verdict[data-tone="success"] {
@@ -959,7 +959,7 @@ dialog::backdrop {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
-  font-size: 11px;
+  font-size: 12px;
 }
 .check-metric strong {
   font-size: 23px;
@@ -1684,7 +1684,7 @@ button.primary:hover:not(:disabled) {
   margin: 0;
   min-width: 16px;
   padding: 0 4px;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--muted);
 }
 .badge {
@@ -1692,7 +1692,7 @@ button.primary:hover:not(:disabled) {
   border-radius: 999px;
   background: var(--selection);
   color: var(--accent);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1817,7 +1817,7 @@ button.primary:hover:not(:disabled) {
   padding: 0;
   list-style: none;
   color: var(--working);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .criterion-hints[hidden] {
   display: none;
@@ -2041,7 +2041,7 @@ button.primary:hover:not(:disabled) {
 .diff-ask {
   margin-inline: auto 0.5rem;
   padding: 0 0.45rem;
-  font: 11px/1.6 var(--sans);
+  font: 12px/1.6 var(--sans);
 }
 @media (hover: hover) {
   .d-row:not(:hover):not(:focus-within) .diff-ask {

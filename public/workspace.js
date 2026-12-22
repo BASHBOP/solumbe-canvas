@@ -2,7 +2,16 @@ import { requestsDraftPr } from "/pr-criterion.js";
 import { setupSpeech } from "/speech.js";
 import { createEditView } from "/edit-view.js";
 import { drawPipeline } from "/pipeline-wave.js";
-import { activityRunSummary, currentFailedCheck, failureMessage, checkEvidence, reportEvidence, reviewGuidance, stageTab } from "/task-evidence.js";
+import {
+  activityRunSummary,
+  currentFailedCheck,
+  criterionLinks,
+  failureMessage,
+  checkEvidence,
+  reportEvidence,
+  reviewGuidance,
+  stageTab,
+} from "/task-evidence.js";
 import { decodeReferenceText, fileFormat, byteLimit, fileLimit, handoffMode } from "/attachment-formats.js";
 import { api, el, pref } from "/dom.js";
 import { setPresentation, shown } from "/mask-view.js";
@@ -13,6 +22,7 @@ import { renderMarkdown } from "/markdown.js";
 import { createSteeringView } from "/steering-view.js";
 import { createPlanView } from "/plan-view.js";
 import { buildPhases, decisionLines } from "/plan-phases.js";
+import { createFlowView } from "/flow-view.js";
 import { changesInterface, isEvidencePath, taskScreens } from "/screens.js";
 import { createScreensView } from "/screens-view.js";
 import { setupReadingSwitches } from "/reading-switch.js";
@@ -176,6 +186,74 @@ function setSidebar(open) {
   updateSidebarScrim();
   if (!compactLayout.matches) pref.set("workspace-sidebar", open ? "open" : "closed");
 }
+
+const hiddenPanels = new Set((pref.get("workspace-hidden") ?? "").split(",").filter(Boolean));
+function applyView() {
+  for (const box of document.querySelectorAll("#view-menu [data-panel]")) {
+    box.checked = !hiddenPanels.has(box.dataset.panel);
+    document.body.classList.toggle(`hide-${box.dataset.panel}`, !box.checked);
+  }
+  const size = pref.get("workspace-zoom") ?? "1";
+  byId("text-size").value = size;
+  byId("frame").style.zoom = size;
+}
+function setPanel(name, shown) {
+  if (shown) hiddenPanels.delete(name);
+  else hiddenPanels.add(name);
+  // Activity and evidence are the whole task: hiding one brings the other back.
+  if (!shown && name !== "composer") hiddenPanels.delete(name === "activity" ? "evidence" : "activity");
+  pref.set("workspace-hidden", [...hiddenPanels].join(","));
+  applyView();
+}
+function showPanel(name) {
+  if (hiddenPanels.has(name)) setPanel(name, true);
+}
+function focusRequest() {
+  showPanel("composer");
+  byId("request").focus();
+}
+for (const box of document.querySelectorAll("#view-menu [data-panel]")) box.addEventListener("change", () => setPanel(box.dataset.panel, box.checked));
+byId("text-size").addEventListener("change", (event) => {
+  pref.set("workspace-zoom", event.target.value);
+  applyView();
+});
+byId("composer-show").addEventListener("click", focusRequest);
+// WebKit does not focus a clicked button, so without this the one-line box would fold before the click lands.
+// A message box folds only once the pointer is up: folding on the way down moves the button being clicked.
+let pointerHeld = false;
+const messageBoxes = [byId("ask"), byId("steering-form")];
+function foldIdleBoxes() {
+  if (pointerHeld) return;
+  for (const form of messageBoxes) form.classList.toggle("folded", !form.contains(document.activeElement));
+}
+document.addEventListener("pointerdown", () => (pointerHeld = true), true);
+for (const type of ["pointerup", "pointercancel"])
+  document.addEventListener(
+    type,
+    () => {
+      pointerHeld = false;
+      window.setTimeout(foldIdleBoxes);
+    },
+    true,
+  );
+for (const form of messageBoxes) {
+  form.addEventListener("focusin", () => form.classList.remove("folded"));
+  form.addEventListener("focusout", () => window.setTimeout(foldIdleBoxes));
+}
+for (const id of ["ask", "steering-form"])
+  byId(id).addEventListener("mousedown", (event) => {
+    if (!event.target.closest("textarea, select, input")) event.preventDefault();
+  });
+document.addEventListener("click", (event) => {
+  const menu = byId("view-menu");
+  if (!menu.contains(event.target)) menu.open = false;
+});
+byId("view-menu").addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.currentTarget.open = false;
+  event.currentTarget.querySelector("summary").focus();
+});
+applyView();
 
 function updateSidebarScrim() {
   byId("sidebar-toggle").setAttribute("aria-expanded", String(sidebarOpen));
@@ -499,6 +577,7 @@ function setTab(next, focus = false) {
   const task = tasks.get(selected);
   if (task) pref.set(`task-view-${selected}`, `${taskDetail?.task.state ?? task.state}:${next}`);
   tab = next;
+  if (next !== "activity") showPanel("evidence");
   documentOpen = false;
   inlineDoc = null;
   render();
@@ -998,6 +1077,7 @@ async function refreshTitleDiff(run, force = false) {
     count.textContent = files.length || "";
     // The first answer can show that this is an interface task, which adds the Screens tab.
     if (!same && changesInterface(paths) && byId("tab-screens").hidden) render();
+    else if (!same) updateFlow(currentRun());
   } catch {
     if (titleDiffKey === key) node.hidden = true;
   }
@@ -1027,6 +1107,11 @@ async function goAhead() {
   }
 }
 byId("plan-go").addEventListener("click", goAhead);
+byId("plan-see").addEventListener("click", () => {
+  wantsActivity();
+  showPanel("activity");
+  flowView.see("plan");
+});
 
 /** Is a Pair-mode run waiting for the user's answer right now? Read from the last decision event the run recorded. */
 function waitingForDecision(run) {
@@ -1590,7 +1675,7 @@ function renderContext(run) {
 
 function coveredCriteria(run) {
   const rows = checkEvidence(run.detail).rows;
-  const links = run.detail.criterionLinks ?? {};
+  const links = criterionLinks(run.detail, rows);
   return run.task.criteria.filter((criterion, index) => (requestsDraftPr(criterion) ? run.detail.draftCurrent : rows[links[index]]?.status === "Passed"))
     .length;
 }
@@ -1599,7 +1684,7 @@ function renderCriterionReview(run, panel, rows, check) {
   const group = el("section", "criterion-review");
   const header = el("header");
   const criteria = run.task.criteria;
-  const links = run.detail.criterionLinks ?? {};
+  const links = criterionLinks(run.detail, rows);
   const covered = coveredCriteria(run);
   header.append(
     el("h3", null, "Acceptance criteria"),
@@ -2005,17 +2090,44 @@ async function renderChanges(run, retry = false) {
   }
 }
 
-byId("edit-answer").addEventListener("click", () => byId("request").focus());
+byId("edit-answer").addEventListener("click", focusRequest);
 byId("steering-later").addEventListener("click", () => {
   steeringView.writeLater(true);
-  byId("request").focus();
+  focusRequest();
 });
 byId("ask-live").addEventListener("click", () => {
   steeringView.writeLater(false);
+  showPanel("composer");
   messageBox().focus();
 });
 const editView = createEditView();
 const planView = createPlanView({ post });
+const flowView = createFlowView({ open: (path) => openDoc({ kind: "file", root: root(), path }) });
+
+/** The project checks with a result worth showing. */
+const recordedChecks = (run) => checkEvidence(run.detail).rows.filter((row) => ["Passed", "Failed", "Unverified snapshot"].includes(row.status));
+
+/** A task's run as five steps and its files. */
+function updateFlow(run) {
+  if (!run?.task || !run.detail?.runs) return flowView.update(null);
+  const checks = checkEvidence(run.detail).rows;
+  flowView.update({
+    id: run.task.id,
+    title: run.task.title,
+    model: buildPhases(run, { checks: recordedChecks(run) }),
+    facts: {
+      phase: run.agent?.phase,
+      error: run.agent?.error,
+      taskState: run.task.state,
+      blockedReason: run.task.blockedReason,
+      waiting: waitingForDecision(run),
+      planReady: planAwaitsGo(run),
+      checks,
+      changed: changedFiles.key === titleDiffKey ? changedFiles.paths : [],
+      next: byId("review-overview").hidden ? "" : byId("review-next").textContent,
+    },
+  });
+}
 {
   const composerMode = byId("run-mode");
   composerMode.value = pref.get("run-mode") === "pair" ? "pair" : "agent";
@@ -2049,10 +2161,7 @@ function render() {
   if (reportsOpen && root(run) !== reportRoot) selectReportRoot(root(run));
   renderWatchFailure(run);
   editView.update(run);
-  planView.update(
-    run,
-    run?.task && run.detail?.runs ? checkEvidence(run.detail).rows.filter((row) => ["Passed", "Failed", "Unverified snapshot"].includes(row.status)) : [],
-  );
+  planView.update(run, run?.task && run.detail?.runs ? recordedChecks(run) : []);
   const asking = Boolean(run?.task && waitingForDecision(run));
   steeringView.update(run?.task && taskDetail?.task.id === run.task.id ? taskDetail : null, asking);
   const composer = byId("ask");
@@ -2149,7 +2258,7 @@ function render() {
     byId("edit-question").hidden = !question;
     byId("edit-question-text").textContent = question || "";
     byId("edit-question-title").textContent = planReady ? "Plan ready" : "Decision needed";
-    byId("plan-go").hidden = !planReady;
+    byId("plan-go").hidden = byId("plan-see").hidden = !planReady;
     byId("plan-go").disabled = pendingActions.has(selected) || Boolean(saving) || storage?.healthy === false;
     byId("edit-answer").textContent = planReady ? "Change the plan" : "Write your answer";
     renderProgress(run);
@@ -2160,6 +2269,7 @@ function render() {
     byId("inline-doc").hidden = !inlineDoc;
     if (!documentOpen) {
       renderActivity(run);
+      updateFlow(run);
       if (viewing === "context" && !editingCriteria()) renderContext(run);
       if (viewing === "checks") renderChecks(run);
       if (viewing === "changes") renderChanges(run);
@@ -2189,6 +2299,7 @@ const docContext = { open: openDoc, rootLabel: (id) => (id === "repo" ? "Main ch
  * screen it takes the whole work area.
  */
 function openDoc(doc) {
+  showPanel("evidence");
   if (inlineDoc || (currentRun() && !documentOpen && !byId("request-view").hidden)) {
     const first = !inlineDoc;
     if (first) inlineDoc = { tab, scroll: byId("evidence-pane").scrollTop };
@@ -2266,7 +2377,7 @@ function newRequest() {
   error(saveErrors.get(null) ?? "");
   render();
   if (compactLayout.matches) setSidebar(false);
-  byId("request").focus();
+  focusRequest();
 }
 
 function commands() {
