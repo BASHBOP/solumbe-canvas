@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.9
+
 - **Choose the model.** A **Model** menu sits next to the agent when you start a run, and beside **Start with Codex** in the message box. **Automatic** is the default and works as before: Codex uses the model in its own settings, and Solumbe picks Haiku, Sonnet or Opus for Claude Code. Your choice is remembered for each agent. Copilot and Cursor still choose their own model, so they show no menu.
 - **"Don't write code yet, show me your plan" is now obeyed.** Before, the agent wrote its plan and Canvas then told it to make the change anyway. Now such a run is read-only and ends with the plan: the task shows **Plan ready** under Needs you, and nothing is edited until you press **Go ahead with this plan** or say so. Anything else you write updates the plan. It works for the first request, a follow-up, and a message sent while the agent is still planning. The approved plan goes to the agent with the next attempt. Canvas recognises fixed phrases such as "plan only", "don't write code yet" and "wait for my approval"; quoted text is ignored. A read-only Claude Code run no longer has its edit tools.
 
