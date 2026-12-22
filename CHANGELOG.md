@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.12
+
+- **Plan approval respects your whole reply.** “I don’t approve this plan” and “Continue planning” keep the task in planning. Reply “Go ahead” or use the approval button to start edits.
+- **Claude Code can only inspect files during plan-only runs.** Shell commands, project scripts and MCP servers are unavailable. This requires a Claude Code CLI that supports `--restricted`.
+- **Activity shows pending project checks.** If one of two checks passes and the other hasn’t run, the Check step stays open and shows “1 of 2 passed · 1 pending”.
 - **Canvas stops promptly when a browser is still connected.** A connection that was open but unused, or a client that never hung up, could keep the server waiting until it was forced to exit. It now gives open connections one second to finish, then closes them.
 
 ## 0.2.11
