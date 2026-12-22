@@ -4,6 +4,16 @@
 
 - **Canvas stops promptly when a browser is still connected.** A connection that was open but unused, or a client that never hung up, could keep the server waiting until it was forced to exit. It now gives open connections one second to finish, then closes them.
 
+## 0.2.11
+
+- **A task opens as a picture, not a page of text.** Five steps (Understand, Plan, Edit, Check, Review) show where it stands, with a map of its files and one line about the selected step. The full timeline and report are under **Details**, closed until you open it. Questions, plan approvals and failed checks still show without it, and **See the plan** opens the plan you are asked to approve.
+- **Take the wheel** and **Let it drive** are under the steps, in view with Details closed.
+- **More room.** A **View** menu hides Activity, Evidence or the message box, and sets the text size. In a task the message box is one line until you use it, and the smallest text is larger.
+- **Claude Code can read your workspace's other projects.** It can read their files and git history, and its edit tools are denied there. This includes ignored files such as `.env`.
+- **Before and after screenshots pair up** when they are named `x-before.png` and `x-after.png`.
+- **“npm test passes” is linked to its check.** A criterion that names an npm check shows that check's result without a link by hand.
+- **Only your prompts are listed.** Subagent reports and other messages Claude Code writes for itself no longer appear as requests.
+
 ## 0.2.10
 
 - **Choose the agent in the message box.** An **Agent** menu lets you start Codex, Claude Code, Copilot or Cursor straight away; before, only Codex had a shortcut. New tasks use your last choice, and a follow-up stays with the agent that last worked on the task unless you pick another. **Go ahead with this plan** now starts whichever agent wrote the plan.
