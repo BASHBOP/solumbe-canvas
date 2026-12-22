@@ -153,10 +153,11 @@
               <div id="task-dock" class="task-dock">
                 <div id="decision-dock" class="dock-card" hidden></div>
                 <section id="edit-question" class="dock-card" hidden>
-                  <h3>Decision needed</h3>
+                  <h3 id="edit-question-title">Decision needed</h3>
                   <p id="edit-question-text"></p>
-                  <button type="button" data-speak="edit-question-text">Listen to question</button>
+                  <button id="plan-go" class="primary" type="button" hidden>Go ahead with this plan</button>
                   <button id="edit-answer" type="button">Write your answer</button>
+                  <button type="button" data-speak="edit-question-text">Listen to question</button>
                 </section>
                 <section id="task-progress" class="task-progress dock-card" hidden>
                   <div class="progress-copy">

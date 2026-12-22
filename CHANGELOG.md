@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **"Don't write code yet, show me your plan" is now obeyed.** Before, the agent wrote its plan and Canvas then told it to make the change anyway. Now such a run is read-only and ends with the plan: the task shows **Plan ready** under Needs you, and nothing is edited until you press **Go ahead with this plan** or say so. Anything else you write updates the plan. It works for the first request, a follow-up, and a message sent while the agent is still planning. The approved plan goes to the agent with the next attempt. Canvas recognises fixed phrases such as "plan only", "don't write code yet" and "wait for my approval"; quoted text is ignored. A read-only Claude Code run no longer has its edit tools.
+
 ## 0.2.8
 
 - **The workspace is rebuilt around one task.** The activity (Understand, Plan, Edit, Check, Review) and its evidence are now side by side, where before they were separate tabs. There is one message box: it goes to the running agent, or into the next attempt, and a question from the agent takes its place. Checks have their own tab, the changed file's diff opens under the file list, tasks are grouped as Needs you, Running and Done, and Accept is in the header as soon as checks pass. Code map and Help moved to the sidebar, and task actions to the ••• menu. Gradients, blur and shadows are gone. On a narrow window it is still one column with tabs.

@@ -394,3 +394,44 @@ readline.createInterface({ input: process.stdin }).on("line", (raw) => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a request for a plan only ends the run at the plan: read-only, no edit turn, for Claude Code and for Codex", async () => {
+  for (const agent of ["claude", "codex"]) {
+    const child = fakeAgent();
+    const { manager: agents, bus, spawned } = manager(child, { env: { SOLUMBE_CODEX_LIVE: "1" } });
+    const id = "run_pt_only_" + agent;
+    await agents.launch({ id, request: "Fix the label. Don't write code yet. Show me your plan.", agent });
+    await until(() => child.written.length === 1, "the prompt");
+    assert.ok(child.written[0].includes("asked for a plan only"));
+    if (agent === "claude") {
+      assert.ok(spawned[0].args.includes("--disallowedTools") && !spawned[0].args.includes("acceptEdits"));
+      child.emitLine(said(PLAN));
+      child.emitLine(result(PLAN));
+    } else {
+      assert.ok(spawned[0].args.includes("read-only") && !spawned[0].args.includes("workspace-write"));
+      child.emitLine({ type: "item.completed", item: { id: "m", type: "agent_message", text: PLAN } });
+      child.emitLine({ type: "turn.completed", usage: {} });
+    }
+    await until(() => bus.recent.some((event) => event.id === id && event.data?.phase === "done"), "the run to end");
+    assert.equal(child.written.length, 1, "no edit turn");
+    const done = bus.recent.find((event) => event.id === id && event.data?.phase === "done");
+    assert.equal(done.data.planOnly, true);
+    const model = buildPhases(run(bus, id));
+    assert.equal(model.plan.state, "written");
+    assert.equal(model.type.planOnly, true);
+  }
+});
+
+test('"don\'t write code yet" sent while the agent is planning stops the run at the plan', async () => {
+  const child = fakeAgent();
+  const { manager: agents, bus } = manager(child);
+  await agents.launch({ id: "run_pt_hold", request: "Fix the label", agent: "claude" });
+  await until(() => child.written.length === 1, "the prompt");
+  const delivery = agents.deliver("run_pt_hold", { id: "m1", text: "wrapped", body: "Don't write code yet" });
+  child.emitLine(said(PLAN));
+  child.emitLine(result(PLAN));
+  assert.equal((await delivery).ok, true, "it was honoured, so it does not wait for another attempt");
+  await until(() => bus.recent.some((event) => event.data?.phase === "done"), "the run to end");
+  assert.equal(child.written.length, 1, "no edit turn");
+  assert.equal(bus.recent.find((event) => event.data?.phase === "done").data.planOnly, true);
+});

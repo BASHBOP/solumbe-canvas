@@ -14,7 +14,7 @@
 import { el } from "/dom.js";
 import { presenting, shown } from "/mask-view.js";
 import { canMessage, clip, marker, onSteeringChange, startMessage, steeringMessages } from "/steering-store.js";
-import { EDITED_IN_PLANNING, NO_PLAN, NO_PROBLEM, ONE_OPTION, READ_ONLY_NO_PLAN, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
+import { EDITED_IN_PLANNING, NO_PLAN, NO_PROBLEM, ONE_OPTION, READ_ONLY_NO_PLAN, PLAN_ONLY_NO_EDITS, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
 import { getReading, onReadingChange, plainView, risks, setReading } from "/plain-reading.js";
 import { chip, columns, decisionBlock } from "/decision-view.js";
 
@@ -162,7 +162,7 @@ function typePhase(model) {
   const { edited } = model.type;
   /** @type {HTMLElement[]} */
   const rows = [];
-  if (!edited.length) return { summary: "", rows: [gap("No edits have been recorded.")] };
+  if (!edited.length) return { summary: "", rows: [gap(model.type.planOnly ? PLAN_ONLY_NO_EDITS : "No edits have been recorded.")] };
   rows.push(item("tool ran", "Edited ", folded(plural(edited.length, "file"), edited)));
   const comparison = model.comparison;
   if (comparison.state === "compared") {

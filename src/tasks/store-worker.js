@@ -3,6 +3,7 @@ import { validateAttachments } from "./attachments.js";
 import { maskSecrets } from "../../public/mask.js";
 import { PENDING_CHARS_MAX, PENDING_MAX, STEERING_REPLY_MAX, STEERING_TEXT_MAX, validateAnchor } from "./steering.js";
 import { fileLimit } from "../../public/attachment-formats.js";
+import { PLAN_ONLY_QUESTION } from "../plan-only.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -772,15 +773,19 @@ const methods = {
           const changed = task.revision !== attemptInput.revision;
           const decision =
             phase === "done" && attemptInput.decisionMode && String(stage.data.result ?? "").match(/(?:^|\n)(Decision needed: [^\n]+)\s*$/i)?.[1];
-          const question = decision
-            ? decision.slice("Decision needed: ".length)
-            : // A Pair-mode run that stopped because nobody answered its decision: the same "Decision needed" state, so the user's
-              // answer starts a new attempt that carries it.
-              typeof stage.data.waitingDecision === "string" && stage.data.waitingDecision
-              ? stage.data.waitingDecision.slice(0, 1000)
-              : phase === "done" && attemptInput.decisionMode === "decision-first"
-                ? "Which behaviour should the implementation use?"
-                : null;
+          // The user asked for a plan and no edits: the plan is ready, and nothing more happens until they say so.
+          const planned = phase === "done" && (attemptInput.planOnly || stage.data.planOnly);
+          const question = planned
+            ? PLAN_ONLY_QUESTION
+            : decision
+              ? decision.slice("Decision needed: ".length)
+              : // A Pair-mode run that stopped because nobody answered its decision: the same "Decision needed" state, so the user's
+                // answer starts a new attempt that carries it.
+                typeof stage.data.waitingDecision === "string" && stage.data.waitingDecision
+                ? stage.data.waitingDecision.slice(0, 1000)
+                : phase === "done" && attemptInput.decisionMode === "decision-first"
+                  ? "Which behaviour should the implementation use?"
+                  : null;
           if (input.attemptDiff) db.prepare("INSERT INTO attempt_diffs VALUES (?, ?)").run(run.id, JSON.stringify(input.attemptDiff));
           const outcome = question ? { ...stage.data, decisionQuestion: question } : stage.data;
           db.prepare("UPDATE runs SET status=?, outcome=?, ended_at=? WHERE id=?").run(status, JSON.stringify(outcome), now(), run.id);

@@ -65,6 +65,8 @@ const taskLabels = {
   done: "Accepted",
   cancelled: "Cancelled",
 };
+/** The user asked to see the plan first, and it is ready: nothing went wrong, so the list does not say it did. */
+const planReadyTask = (task) => task.state === "blocked" && Boolean(task.blockedReason?.startsWith("Decision needed: Go ahead with this plan?"));
 const motion = window.matchMedia("(prefers-reduced-motion: no-preference)");
 const compactLayout = window.matchMedia("(max-width: 999px)");
 /** Wide enough for the activity and the evidence side by side. Below this they share one column, and Activity is a tab. */
@@ -151,7 +153,7 @@ function status(run) {
       running: run.agent
         ? `${agentLabels[run.agent.agent] ?? "Coding agent"} ${run.agent.phase === "preparing" ? "is starting" : "is working"}`
         : "Preparing context",
-      blocked: run.task.blockedReason ?? "Needs attention",
+      blocked: planAwaitsGo(run) ? "Plan ready · Waiting for your go-ahead" : (run.task.blockedReason ?? "Needs attention"),
       review: "Ready to review",
       done: "Accepted",
       cancelled: "Cancelled · Changes are preserved",
@@ -318,7 +320,7 @@ function listRequests() {
     archived,
     listingConfirmed,
     listError,
-    visible.map((t) => [t.id, t.title, t.state]),
+    visible.map((t) => [t.id, t.title, t.state, planReadyTask(t)]),
     observations.map((r) => [r.id, r.request]),
     Boolean(run?.task && waitingForDecision(run)),
   ]);
@@ -341,13 +343,17 @@ function listRequests() {
     for (const task of group) {
       const item = button("", () => pick(task.id), "request-item");
       item.setAttribute("aria-current", String(task.id === selected));
-      item.dataset.state = task.archivedAt ? "archived" : task.id === waiting ? "waiting" : task.state;
+      item.dataset.state = task.archivedAt ? "archived" : task.id === waiting || planReadyTask(task) ? "waiting" : task.state;
       const mark = el("i", "task-mark");
       mark.setAttribute("aria-hidden", "true");
       item.append(
         mark,
         el("span", null, task.title),
-        el("small", null, task.archivedAt ? "Archived" : task.id === waiting ? "Waiting for your decision" : taskLabels[task.state]),
+        el(
+          "small",
+          null,
+          task.archivedAt ? "Archived" : task.id === waiting ? "Waiting for your decision" : planReadyTask(task) ? "Plan ready" : taskLabels[task.state],
+        ),
       );
       const row = el("div", "task-list-row");
       const actions = button("⋯", () => openRowActions(task.id), "task-row-actions");
@@ -913,6 +919,31 @@ async function refreshTitleDiff(run, force = false) {
   }
 }
 
+/** Has the agent written the plan the user asked to see, and is it waiting for their go-ahead? */
+function planAwaitsGo(run) {
+  const attempt = run?.detail?.runs?.at(-1);
+  return Boolean(run?.task?.blockedReason?.startsWith("Decision needed: ") && (attempt?.input?.planOnly || attempt?.outcome?.planOnly));
+}
+
+/** Approve the plan and start the attempt that makes the change, with the agent that wrote it where the app can start that one itself. */
+async function goAhead() {
+  const run = currentRun();
+  if (!planAwaitsGo(run)) return;
+  const attempt = run.detail.runs.at(-1);
+  const startCodex = attempt.input.agent === "codex" && Boolean(health?.agents?.available?.codex);
+  try {
+    const saved = await taskAction("messages", {
+      body: "Go ahead with this plan.",
+      decisionRunId: attempt.id,
+      ...(startCodex && { startCodex, mode: byId("run-mode").value }),
+    });
+    if (saved && !startCodex) await taskAction("prepare", {}, "POST", saved.task);
+  } catch {
+    // taskAction already shows the error.
+  }
+}
+byId("plan-go").addEventListener("click", goAhead);
+
 /** Is a Pair-mode run waiting for the user's answer right now? Read from the last decision event the run recorded. */
 function waitingForDecision(run) {
   const last = run.events.findLast((event) => event.id === run.id && event.stage === "agent" && event.data?.step?.type === "decision");
@@ -943,7 +974,8 @@ function runNotices(run) {
   }
   if (live || noticed.has(run.id + ":end")) return;
   noticed.add(run.id + ":end");
-  if (run.agent.phase === "done")
+  if (planAwaitsGo(run)) notice(`${title}: the plan is ready. Nothing was edited. The agent is waiting for your go-ahead.`);
+  else if (run.agent.phase === "done")
     notice(`${title} finished${blocked.length ? ", but some steps were blocked" : ""}. It is ready for your review. Nothing has been accepted or merged.`);
   else if (run.agent.phase === "failed")
     notice(
@@ -1960,6 +1992,7 @@ function render() {
   if (input.readOnly !== Boolean(saving)) input.readOnly = Boolean(saving);
   composer.setAttribute("aria-busy", String(Boolean(saving)));
   const awaitingDecision = run?.task?.blockedReason?.startsWith("Decision needed: ");
+  const planReady = planAwaitsGo(run);
   const quick = byId("start-codex");
   quick.hidden =
     Boolean(run && (!run.task || ["running", "ready"].includes(run.task.state) || run.task.archivedAt)) ||
@@ -1974,18 +2007,26 @@ function render() {
   composer.classList.toggle("follow-up", Boolean(run?.task));
   byId("send").classList.toggle("primary", !run?.task && quick.hidden);
   // One main action at a time: in a review that is the header's, so continuing is the quieter choice here.
-  quick.classList.toggle("primary", run?.task?.state !== "review");
+  quick.classList.toggle("primary", run?.task?.state !== "review" && !planReady);
   byId("composer-caption").classList.toggle("linked-follow-up", Boolean(!quick.hidden && run?.detail?.linkedPr));
   byId("composer-caption").textContent = run?.task
     ? run.task.state === "running"
       ? "Saved for the next attempt"
-      : !quick.hidden && run.detail?.linkedPr
-        ? "Updates PR #" + run.detail.linkedPr.number + " after checks"
-        : "Instructions stay with this task"
+      : planReady
+        ? "Other instructions update the plan. Nothing is edited yet."
+        : !quick.hidden && run.detail?.linkedPr
+          ? "Updates PR #" + run.detail.linkedPr.number + " after checks"
+          : "Instructions stay with this task"
     : "Solumbe will find the relevant files.";
   byId("request-search").hidden = tasks.size < 6;
   byId("task-filter").hidden = ![...tasks.values()].some((task) => task.archivedAt);
-  const placeholder = awaitingDecision ? "Your decision for this task…" : run?.task ? "Add instructions to this task…" : "Describe what you want to work on…";
+  const placeholder = planReady
+    ? "Say what to change in the plan…"
+    : awaitingDecision
+      ? "Your decision for this task…"
+      : run?.task
+        ? "Add instructions to this task…"
+        : "Describe what you want to work on…";
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
   renderComposerFiles();
   composer.hidden = (!run && restoringTask) || Boolean(run?.task?.archivedAt) || asking || steeringView.showing();
@@ -2022,6 +2063,10 @@ function render() {
     const question = run.task?.state === "blocked" && run.task.blockedReason?.match(/^Decision needed: (.+)/)?.[1];
     byId("edit-question").hidden = !question;
     byId("edit-question-text").textContent = question || "";
+    byId("edit-question-title").textContent = planReady ? "Plan ready" : "Decision needed";
+    byId("plan-go").hidden = !planReady;
+    byId("plan-go").disabled = pendingActions.has(selected) || Boolean(saving) || storage?.healthy === false;
+    byId("edit-answer").textContent = planReady ? "Change the plan" : "Write your answer";
     renderProgress(run);
     const viewing = inlineDoc ? "doc" : tab;
     for (const id of ["changes-status", "changes-tools"]) byId(id).hidden = viewing !== "changes";

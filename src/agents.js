@@ -50,9 +50,11 @@ import {
   PLAIN_SUMMARY_FORM,
   PLAN_INSTRUCTION,
   PLANNING_INSTRUCTION,
+  PLAN_ONLY_INSTRUCTION,
   isReadablePlan,
   parsePlan,
 } from "./plan.js";
+import { approvesPlan, asksForPlanOnly } from "./plan-only.js";
 import { parsePlainSummary } from "../public/plain-reading.js";
 import {
   ANSWER_MAX,
@@ -323,11 +325,22 @@ export const AGENT_CLOSING = [
  * A run from a Claude Code session replaces those guesses with the real thing:
  * a resumed fork already holds the conversation, so the prompt only says where
  * the agent now is; a transcript excerpt is quoted as the conversation.
- * @param {{ request: string, context?: any, branch: string, earlier?: string[], resumed?: boolean, transcript?: { role: string, text: string }[], repo?: string, readOnly?: boolean, planningTurn?: boolean }} input
+ * @param {{ request: string, context?: any, branch: string, earlier?: string[], resumed?: boolean, transcript?: { role: string, text: string }[], repo?: string, readOnly?: boolean, planningTurn?: boolean, planOnly?: boolean }} input
  *   `planningTurn`: the plan is its own first turn, so this prompt asks for the plan only and leaves the closing instructions
- *   (`AGENT_CLOSING`) to the edit turn.
+ *   (`AGENT_CLOSING`) to the edit turn. `planOnly`: the user asked for a plan and no edits, so the run is the plan.
  */
-export function buildAgentPrompt({ request, context, branch, earlier = [], resumed = false, transcript = [], repo, readOnly = false, planningTurn = false }) {
+export function buildAgentPrompt({
+  request,
+  context,
+  branch,
+  earlier = [],
+  resumed = false,
+  transcript = [],
+  repo,
+  readOnly = false,
+  planningTurn = false,
+  planOnly = false,
+}) {
   const files = (context?.topFiles ?? []).map((/** @type {any} */ file) => `- ${file.path ?? file}`);
   const risks = context?.riskPaths ?? [];
   const before = resumed || transcript.length ? [] : earlier.map((text) => `- ${clip(text.replace(/\s+/g, " "), 300)}`);
@@ -355,14 +368,16 @@ export function buildAgentPrompt({ request, context, branch, earlier = [], resum
       ? ""
       : "If this request reads as a reply to a conversation you cannot see and its meaning is still unclear, do not guess: change nothing and say what you would need to know.",
     "",
-    `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. Make the change in this directory.`,
-    "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
+    `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. ${planOnly ? "Change nothing in it." : "Make the change in this directory."}`,
+    planOnly
+      ? ""
+      : "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
     // A read-only run changes no screen, so it is not asked for screenshots of one.
-    readOnly ? "" : SCREENSHOT_INSTRUCTION,
-    prHandoff,
+    readOnly || planOnly ? "" : SCREENSHOT_INSTRUCTION,
+    planOnly ? "" : prHandoff,
     // A read-only run edits nothing, so it has no plan to write before editing.
-    readOnly ? "" : planningTurn ? PLANNING_INSTRUCTION : PLAN_INSTRUCTION,
-    ...(planningTurn ? [] : AGENT_CLOSING),
+    planOnly ? PLAN_ONLY_INSTRUCTION : readOnly ? "" : planningTurn ? PLANNING_INSTRUCTION : PLAN_INSTRUCTION,
+    ...(planningTurn || planOnly ? [] : AGENT_CLOSING),
   ]
     .filter((line, index, all) => line !== "" || all[index - 1] !== "")
     .join("\n");
@@ -436,9 +451,10 @@ export function agentArgs(
       // Echoes each user message back with its own uuid once the model takes it, which is how a live message is known to have arrived.
       ...(replayUser ? ["--replay-user-messages"] : []),
       // Edits are allowed (the worktree is disposable); shell commands are not,
-      // apart from read-only git and the project's own checks.
+      // apart from read-only git and the project's own checks. A read-only run loses the edit tools too.
       "--permission-mode",
-      "acceptEdits",
+      readOnly ? "default" : "acceptEdits",
+      ...(readOnly ? ["--disallowedTools", "Edit", "Write", "MultiEdit", "NotebookEdit"] : []),
       "--allowedTools",
       ...ALLOWED_CHECKS.map((command) => `Bash(${command}:*)`),
       ...(mcpConfig ? ["mcp__solumbe"] : []),
@@ -1020,6 +1036,7 @@ export function linkDependencies(repo, worktree) {
  * @property {string} [workspaceId] earlier task attempt whose worktree should be continued
  * @property {string} [baseCommit] captured commit for a new task worktree
  * @property {boolean} [readOnly]
+ * @property {boolean} [planOnly] the user asked for a plan and no edits: a read-only run that ends with the plan. Read from the request when not given
  * @property {"pair"|"agent"} [mode] who decides at a decision point during the run: Pair waits for the user, Agent (the default) decides for itself
  * @property {string} request
  * @property {string} [source]
@@ -1126,6 +1143,9 @@ export function createAgentManager(options) {
     if (!worktree) return { ok: false, status: 409, error: "Saved task worktree is unavailable" };
     const started = performance.now();
     const source = input.source ?? "canvas";
+    // Asked for a plan and no edits: the run is read-only and ends with the plan. A task says so itself, from its whole conversation.
+    const planOnly = input.planOnly ?? (input.readOnly !== true && asksForPlanOnly(input.request));
+    const readOnly = input.readOnly === true || planOnly;
     // A new task starts in Agent mode, which is how runs always behaved: nothing waits for the user.
     const record = {
       agent,
@@ -1135,6 +1155,7 @@ export function createAgentManager(options) {
       live: /** @type {LiveInput|null} */ (null),
       mode: /** @type {"pair"|"agent"} */ (input.mode ?? "agent"),
       decisionPoints: false,
+      planOnly,
       announceMode: /** @type {undefined | ((from: "pair"|"agent", to: "pair"|"agent") => void)} */ (undefined),
     };
     active.set(input.id, record);
@@ -1216,10 +1237,11 @@ export function createAgentManager(options) {
     // The plan is a first turn of its own where the agent takes more than one turn in one process. A read-only run has no plan.
     // Decision points exist only where the agent takes more than one turn and is asked for a plan first (the edit turn is where it is
     // asked for a decision block). A read-only run edits nothing, so it has none.
-    const hasDecisionPoints = (claudeLive || codexLive) && input.readOnly !== true && planningTurnEnabled;
+    const hasDecisionPoints = (claudeLive || codexLive) && !readOnly && planningTurnEnabled;
     record.decisionPoints = hasDecisionPoints;
-    const planningTurn = planningTurnEnabled && input.readOnly !== true && (claudeLive || codexLive);
+    const planningTurn = planningTurnEnabled && !readOnly && (claudeLive || codexLive);
     let prompt = buildAgentPrompt({
+      planOnly,
       request: input.request,
       context: input.context,
       branch,
@@ -1240,7 +1262,7 @@ export function createAgentManager(options) {
       "Use apply_patch for manual file edits so the IDE can show the change. Before a manual edit, when the target line is known, briefly state the reason in your normal progress message on a separate line: " +
       DECLARATION_FORM;
     // With a planning turn, what is about editing waits for the edit turn, which also carries the closing instructions.
-    if (codexLive && !input.readOnly && !planningTurn) prompt += "\n\n" + codexEditNote;
+    if (codexLive && !readOnly && !planningTurn) prompt += "\n\n" + codexEditNote;
     const codexStdin = agent === "codex" && hasReferences;
     let imageDirectory = "";
     const cleanupImages = () => {
@@ -1302,7 +1324,7 @@ export function createAgentManager(options) {
         imagePaths,
         streamInput,
         replayUser: claudeLive,
-        readOnly: input.readOnly,
+        readOnly,
         flavor,
       });
       child = spawnImpl(
@@ -1313,7 +1335,7 @@ export function createAgentManager(options) {
               bin,
               worktree,
               model ?? "",
-              input.readOnly ? "read-only" : "workspace-write",
+              readOnly ? "read-only" : "workspace-write",
               ...providerArgs,
             ]
           : [...providerArgs, ...args],
@@ -1338,6 +1360,7 @@ export function createAgentManager(options) {
         session: session ? { id: session.id, mode: sessionMode, turns: transcript.length || null } : null,
         dependenciesLinked: dependencies,
         readOnly: input.readOnly === true,
+        planOnly,
         livePatchEvents: codexLive || agent === "claude",
         liveInput: claudeLive || codexLive,
         planningTurn,
@@ -1469,6 +1492,7 @@ export function createAgentManager(options) {
                       ...AGENT_CLOSING,
                     ].join("\n"),
                   cwd: worktree,
+                  stopped: () => (record.planOnly = true),
                 }
               : null,
             decisions: hasDecisionPoints
@@ -1666,6 +1690,7 @@ export function createAgentManager(options) {
         evidence,
         evidenceDropped,
         result: finalText ?? lastMessage,
+        ...(record.planOnly ? { planOnly: true } : {}),
         // Claude Code's own estimate from a price list, labelled as such. Not a billed figure.
         reportedCostUsd,
         // A resumed fork's estimate also counts what the original session had already spent.
@@ -1748,7 +1773,7 @@ export function createAgentManager(options) {
      * Write a message from the user to a running agent's input, as a user message.
      * Resolves { ok: false } when this run cannot take one: another agent, input already closed, or a write that failed.
      * @param {string} id the run
-     * @param {{ id: string, text: string, onAnswered?: (reply: string) => void, onUntaken?: () => void }} message
+     * @param {{ id: string, text: string, body?: string, onAnswered?: (reply: string) => void, onUntaken?: () => void }} message
      * @returns {Promise<{ ok: boolean, reason?: string }>}
      */
     deliver(id, message) {
@@ -1856,7 +1881,7 @@ export function createAgentManager(options) {
  *   answerDecision: (answer: { choice?: string, text?: string }) => { ok: boolean, reason?: string },
  *   handBack: () => { ok: boolean, reason?: string },
  *   open: () => boolean, started: () => boolean, start: (first: string, failed: (error: Error) => void) => void,
- *   send: (message: { id: string, text: string, onAnswered?: (reply: string) => void, onUntaken?: () => void }) => Promise<{ ok: boolean, reason?: string }>,
+ *   send: (message: { id: string, text: string, body?: string, onAnswered?: (reply: string) => void, onUntaken?: () => void }) => Promise<{ ok: boolean, reason?: string }>,
  *   observe: (parsed: any) => void, close: () => void, finish: () => void, planning: () => boolean, holding: () => boolean,
  * }} LiveInput
  */
@@ -1871,11 +1896,13 @@ export function createAgentManager(options) {
  * plan is read from what the agent said in it, and the edit turn (`planning.edit(plan)`) is written next, before any message
  * the user sent in the meantime. Those messages wait, in the order they were sent, for the edit turn to be written.
  *
+ * A message sent during the planning turn that asks for a plan only stops the run there: no edit turn is written.
+ *
  * With `decisions`, the run has decision points (see decision.js). In Pair mode a plan with two or more options, or a decision block
  * that ends a turn, stops the run's next turn from being written: stdin stays open and messages sent meanwhile are held, exactly as
  * during the planning turn, and go out after the answer turn. In Agent mode the agent decides for itself and the next turn is
  * written at once. Who decided is reported through `decisions`, never inferred later.
- * @param {{ child: any, kind: "claude"|"codex", graceMs: number, planning?: null | { edit: (plan: ReturnType<typeof parsePlan>) => string, cwd?: string }, decisions?: null | LiveDecisions }} options
+ * @param {{ child: any, kind: "claude"|"codex", graceMs: number, planning?: null | { edit: (plan: ReturnType<typeof parsePlan>) => string, cwd?: string, stopped?: () => void }, decisions?: null | LiveDecisions }} options
  * @returns {LiveInput}
  */
 function createLiveInput({ child, kind, graceMs, planning = null, decisions = null }) {
@@ -1890,6 +1917,8 @@ function createLiveInput({ child, kind, graceMs, planning = null, decisions = nu
   /** Settles when the edit turn is written, a decision is answered, or the run is over: messages sent meanwhile wait for it. */
   let gate = inPlanning ? new Promise((resolve) => (release = () => resolve(undefined))) : Promise.resolve();
   let holding = inPlanning;
+  /** The message, sent while the agent was planning, that said not to edit yet. @type {any} */
+  let planOnlyMessage = null;
   /** The decision Pair mode is waiting on: the question, and what to write once it is answered. @type {null | { decision: import("./decision.js").Decision, id: string, next: string | null }} */
   let pending = null;
   let decided = 0;
@@ -2049,6 +2078,10 @@ function createLiveInput({ child, kind, graceMs, planning = null, decisions = nu
    */
   const editTurn = (failed) => {
     if (failed || !isOpen || !planning) return close();
+    if (planOnlyMessage) {
+      planning.stopped?.();
+      return close();
+    }
     /** @type {ReturnType<typeof parsePlan>} */
     let plan = null;
     for (const text of planned) {
@@ -2078,12 +2111,17 @@ function createLiveInput({ child, kind, graceMs, planning = null, decisions = nu
       child.stdin.write(first + "\n", (/** @type {Error|null|undefined} */ error) => error && failed(error));
     },
     send(message) {
+      const words = message.body ?? message.text;
+      if (inPlanning && asksForPlanOnly(words)) planOnlyMessage = message;
+      else if (inPlanning && planOnlyMessage && approvesPlan(words)) planOnlyMessage = null;
       const result = queue
         .then(() => gate)
         .then(
           () =>
             /** @type {Promise<{ ok: boolean, reason?: string }>} */ (
               new Promise((resolve) => {
+                // Stopping at the plan is what this message asked for, so it was taken.
+                if (!isOpen && message === planOnlyMessage) return resolve({ ok: true });
                 if (!isOpen) return resolve({ ok: false, reason: "The agent's input is already closed" });
                 const uuid = crypto.randomUUID();
                 const entry = { message, uuid, state: "written", settle: /** @type {any} */ (null) };
