@@ -29,6 +29,7 @@
 // edit request, not a reply or a question, with files ranked). The switch can
 // be flipped at runtime from the Agent panel; it is off unless asked for.
 
+import { workspaceSiblings } from "../workspace-projects.js";
 import { synthesizeSpeech } from "../kokoro.js";
 import fs from "node:fs";
 import http from "node:http";
@@ -49,6 +50,9 @@ import { explainExcerpt } from "../repository-map.js";
 import { WorkspaceError, createWorkspace } from "../workspace.js";
 import { SECRET_FILE_NOTE, isSecretFile, maskDeep, maskSecrets, maskSnapshot } from "../../public/mask.js";
 import { handleUpgrade } from "./websocket.js";
+
+const HARNESS_MESSAGE =
+  /^(<(agent-message|task-notification|system-reminder|ci-monitor-event|side-sessions-event)[\s>]|Another Claude session sent a message:)/;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(here, "../../public");
@@ -127,7 +131,10 @@ export function createCanvasServer(options = {}) {
     },
   });
   // Launching agents is opt-in: no manager, no launch endpoint that does anything.
-  agents = options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo, sessionKey: (agent) => sessionKeys.get(agent) }) : null);
+  const { app, dataDir } = options;
+  const siblings = app && dataDir ? () => workspaceSiblings(repo, dataDir) : undefined;
+  agents =
+    options.agentManager ?? (options.agents ? createAgentManager({ bus: tasks.bus, repo, siblings, sessionKey: (agent) => sessionKeys.get(agent) }) : null);
   const findWorktree = (/** @type {string} */ id) => agents?.worktree?.(id) ?? tasks.contextWorktree(id);
   const watcher = createTestWatcher(repo, findWorktree);
   // Read-only views of the repository and of each launched run's worktree.
@@ -567,6 +574,9 @@ export function createCanvasServer(options = {}) {
         } catch {
           return sendJson(res, 400, { ok: false, error: "body must be JSON" });
         }
+        // The prompt hook also fires for messages the harness writes (subagent reports, task notices). Nobody typed those.
+        if (body.source === "claude-code" && HARNESS_MESSAGE.test(String(body.request ?? "").trimStart()))
+          return sendJson(res, 202, { ok: true, accepted: false, ignored: true, repo });
         // `repo` is intentionally ignored if present. See constraint 2.
         const source = body.source ? `http:${String(body.source).slice(0, 32)}` : "http";
         const tool = typeof body.tool === "string" && /^[a-z_]{1,40}$/.test(body.tool) ? body.tool : null;

@@ -141,6 +141,8 @@ test(
 
     // Back to Automatic, on a follow-up, after a reload that kept the choice.
     await page.reload();
+    // In a task the message box is one line, and its menus show once it is used.
+    await page.locator("#request").focus();
     await quick.waitFor();
     assert.equal(await quick.inputValue(), "gpt-small");
     await quick.selectOption("");
@@ -185,6 +187,7 @@ test(
     await page.locator("#start-agent", { hasText: "Claude Code" }).waitFor();
     await page.goto(`${url}/?task=${firstTask}`);
     await page.locator("#start-agent", { hasText: "Continue with Codex" }).waitFor();
+    await page.locator("#request").focus();
     await starter.selectOption("cursor");
     await page.locator("#request").fill("One more thing");
     await start.click();

@@ -477,6 +477,161 @@
   display: none;
 }
 
+/* Flow view: five steps, the files, one line. The record is behind Details. */
+.flow {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.flow-steps {
+  display: grid;
+  /* Each step is as wide as its words need, so "Understand" is not cut on a phone. */
+  grid-template-columns: repeat(5, minmax(0, auto));
+  gap: 4px;
+}
+.flow-step {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 1px;
+  min-width: 0;
+  padding: 6px 2px;
+  border: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.3;
+}
+.flow-step[data-state="todo"] {
+  border-style: dashed;
+  color: var(--muted);
+}
+.flow-step[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.flow-step[data-state="current"] .flow-name {
+  font-weight: 700;
+}
+.flow-step[data-state="done"] .flow-mark {
+  color: var(--success);
+}
+.flow-step[data-state="current"] .flow-mark {
+  color: var(--accent);
+}
+.flow-step:is([data-state="failed"]) :is(.flow-mark, .flow-label) {
+  color: var(--danger);
+  font-weight: 700;
+}
+.flow-name,
+.flow-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flow-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+.flow-figure {
+  margin: 0;
+}
+.flow-map {
+  display: block;
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  font-size: 12px;
+  text-anchor: middle;
+}
+.flow-map text {
+  fill: var(--text);
+}
+.flow-link {
+  stroke: var(--border);
+  fill: none;
+}
+.flow-file {
+  cursor: pointer;
+}
+.flow-file rect {
+  fill: var(--added);
+  stroke: var(--success);
+  stroke-width: 1.5;
+}
+.flow-file[data-edited="false"] rect {
+  fill: var(--surface);
+  stroke: var(--control-border);
+  stroke-dasharray: 4 3;
+}
+.flow-file[data-edited="false"] text {
+  fill: var(--muted);
+}
+.flow-file:hover rect,
+.flow-file:focus-visible rect {
+  stroke: var(--focus);
+  stroke-width: 2.5;
+}
+.flow-file:focus-visible {
+  outline: none;
+}
+.flow-task rect {
+  fill: var(--raised);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.flow-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 14px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.flow-legend [data-edited]::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 5px;
+  border: 1.5px solid var(--success);
+  border-radius: 3px;
+  background: var(--added);
+}
+.flow-legend [data-edited="false"]::before {
+  border: 1.5px dashed var(--control-border);
+  background: none;
+}
+.flow-detail {
+  margin: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.flow-detail[data-state="failed"] {
+  color: var(--danger);
+}
+.task-drive {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  margin-bottom: 12px;
+}
+.task-drive[hidden] {
+  display: none;
+}
+.flow-details > summary {
+  margin-bottom: 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  cursor: pointer;
+}
+.flow-details[data-plain] > summary {
+  display: none;
+}
+
 /* Timeline */
 .phases-bar {
   display: flex;
@@ -680,6 +835,16 @@
 .task-usage,
 #task-usage {
   margin-left: 32px;
+}
+.flow-details:not([open]) ~ #task-usage {
+  margin-left: 0;
+}
+/* A count inside a sentence sits on the sentence's own line. */
+.phase-item .phase-fold > summary {
+  font: inherit;
+  line-height: inherit;
+  padding: 0;
+  min-height: 0;
 }
 
 /* The dock: what needs the user, then the one message box */
@@ -1473,6 +1638,12 @@ button.link {
   .review-phase {
     padding-left: 26px;
   }
+  .flow-step {
+    font-size: 12px;
+  }
+  .flow-label {
+    font-size: 11px;
+  }
   :is(.steering, #panel-activity, #task-usage, .live-step) {
     margin-left: 0;
   }
@@ -1512,4 +1683,124 @@ button.link {
 }
 .launch-field:first-child {
   grid-column: 1 / -1;
+}
+
+/* View menu: what is on screen, and how large */
+.view-menu {
+  position: relative;
+}
+.view-menu > summary {
+  color: var(--text);
+  padding: 4px 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.view-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.view-menu > div {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--raised);
+  white-space: nowrap;
+}
+#composer-show {
+  display: none;
+}
+.hide-composer .task-dock #ask {
+  display: none !important;
+}
+.hide-composer .task-dock .composer-host:has(#ask:not([hidden])) #composer-show {
+  display: block;
+  margin-left: auto;
+}
+
+/* In a task the message box is one line until it is used: the words, and the button that carries on. */
+.task-dock .composer.follow-up.folded:has(textarea:placeholder-shown):has(#composer-files[hidden]):has(#ask-live[hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 6px;
+}
+.task-dock .composer.follow-up.folded:has(textarea:placeholder-shown):has(#composer-files[hidden]):has(#ask-live[hidden]) > textarea {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  min-height: 0;
+  overflow: hidden;
+}
+.task-dock .composer.follow-up.folded:has(textarea:placeholder-shown):has(#composer-files[hidden]):has(#ask-live[hidden]) > .composer-foot {
+  margin: 0;
+}
+.task-dock .composer.follow-up.folded:has(textarea:placeholder-shown):has(#composer-files[hidden]):has(#ask-live[hidden]) > .composer-plan,
+.task-dock
+  .composer.follow-up.folded:has(textarea:placeholder-shown):has(#composer-files[hidden]):has(#ask-live[hidden])
+  > .composer-foot
+  > :not(.composer-actions),
+.task-dock
+  .composer.follow-up.folded:has(textarea:placeholder-shown):has(#composer-files[hidden]):has(#ask-live[hidden])
+  .composer-actions
+  > :not(#start-agent, #send) {
+  display: none;
+}
+
+@media (min-width: 1181px) {
+  .hide-activity .task-split,
+  .hide-evidence .task-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hide-evidence .task-evidence,
+  .hide-activity .thread-scroll {
+    display: none;
+  }
+  .hide-evidence .task-thread {
+    border: 0;
+  }
+  .hide-activity .task-split {
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .hide-activity .task-thread {
+    display: contents;
+  }
+  .hide-activity .task-evidence {
+    grid-area: 1 / 1;
+  }
+  .hide-activity .task-dock {
+    grid-row: 2;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+}
+@media (max-width: 1180px) {
+  .view-menu label:has([data-panel="activity"], [data-panel="evidence"]) {
+    display: none;
+  }
+}
+
+/* The box for a running agent follows the same two rules: one line until used, and it can be hidden. */
+.task-dock #steering-form.folded:not([hidden]):has(textarea:placeholder-shown):has(#steering-anchor[hidden]):has(#steering-error[hidden]) > textarea {
+  height: 22px;
+  min-height: 0;
+  overflow: hidden;
+}
+.task-dock #steering-form.folded:has(textarea:placeholder-shown):has(#steering-anchor[hidden]):has(#steering-error[hidden]) > .steering-foot,
+.task-dock #steering-form.folded:has(textarea:placeholder-shown):has(#steering-anchor[hidden]):has(#steering-error[hidden]) > .box-note {
+  display: none;
+}
+.hide-composer .task-dock #steering-form:has(#steering-anchor[hidden]) {
+  display: none !important;
+}
+.hide-composer .task-dock:has(#steering-form:not([hidden])) #composer-show {
+  display: block;
+  margin-left: auto;
+}
+.hide-composer .task-dock {
+  padding-block: 4px;
 }

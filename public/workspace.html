@@ -38,6 +38,22 @@
         <span>Find<span class="wide-only"> or run anything</span></span
         ><kbd>⌘ K</kbd>
       </button>
+      <details id="view-menu" class="view-menu">
+        <summary data-tip="Show or hide panels, and set the text size.">View</summary>
+        <div>
+          <label><input type="checkbox" data-panel="activity" checked /> Activity</label>
+          <label><input type="checkbox" data-panel="evidence" checked /> Evidence</label>
+          <label><input type="checkbox" data-panel="composer" checked /> Message box</label>
+          <label
+            >Text size
+            <select id="text-size">
+              <option value="0.9">Small</option>
+              <option value="1">Normal</option>
+              <option value="1.1">Large</option>
+            </select></label
+          >
+        </div>
+      </details>
       <button id="settings-open" class="subtle" type="button">Settings</button>
     </header>
     <div id="frame" class="workspace-frame">
@@ -115,36 +131,45 @@
           <div id="task-split" class="task-split" data-tab="activity">
             <section id="task-thread" class="task-thread" aria-label="Activity">
               <div id="thread-scroll" class="thread-scroll">
-                <section id="phases" class="phases" hidden aria-labelledby="phases-title">
-                  <div class="phases-bar">
-                    <h2 id="phases-title" class="sr-only">Run timeline</h2>
-                    <div class="reading-switch" data-reading-switch></div>
-                  </div>
-                  <ol id="phases-list" class="phases-list"></ol>
+                <section id="task-flow" class="flow" aria-label="Task flow" hidden>
+                  <div id="task-flow-steps" class="flow-steps" role="group" aria-label="Steps"></div>
+                  <figure id="task-flow-figure" class="flow-figure"></figure>
+                  <p id="task-flow-detail" class="flow-detail" aria-live="polite"></p>
                 </section>
+                <div id="task-drive" class="task-drive" role="group" aria-label="Who decides" hidden></div>
                 <p id="request-live-step" class="live-step" hidden></p>
-                <section id="review-overview" class="review-phase" aria-labelledby="review-heading" hidden>
-                  <h3 id="review-heading" class="phase-head"><span class="phase-dot"></span>Review</h3>
-                  <dl id="review-summary">
-                    <div>
-                      <dt>Changed</dt>
-                      <dd id="review-change"></dd>
-                    </div>
-                    <div>
-                      <dt>Tested</dt>
-                      <dd><span id="review-verified"></span> <span id="review-reported-gap" hidden></span></dd>
-                    </div>
-                    <div>
-                      <dt>Next</dt>
-                      <dd id="review-next"></dd>
-                    </div>
-                  </dl>
-                </section>
                 <section id="steering" class="steering" hidden aria-labelledby="steering-title">
                   <h3 id="steering-title">Messages to the agent</h3>
                   <ol id="steering-list" class="steering-list" aria-label="Your messages, oldest first"></ol>
                 </section>
-                <div id="panel-activity" class="task-panel"></div>
+                <details id="task-flow-details" class="flow-details">
+                  <summary>Details</summary>
+                  <section id="phases" class="phases" hidden aria-labelledby="phases-title">
+                    <div class="phases-bar">
+                      <h2 id="phases-title" class="sr-only">Run timeline</h2>
+                      <div class="reading-switch" data-reading-switch></div>
+                    </div>
+                    <ol id="phases-list" class="phases-list"></ol>
+                  </section>
+                  <section id="review-overview" class="review-phase" aria-labelledby="review-heading" hidden>
+                    <h3 id="review-heading" class="phase-head"><span class="phase-dot"></span>Review</h3>
+                    <dl id="review-summary">
+                      <div>
+                        <dt>Changed</dt>
+                        <dd id="review-change"></dd>
+                      </div>
+                      <div>
+                        <dt>Tested</dt>
+                        <dd><span id="review-verified"></span> <span id="review-reported-gap" hidden></span></dd>
+                      </div>
+                      <div>
+                        <dt>Next</dt>
+                        <dd id="review-next"></dd>
+                      </div>
+                    </dl>
+                  </section>
+                  <div id="panel-activity" class="task-panel"></div>
+                </details>
                 <details id="task-usage" class="output-details" hidden>
                   <summary>Task usage</summary>
                   <dl id="usage-values"></dl>
@@ -156,6 +181,7 @@
                   <h3 id="edit-question-title">Decision needed</h3>
                   <p id="edit-question-text"></p>
                   <button id="plan-go" class="primary" type="button" hidden>Go ahead with this plan</button>
+                  <button id="plan-see" type="button" hidden>See the plan</button>
                   <button id="edit-answer" type="button">Write your answer</button>
                   <button type="button" data-speak="edit-question-text">Listen to question</button>
                 </section>
@@ -180,7 +206,7 @@
                     <button id="failed-card-open" type="button" class="link">See the failure</button>
                   </div>
                 </section>
-                <form id="steering-form" class="message-box" hidden>
+                <form id="steering-form" class="message-box folded" hidden>
                   <p id="steering-anchor" class="steering-chip" hidden></p>
                   <label class="sr-only" for="steering-text">Message the agent</label>
                   <textarea id="steering-text" rows="2" maxlength="4000" placeholder="Message the agent…" aria-describedby="steering-intro"></textarea>
@@ -377,7 +403,8 @@
             </details>
             <button id="watch-suggest" type="button">Add fix suggestion to instructions</button>
           </section>
-          <form id="ask" class="composer message-box">
+          <button id="composer-show" class="subtle" type="button">Show message box</button>
+          <form id="ask" class="composer message-box folded">
             <label class="sr-only" for="request">Task instructions</label>
             <textarea
               id="request"

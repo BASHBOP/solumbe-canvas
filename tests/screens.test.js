@@ -53,3 +53,14 @@ test("an interface change is told from the files, not from the screenshots saved
   assert.equal(isEvidencePath("evidence/after/home.png"), true);
   assert.equal(isEvidencePath("public/logo.png"), false);
 });
+
+test("-before and -after names pair only when both are there", () => {
+  const screens = taskScreens([run("a", "evidence/list-before.png", "evidence/list-after.png", "evidence/menu-after.png")]);
+  assert.deepEqual(
+    screens.map((screen) => [screen.title, screen.kind]),
+    [
+      ["List", "pair"],
+      ["menu-after.png", "single"],
+    ],
+  );
+});

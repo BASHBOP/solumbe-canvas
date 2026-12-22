@@ -156,3 +156,10 @@ test("failed, stale, and missing checks never get a passing summary", () => {
   assert.equal(untested.verified, "No project checks recorded.");
   assert.match(untested.next, /Run project checks/);
 });
+
+test("a criterion that names a command is linked to it, unless a link was chosen", async () => {
+  const { criterionLinks } = await import("../public/task-evidence.js");
+  const rows = [{ command: "npm run lint" }, { command: "npm run test" }];
+  const detail = { task: { criteria: ["npm test passes", "Screens look right", "npm run lint passes"] }, criterionLinks: { 2: 1 } };
+  assert.deepEqual(criterionLinks(detail, rows), { 0: 1, 2: 1 });
+});

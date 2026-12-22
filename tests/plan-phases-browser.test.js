@@ -75,6 +75,8 @@ test(
       });
 
       const page = await browser.newPage();
+      // The timeline is behind Details, which this test reads throughout.
+      await page.addInitScript(() => globalThis.localStorage.setItem("canvas:flow-details", "1"));
       await page.goto(`${url}/?task=${task.id}`);
       await page.locator("#phases").waitFor();
       await page.locator("#phases .plan-option").first().waitFor();

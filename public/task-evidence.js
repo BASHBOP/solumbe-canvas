@@ -50,6 +50,18 @@ export function checkEvidence(detail) {
   return { rows, passed: Boolean(rows.length && check?.verdict === "passed" && rows.every((r) => r.status === "Passed")) };
 }
 
+// "npm test passes" names its own check, so it needs no link by hand. A link the person chose wins.
+export function criterionLinks(detail, rows) {
+  const plain = (command) => command.replace(/^npm run test$/, "npm test");
+  const links = { ...detail.criterionLinks };
+  for (const [index, criterion] of (detail.task.criteria ?? []).entries()) {
+    const named = /^`?(npm (?:run )?[\w:-]+)`? passes\.?$/i.exec(criterion.trim());
+    const row = named ? rows.findIndex((item) => plain(item.command) === plain(named[1])) : -1;
+    if (row >= 0 && links[index] === undefined) links[index] = row;
+  }
+  return links;
+}
+
 // Project checks describe a particular worktree, never whether a release is ready.
 export function reviewGuidance({ task, checks, report, linkedDependencies = [], detailStale = false, validating = false }) {
   const statuses = checks.rows.map(({ status }) => status);
