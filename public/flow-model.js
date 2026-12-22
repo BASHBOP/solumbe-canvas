@@ -15,25 +15,29 @@ const name = (file) => file.split("/").at(-1) || file;
 /** @param {string[]} files */
 const named = (files) => files.slice(0, 2).map(name).join(", ") + (files.length > 2 ? ` +${files.length - 2} more` : "");
 
-/** The project checks when any has a result, otherwise the checks the agent ran itself (the latest result of each command). */
+/** The project checks when configured, otherwise the checks the agent ran itself (the latest result of each command). */
 function checkStep(/** @type {any} */ model, /** @type {{ command: string, status: string }[]} */ rows) {
-  const recorded = rows.filter((row) => row.status !== "Not run");
+  if (rows.length && rows.every((row) => row.status === "Not run")) return { state: "todo", label: "Not run", detail: "No checks recorded" };
   const latest = new Map(model.check.commands.map((/** @type {any} */ run) => [run.command, run.status]));
-  const results = recorded.length
-    ? recorded.map((row) => ({ command: row.command, result: row.status === "Passed" ? "passed" : row.status === "Failed" ? "failed" : "open" }))
+  const results = rows.length
+    ? rows.map((row) => ({ command: row.command, result: row.status === "Passed" ? "passed" : row.status === "Failed" ? "failed" : "open" }))
     : [...latest].map(([command, status]) => ({ command, result: status === "ok" ? "passed" : status === "error" ? "failed" : "open" }));
   const failed = results.filter((entry) => entry.result === "failed");
   const passed = results.filter((entry) => entry.result === "passed");
-  const by = recorded.length ? "" : " · run by the agent";
+  const by = rows.length ? "" : " · run by the agent";
   if (failed.length)
     return {
       state: "failed",
       label: `${failed.length} failed`,
       detail: `${failed[0].command} failed${failed.length > 1 ? ` (+${failed.length - 1})` : ""}${by}`,
     };
-  if (!results.length) return { state: "todo", label: rows.length ? "Not run" : "None yet", detail: "No checks recorded" };
+  if (!results.length) return { state: "todo", label: "None yet", detail: "No checks recorded" };
   if (passed.length === results.length) return { state: "done", label: `${passed.length} passed`, detail: `${plural(passed.length, "check")} passed${by}` };
-  const word = recorded.some((row) => row.status === "Stale evidence") ? "Stale" : "Unconfirmed";
+  if (passed.length && rows.every((row) => row.status === "Passed" || row.status === "Not run")) {
+    const label = `${passed.length} of ${rows.length} passed`;
+    return { state: "todo", label, detail: `${label} · ${rows.length - passed.length} pending` };
+  }
+  const word = rows.some((row) => row.status === "Stale evidence") ? "Stale" : "Unconfirmed";
   return { state: "todo", label: word, detail: word === "Stale" ? "Checks are older than these files" : "Check results are not confirmed" };
 }
 

@@ -119,3 +119,28 @@ test("the interface's Go ahead button sends words the server takes as a go-ahead
   const question = page.match(/"Decision needed: (Go ahead[^"]+)"/)?.[1];
   assert.ok(question && PLAN_ONLY_QUESTION.startsWith(question));
 });
+
+test("rejection, qualifications and revision requests keep the shown plan read-only", () => {
+  const runs = [attempt(2, { planOnly: true }, { planOnly: true, result: "PLAN" })];
+  for (const body of [
+    "I don't approve this plan.",
+    "Continue planning.",
+    "Looks good, but hold off.",
+    "Great, revise step two.",
+    "Go ahead only after I confirm",
+    "Yes, `hold off`",
+    "Looks good, make the change?",
+  ]) {
+    assert.deepEqual(planOnlyState({ messages: [user(3, body)], runs }), { planOnly: true, plan: "PLAN" }, body);
+  }
+});
+
+test("Claude planning exposes only file inspection, even with siblings and an MCP config", () => {
+  const input = { prompt: "p", cwd: "/w", model: null, siblings: ["/other"], mcpConfig: "fixture" };
+  const args = agentArgs("claude", { ...input, readOnly: true });
+  assert.ok(args.includes("--restricted") && args.includes("--strict-mcp-config"));
+  assert.equal(args[args.indexOf("--tools") + 1], "Read,Glob,Grep");
+  assert.ok(!args.some((arg) => /Bash|mcp__|--mcp-config|fixture|project,local/.test(arg)));
+  const edit = agentArgs("claude", input);
+  assert.ok(edit.includes("Bash(npm test:*)") && edit.includes("--mcp-config") && !edit.includes("--restricted"));
+});

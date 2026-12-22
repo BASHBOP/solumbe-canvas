@@ -98,7 +98,7 @@ test(
       assert.match(await page.locator("#request-view").innerText(), /Nothing blocks it/);
 
       // A comment is not a go-ahead: the agent plans again, still read-only, with the plan it showed.
-      await box.fill("Keep the old label in the tooltip");
+      await box.fill("I don't approve this plan.");
       await page.locator("#start-agent").click();
       await go.waitFor({ state: "hidden" });
       await go.waitFor({ timeout: 20000 });
