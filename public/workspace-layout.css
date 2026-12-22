@@ -890,7 +890,7 @@ button.link {
 .composer-actions select {
   padding: 6px 8px;
 }
-#codex-model {
+#composer-model {
   max-width: 190px;
   text-overflow: ellipsis;
 }
@@ -1504,7 +1504,7 @@ button.link {
   padding: 2px 8px;
   font-size: 13px;
 }
-.composer-actions:has(#start-codex:not([hidden])) #submit-shortcut {
+.composer-actions:has(#start-agent:not([hidden])) #submit-shortcut {
   display: none;
 }
 .composer-actions :is(button, select) {

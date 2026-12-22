@@ -400,6 +400,8 @@
                   <span id="send-label">Start task</span><span class="send-arrow" aria-hidden="true">↑</span>
                 </button>
                 <kbd id="submit-shortcut" aria-hidden="true">⌘ ↵</kbd>
+                <select id="composer-agent" aria-label="Agent" hidden></select>
+                <select id="composer-model" aria-label="Model" hidden></select>
                 <select
                   id="run-mode"
                   class="run-mode"
@@ -410,8 +412,7 @@
                   <option value="agent">Agent mode</option>
                   <option value="pair">Pair mode</option>
                 </select>
-                <select id="codex-model" aria-label="Codex model" hidden></select>
-                <button id="start-codex" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" hidden>Start with Codex</button>
+                <button id="start-agent" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" hidden>Start with Codex</button>
               </div>
             </div>
           </form>
