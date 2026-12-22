@@ -150,18 +150,34 @@ export function createTaskService(options) {
     if (model && !isModelName(model)) throw Object.assign(new Error("That is not a model name"), { status: 400 });
   }
 
-  /** @param {any} body */
-  async function prepare(body, startCodex = false) {
+  /**
+   * The agent the message box asked to start once the context is ready, or null to only prepare it.
+   * `startCodex` is what a page from before the agent menu sends.
+   * @param {any} body @returns {import('../agents.js').AgentName|null}
+   */
+  function agentToStart(body) {
+    const agent = body.startAgent ?? (body.startCodex === true ? "codex" : null);
+    if (agent !== null && !AGENT_NAMES.includes(agent)) throw Object.assign(new Error("Unknown agent"), { status: 400 });
+    return agent;
+  }
+
+  /** @param {any} body @param {import('../agents.js').AgentName|null} [startAgent] */
+  async function prepare(body, startAgent = null) {
     checkModel(body.model);
     if (stopping) throw Object.assign(new Error("The task service is stopping"), { status: 503 });
     if (jobs.size >= 2) throw Object.assign(new Error("Two tasks are already preparing context. Try again when one finishes."), { status: 429 });
-    if (startCodex && !options.agents()?.status().available?.codex)
-      throw Object.assign(new Error("Codex is unavailable. Check the Codex CLI in Settings."), { status: 409 });
+    if (startAgent && !options.agents()?.status().available?.[startAgent])
+      throw Object.assign(new Error(`${AGENTS[startAgent].label} is unavailable. Check its CLI in Settings.`), { status: 409 });
     const id = runId(body, "context");
     const before = await call("getTask", body);
     const request = requestFor(before);
 
-    const queued = await call("beginRun", { ...body, runId: id, purpose: "context", input: { request, online, ...(startCodex && { launchAgent: "codex" }) } });
+    const queued = await call("beginRun", {
+      ...body,
+      runId: id,
+      purpose: "context",
+      input: { request, online, ...(startAgent && { launchAgent: startAgent }) },
+    });
     if (queued.replayed) return queued;
     owned.add(id);
     const job = (async () => {
@@ -188,14 +204,14 @@ export function createTaskService(options) {
               ? "Repository inputs changed during analysis. Prepare context again."
               : null,
         });
-        if (startCodex && finished.task.state === "ready") {
+        if (startAgent && finished.task.state === "ready") {
           try {
             await launch(
               {
                 taskId: body.taskId,
                 version: finished.task.version,
                 mutationId: "launch-" + id,
-                agent: "codex",
+                agent: startAgent,
                 decisionMode: "ask",
                 mode: body.mode,
                 model: body.model,
@@ -524,16 +540,14 @@ export function createTaskService(options) {
     },
     async create(/** @type {any} */ body) {
       checkModel(body.model);
+      const startAgent = agentToStart(body);
       const created = await call("createTask", body);
       if (body.prepare !== true) return created;
       const taskId = created.task.id;
       const saved = await call("getTask", { taskId });
       if (saved.runs.length || saved.task.version !== created.task.version) return saved;
       try {
-        return await prepare(
-          { taskId, version: created.task.version, mutationId: `initial-${taskId}`, mode: body.mode, model: body.model },
-          body.startCodex === true,
-        );
+        return await prepare({ taskId, version: created.task.version, mutationId: `initial-${taskId}`, mode: body.mode, model: body.model }, startAgent);
       } catch (problem) {
         return { ...(await call("getTask", { taskId })), preparationError: String(/** @type {Error} */ (problem).message) };
       }
@@ -566,11 +580,12 @@ export function createTaskService(options) {
         const waiting = approvalOnly.test(body.body.trim()) && (await call("getTask", body));
         if (!(waiting && waiting.task.state === "blocked" && isPlanOnlyRun(waiting.runs.at(-1)))) return draftPr(body);
       }
-      if (body.startCodex === true && (publishing.has(body.taskId) || checking.has(body.taskId)))
+      const startAgent = agentToStart(body);
+      if (startAgent && (publishing.has(body.taskId) || checking.has(body.taskId)))
         throw Object.assign(new Error("Wait for the current checks or PR update to finish."), { status: 409 });
       checkModel(body.model);
       const saved = await call("addMessage", body);
-      if (body.startCodex !== true || saved.task.state !== "draft") return saved;
+      if (!startAgent || saved.task.state !== "draft") return saved;
       const current = await call("getTask", body);
       if (current.task.version !== saved.task.version) return current;
       try {
@@ -582,7 +597,7 @@ export function createTaskService(options) {
             mode: body.mode,
             model: body.model,
           },
-          true,
+          startAgent,
         );
       } catch (error) {
         return { ...(await call("getTask", body)), preparationError: String(/** @type {Error} */ (error).message ?? error) };

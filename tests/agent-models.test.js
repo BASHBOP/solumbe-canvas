@@ -92,7 +92,7 @@ const modelArg = (args) => {
 };
 
 test(
-  "the model chosen in the page starts the agent, is remembered per agent, and Automatic leaves it alone",
+  "the agent and model chosen in the page start, are remembered, and Automatic leaves the model alone",
   { skip: process.env.CANVAS_BROWSER_TESTS !== "1" },
   async (t) => {
     const home = await codexHome(t);
@@ -124,18 +124,18 @@ test(
     await page.goto(url);
 
     // The message box: Codex's models, with the configured one named.
-    const quick = page.getByRole("combobox", { name: "Codex model" });
+    const quick = page.getByRole("combobox", { name: "Model", exact: true });
     await quick.waitFor();
     assert.deepEqual(await quick.locator("option").allInnerTexts(), ["Automatic (GPT-Big)", "GPT-Big", "GPT-Small"]);
     await quick.selectOption("gpt-small");
     await page.locator("#request").fill("Fix the label");
-    await page.locator("#start-codex").click();
-    await page.locator("#start-codex", { hasText: "Continue with Codex" }).waitFor();
+    await page.locator("#start-agent").click();
+    await page.locator("#start-agent", { hasText: "Continue with Codex" }).waitFor();
     assert.equal(modelArg(spawned[0].args), "gpt-small");
     await page.setViewportSize({ width: 390, height: 844 });
     // The menus do not push the button off a narrow window. The page redraws after a resize, so wait for it to be shown.
     await page.waitForFunction(
-      "(({ left, right, width }) => width > 0 && left >= 0 && right <= innerWidth)(document.querySelector('#start-codex').getBoundingClientRect())",
+      "(({ left, right, width }) => width > 0 && left >= 0 && right <= innerWidth)(document.querySelector('#start-agent').getBoundingClientRect())",
     );
     await page.setViewportSize({ width: 1440, height: 900 });
 
@@ -145,11 +145,53 @@ test(
     assert.equal(await quick.inputValue(), "gpt-small");
     await quick.selectOption("");
     await page.locator("#request").fill("And the tooltip");
-    await page.locator("#start-codex").click();
+    await page.locator("#start-agent").click();
     await page.waitForFunction("!document.querySelector('#request').value");
-    await page.locator("#start-codex", { hasText: "Continue with Codex" }).waitFor();
+    await page.locator("#start-agent", { hasText: "Continue with Codex" }).waitFor();
     assert.equal(spawned.length, 2);
     assert.equal(modelArg(spawned[1].args), null, "Codex's own settings decide");
+
+    // The message box starts any agent. The model menu follows it, and an agent with no list has none.
+    const firstTask = (await (await fetch(`${url}/tasks`)).json()).tasks[0].id;
+    const started = async (count) => {
+      const deadline = Date.now() + 15_000;
+      while (spawned.length < count && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(spawned.length, count);
+    };
+    const starter = page.getByRole("combobox", { name: "Agent", exact: true });
+    const start = page.locator("#start-agent");
+    await page.getByRole("button", { name: "New task" }).click();
+    await page.locator("#start-agent", { hasText: "Start with Codex" }).waitFor();
+    await starter.selectOption("copilot");
+    assert.equal(await start.innerText(), "Start with Copilot");
+    assert.equal(await quick.isVisible(), false);
+    await starter.selectOption("claude");
+    assert.equal(await start.innerText(), "Start with Claude Code");
+    await quick.selectOption("haiku");
+    await page.locator("#request").fill("Fix a third label");
+    await start.click();
+    await page.locator("#start-agent", { hasText: "Continue with Claude Code" }).waitFor();
+    assert.equal(spawned.length, 3);
+    assert.equal(spawned[2].bin, "/bin/claude");
+    assert.equal(modelArg(spawned[2].args), "haiku");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(
+      "(({ left, right, width }) => width > 0 && left >= 0 && right <= innerWidth)(document.querySelector('#start-agent').getBoundingClientRect())",
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // New tasks use the last choice. A task that Codex worked on stays with Codex until another agent is picked for it.
+    await page.goto(url);
+    await page.locator("#start-agent", { hasText: "Claude Code" }).waitFor();
+    await page.goto(`${url}/?task=${firstTask}`);
+    await page.locator("#start-agent", { hasText: "Continue with Codex" }).waitFor();
+    await starter.selectOption("cursor");
+    await page.locator("#request").fill("One more thing");
+    await start.click();
+    await started(4);
+    await page.locator("#start-agent", { hasText: "Continue with Cursor" }).waitFor();
+    assert.match(spawned[3].args.join(" "), /One more thing/);
+    assert.equal((await server.tasks.call("getTask", { taskId: firstTask })).runs.at(-1).input.agent, "cursor");
 
     // The launch card: the menu follows the agent.
     const { task } = await server.tasks.call("createTask", { request: "Fix another label", mutationId: "second" });
@@ -170,11 +212,18 @@ test(
     assert.equal(await model.inputValue(), "opus");
     await page.getByRole("button", { name: "Start Claude Code" }).click();
     await page.waitForFunction("!document.querySelector('.launch-fields')");
-    const deadline = Date.now() + 10_000;
-    while (spawned.length < 3 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(modelArg(spawned[2].args), "opus");
+    await started(5);
+    assert.equal(modelArg(spawned[4].args), "opus");
     const detail = await server.tasks.call("getTask", { taskId: task.id });
     assert.equal(detail.runs.at(-1).input.model, "opus");
+
+    // An unknown agent is refused before anything is saved.
+    const unknown = await fetch(`${url}/tasks`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ request: "x", prepare: true, startAgent: "constructor", mutationId: "unknown" }),
+    });
+    assert.equal(unknown.status, 400);
 
     // Not a model name: refused before anything is saved or started.
     const refused = await fetch(`${url}/tasks`, {
@@ -183,6 +232,6 @@ test(
       body: JSON.stringify({ request: "x", prepare: true, startCodex: true, model: "--yolo", mutationId: "bad" }),
     });
     assert.equal(refused.status, 400);
-    assert.equal(spawned.length, 3);
+    assert.equal(spawned.length, 5);
   },
 );

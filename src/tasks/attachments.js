@@ -42,7 +42,8 @@ export function validateAttachments(input) {
         const result = spawnSync(
           process.execPath,
           ["--max-old-space-size=192", fileURLToPath(new URL("./extract-document.js", import.meta.url)), format.reader],
-          { input: bytes, encoding: "utf8", timeout: 10000, maxBuffer: 256000 },
+          // Reading takes well under a second, but a busy Mac can take over ten to start the reader, and that wait counts too.
+          { input: bytes, encoding: "utf8", timeout: 30000, maxBuffer: 256000 },
         );
         if (result.status !== 0) throw Error(result.stderr?.slice(0, 160) || "Local reader exceeded its limits");
         ({ text, note } = JSON.parse(result.stdout));

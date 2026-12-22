@@ -83,7 +83,7 @@ test(
       await page.goto(url);
       const box = page.locator("#request");
       await box.fill("Fix the label. Don't write code yet. Show me your plan.");
-      await page.locator("#start-codex").click();
+      await page.locator("#start-agent").click();
 
       const go = page.getByRole("button", { name: "Go ahead with this plan" });
       await go.waitFor({ timeout: 20000 });
@@ -97,7 +97,7 @@ test(
 
       // A comment is not a go-ahead: the agent plans again, still read-only, with the plan it showed.
       await box.fill("Keep the old label in the tooltip");
-      await page.locator("#start-codex").click();
+      await page.locator("#start-agent").click();
       await go.waitFor({ state: "hidden" });
       await go.waitFor({ timeout: 20000 });
       assert.equal(spawned.length, 2);

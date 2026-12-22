@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Choose the agent in the message box.** An **Agent** menu lets you start Codex, Claude Code, Copilot or Cursor straight away; before, only Codex had a shortcut. New tasks use your last choice, and a follow-up stays with the agent that last worked on the task unless you pick another. **Go ahead with this plan** now starts whichever agent wrote the plan.
+- **Good attachments are no longer rejected on a busy computer.** Word, Excel and PDF files could be refused as “unreadable or corrupt” when the reader was slow to start.
+
 ## 0.2.9
 
 - **Choose the model.** A **Model** menu sits next to the agent when you start a run, and beside **Start with Codex** in the message box. **Automatic** is the default and works as before: Codex uses the model in its own settings, and Solumbe picks Haiku, Sonnet or Opus for Claude Code. Your choice is remembered for each agent. Copilot and Cursor still choose their own model, so they show no menu.

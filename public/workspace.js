@@ -561,6 +561,52 @@ async function agentAction(run, action) {
   }
 }
 
+/** The names short enough for a button. */
+const shortAgent = { claude: "Claude Code", codex: "Codex", copilot: "Copilot", cursor: "Cursor" };
+/** The agent picked in the message box for a task's next run. Once that run exists, the task goes on with the agent it used. */
+const pickedAgents = new Map();
+
+/**
+ * The agent the message box starts: the one picked for this task, then the one that last worked on it, then the user's last
+ * choice, then Codex, then whichever is installed. Null when none is.
+ */
+function composerAgent(run) {
+  const available = health?.agents?.available ?? {};
+  const attempts = run?.detail?.runs?.filter((attempt) => attempt.purpose === "execution") ?? [];
+  const picked = pickedAgents.get(run?.task?.id);
+  const order = [
+    picked?.after === attempts.length ? picked.agent : null,
+    attempts.at(-1)?.input.agent,
+    pref.get("composer-agent"),
+    "codex",
+    ...Object.keys(shortAgent),
+  ];
+  return order.find((agent) => shortAgent[agent] && available[agent]) ?? null;
+}
+
+function fillAgents(select, chosen) {
+  const available = health.agents.available ?? {};
+  const signature = JSON.stringify(available);
+  if (select.dataset.agents !== signature) {
+    select.dataset.agents = signature;
+    select.replaceChildren(
+      ...Object.entries(shortAgent).map(([agent, label]) => {
+        const option = new window.Option(label + (available[agent] ? "" : " (unavailable)"), agent);
+        option.disabled = !available[agent];
+        return option;
+      }),
+    );
+  }
+  if (select.value !== chosen) select.value = chosen;
+}
+byId("composer-agent").addEventListener("change", (event) => {
+  const run = currentRun();
+  if (run?.task)
+    pickedAgents.set(run.task.id, { agent: event.target.value, after: run.detail.runs.filter((attempt) => attempt.purpose === "execution").length });
+  pref.set("composer-agent", event.target.value);
+  render();
+});
+
 /** The model the user last chose for this agent, while the agent still offers it. Empty is Automatic. */
 function chosenModel(agent) {
   const saved = pref.get("model-" + agent) ?? "";
@@ -968,14 +1014,14 @@ async function goAhead() {
   const run = currentRun();
   if (!planAwaitsGo(run)) return;
   const attempt = run.detail.runs.at(-1);
-  const startCodex = attempt.input.agent === "codex" && Boolean(health?.agents?.available?.codex);
+  const startAgent = health?.agents?.available?.[attempt.input.agent] ? attempt.input.agent : null;
   try {
     const saved = await taskAction("messages", {
       body: "Go ahead with this plan.",
       decisionRunId: attempt.id,
-      ...(startCodex && { startCodex, mode: byId("run-mode").value, model: chosenModel("codex") }),
+      ...(startAgent && { startAgent, mode: byId("run-mode").value, model: chosenModel(startAgent) }),
     });
-    if (saved && !startCodex) await taskAction("prepare", {}, "POST", saved.task);
+    if (saved && !startAgent) await taskAction("prepare", {}, "POST", saved.task);
   } catch {
     // taskAction already shows the error.
   }
@@ -2031,14 +2077,14 @@ function render() {
   composer.setAttribute("aria-busy", String(Boolean(saving)));
   const awaitingDecision = run?.task?.blockedReason?.startsWith("Decision needed: ");
   const planReady = planAwaitsGo(run);
-  const quick = byId("start-codex");
-  quick.hidden =
-    Boolean(run && (!run.task || ["running", "ready"].includes(run.task.state) || run.task.archivedAt)) ||
-    !health?.agents?.enabled ||
-    !health.agents.available?.codex;
-  quick.textContent = run?.task ? "Continue with Codex" : "Start with Codex";
+  const quick = byId("start-agent");
+  const starter = composerAgent(run);
+  quick.hidden = Boolean(run && (!run.task || ["running", "ready"].includes(run.task.state) || run.task.archivedAt)) || !health?.agents?.enabled || !starter;
+  quick.textContent = (run?.task ? "Continue with " : "Start with ") + (shortAgent[starter] ?? "");
+  byId("composer-agent").hidden = quick.hidden;
+  if (!quick.hidden) fillAgents(byId("composer-agent"), starter);
   byId("run-mode").hidden = quick.hidden;
-  byId("codex-model").hidden = !fillModels(byId("codex-model"), "codex") || quick.hidden;
+  byId("composer-model").hidden = quick.hidden || !fillModels(byId("composer-model"), starter);
   byId("send").hidden = Boolean(run?.task && !quick.hidden);
   quick.disabled = byId("send").disabled;
   byId("send").setAttribute("aria-keyshortcuts", quick.hidden ? "Meta+Enter Control+Enter" : "");
@@ -2299,11 +2345,18 @@ function renderComposerFiles() {
   const previews = byId("composer-files");
   const images = draftFiles.get(selected) ?? [];
   previews.replaceChildren();
-  const savedFiles = byId("start-codex").hidden ? [] : (currentRun()?.detail?.attachments ?? []);
+  const savedFiles = byId("start-agent").hidden ? [] : (currentRun()?.detail?.attachments ?? []);
+  const starter = composerAgent(currentRun());
   previews.hidden = !images.length && !savedFiles.length;
   for (const file of savedFiles) {
-    const mode = handoffMode(file, "codex");
-    previews.append(el("small", null, file.name + " · Codex · " + (mode === "original" ? "original image" : mode === "text" ? "extracted text" : "skipped")));
+    const mode = handoffMode(file, starter);
+    previews.append(
+      el(
+        "small",
+        null,
+        file.name + " · " + shortAgent[starter] + " · " + (mode === "original" ? "original image" : mode === "text" ? "extracted text" : "skipped"),
+      ),
+    );
   }
   for (const image of images) {
     const figure = el("div", "instruction-image");
@@ -2324,10 +2377,10 @@ function renderComposerFiles() {
     remove.disabled = savingInstructions.has(selected);
     if (fileFormat(image.file.name)?.reader === "image") figure.append(preview);
     figure.append(el("span", null, fileLabel(image.file.name, image.file.size)), remove);
-    if (!byId("start-codex").hidden) {
+    if (!byId("start-agent").hidden) {
       const format = fileFormat(image.file.name);
-      const sharing = format?.reader === "image" ? (format.native?.includes("codex") ? "original image" : "skipped") : "text if readable";
-      figure.append(el("small", null, "Codex · " + sharing));
+      const sharing = format?.reader === "image" ? (format.native?.includes(starter) ? "original image" : "skipped") : "text if readable";
+      figure.append(el("small", null, shortAgent[starter] + " · " + sharing));
     }
     previews.append(figure);
   }
@@ -2409,7 +2462,7 @@ byId("ask").addEventListener("submit", async (event) => {
   const input = byId("request");
   const text = input.value.trim();
   if (!text || byId("send").disabled) return;
-  const startCodex = event.submitter === byId("start-codex");
+  const startAgent = event.submitter === byId("start-agent") ? composerAgent(currentRun()) : null;
   const taskKey = selected;
   const images = draftFiles.get(taskKey) ?? [];
   const current = currentRun();
@@ -2426,7 +2479,7 @@ byId("ask").addEventListener("submit", async (event) => {
     if (existingTask) {
       saved = await taskAction(
         "messages",
-        { body: text, attachments, decisionRunId, ...(startCodex && { startCodex, mode: byId("run-mode").value, model: chosenModel("codex") }) },
+        { body: text, attachments, decisionRunId, ...(startAgent && { startAgent, mode: byId("run-mode").value, model: chosenModel(startAgent) }) },
         "POST",
         existingTask,
       );
@@ -2445,7 +2498,7 @@ byId("ask").addEventListener("submit", async (event) => {
         criteria,
         attachments,
         prepare: true,
-        ...(startCodex && { startCodex, mode: byId("run-mode").value, model: chosenModel("codex") }),
+        ...(startAgent && { startAgent, mode: byId("run-mode").value, model: chosenModel(startAgent) }),
         mutationId: window.crypto.randomUUID(),
       });
       tasks.set(saved.task.id, saved.task);
@@ -2461,7 +2514,7 @@ byId("ask").addEventListener("submit", async (event) => {
       if (selected === saved.task.id && saved.preparationError) error(saved.preparationError);
     } else if (saved.preparationError) {
       if (selected === taskKey) error(saved.preparationError);
-    } else if (!startCodex && saved.task.state === "draft") {
+    } else if (!startAgent && saved.task.state === "draft") {
       savingInstructions.set(taskKey, "Preparing context…");
       await taskAction("prepare", {}, "POST", saved.task);
     }
@@ -2851,7 +2904,7 @@ document.addEventListener("keydown", (event) => {
   if (!modifier || event.altKey || document.querySelector("dialog[open]")) return;
   if (event.key === "Enter" && byId("ask").contains(event.target) && !event.isComposing && !event.shiftKey) {
     event.preventDefault();
-    byId("ask").requestSubmit(byId("start-codex").hidden ? byId("send") : byId("start-codex"));
+    byId("ask").requestSubmit(byId("start-agent").hidden ? byId("send") : byId("start-agent"));
   }
   if (event.key.toLowerCase() === "k") {
     event.preventDefault();
