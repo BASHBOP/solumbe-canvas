@@ -13,6 +13,8 @@ import { renderMarkdown } from "/markdown.js";
 import { createSteeringView } from "/steering-view.js";
 import { createPlanView } from "/plan-view.js";
 import { buildPhases, decisionLines } from "/plan-phases.js";
+import { changesInterface, isEvidencePath, taskScreens } from "/screens.js";
+import { createScreensView } from "/screens-view.js";
 import { setupReadingSwitches } from "/reading-switch.js";
 import { canMessage, clip, marker, startMessage } from "/steering-store.js";
 
@@ -56,16 +58,17 @@ const phases = {
 const terminal = ["done", "failed", "cancelled"];
 const taskLabels = {
   draft: "Draft",
-  ready: "Context ready",
+  ready: "Ready to start",
   running: "In progress",
   blocked: "Needs attention",
   review: "Ready to review",
   done: "Accepted",
   cancelled: "Cancelled",
 };
-const taskStateIcons = { blocked: "blocked", done: "checks" };
 const motion = window.matchMedia("(prefers-reduced-motion: no-preference)");
 const compactLayout = window.matchMedia("(max-width: 999px)");
+/** Wide enough for the activity and the evidence side by side. Below this they share one column, and Activity is a tab. */
+const wideLayout = window.matchMedia("(min-width: 1181px)");
 let selected = null;
 let tab = "activity";
 let health = null;
@@ -133,7 +136,7 @@ function root(run = currentRun()) {
 function status(run) {
   if (run.task) {
     if (run.task.archivedAt) return "Archived · History and changes are preserved";
-    if (tab === "activity" && ["review", "done"].includes(run.task.state)) {
+    if (["review", "done"].includes(run.task.state)) {
       const agent = run.agent?.agent;
       const summary = activityRunSummary(
         run.detail,
@@ -144,7 +147,7 @@ function status(run) {
     }
     return {
       draft: run.task.criteria.length ? "Draft saved · Ready to prepare context" : "Draft saved · Add acceptance criteria",
-      ready: "Context ready",
+      ready: "Ready to start",
       running: run.agent
         ? `${agentLabels[run.agent.agent] ?? "Coding agent"} ${run.agent.phase === "preparing" ? "is starting" : "is working"}`
         : "Preparing context",
@@ -302,6 +305,7 @@ function currentRun() {
 
 let renderedList = "";
 function listRequests() {
+  const run = currentRun();
   const container = byId("requests");
   const search = byId("request-search").value.trim().toLowerCase();
   const archived = byId("task-filter").value === "archived";
@@ -316,36 +320,35 @@ function listRequests() {
     listError,
     visible.map((t) => [t.id, t.title, t.state]),
     observations.map((r) => [r.id, r.request]),
+    Boolean(run?.task && waitingForDecision(run)),
   ]);
   if (signature === renderedList) return;
   renderedList = signature;
   container.replaceChildren();
-  for (const [label, finished] of [
-    [archived ? "Archived" : "Active", false],
-    ["Completed", true],
-  ]) {
-    const group = visible.filter((task) => (task.state === "done") === finished);
+  const waiting = selected && run?.task && waitingForDecision(run) ? selected : null;
+  const groupOf = (task) =>
+    task.archivedAt
+      ? "Archived"
+      : task.state === "running" && task.id !== waiting
+        ? "Running"
+        : ["done", "cancelled"].includes(task.state)
+          ? "Done"
+          : "Needs you";
+  for (const label of ["Needs you", "Running", "Done", "Archived"]) {
+    const group = visible.filter((task) => groupOf(task) === label);
     if (!group.length) continue;
-    if (finished) container.append(el("div", "group-label", label));
+    container.append(el("h2", "group-label", label));
     for (const task of group) {
       const item = button("", () => pick(task.id), "request-item");
       item.setAttribute("aria-current", String(task.id === selected));
-      item.dataset.state = task.archivedAt ? "archived" : task.state;
-      const status = el("small", null, task.archivedAt ? "Archived" : taskLabels[task.state]);
-      const iconName = taskStateIcons[item.dataset.state];
-      if (iconName) {
-        const namespace = "http://www.w3.org/2000/svg";
-        const icon = document.createElementNS(namespace, "svg");
-        icon.setAttribute("viewBox", "0 0 24 24");
-        icon.setAttribute("width", "14");
-        icon.setAttribute("height", "14");
-        icon.setAttribute("aria-hidden", "true");
-        const shape = document.createElementNS(namespace, "use");
-        shape.setAttribute("href", `/brand-icons.svg#${iconName}`);
-        icon.append(shape);
-        status.prepend(icon);
-      }
-      item.append(el("span", null, task.title), status);
+      item.dataset.state = task.archivedAt ? "archived" : task.id === waiting ? "waiting" : task.state;
+      const mark = el("i", "task-mark");
+      mark.setAttribute("aria-hidden", "true");
+      item.append(
+        mark,
+        el("span", null, task.title),
+        el("small", null, task.archivedAt ? "Archived" : task.id === waiting ? "Waiting for your decision" : taskLabels[task.state]),
+      );
       const row = el("div", "task-list-row");
       const actions = button("⋯", () => openRowActions(task.id), "task-row-actions");
       actions.setAttribute("aria-label", `Actions for ${task.title}`);
@@ -486,7 +489,9 @@ function runTaskAction(action) {
 }
 
 function setTab(next, focus = false) {
-  if (tasks.has(selected)) pref.set(`task-choice-${selected}`, next);
+  // A choice lasts for the stage it was made in, so a review still opens on its own evidence.
+  const task = tasks.get(selected);
+  if (task) pref.set(`task-view-${selected}`, `${taskDetail?.task.state ?? task.state}:${next}`);
   tab = next;
   documentOpen = false;
   inlineDoc = null;
@@ -494,13 +499,48 @@ function setTab(next, focus = false) {
   if (focus) byId(`tab-${next}`).focus();
 }
 
+const wantsActivity = () => {
+  if (!wideLayout.matches && tab !== "activity") setTab("activity");
+};
+
+/** The task's screenshots, and whether it changes the interface at all. */
+function screensOf(run) {
+  const attempts = run.task ? run.detail.runs : [{ id: run.id, purpose: "execution", outcome: run.agent }];
+  const screens = taskScreens(attempts, run.events);
+  const edited = run.agent ? buildPhases(run).type.edited : [];
+  return { screens, relevant: screens.length > 0 || changesInterface([...edited, ...(changedFiles.key === titleDiffKey ? changedFiles.paths : [])]) };
+}
+
+function tabOrder() {
+  return [...document.querySelectorAll("#tabs [data-tab]")]
+    .filter((node) => !node.hidden && (node.dataset.tab !== "activity" || !wideLayout.matches))
+    .map((node) => node.dataset.tab);
+}
+
 function selectStageTab(run) {
-  if (run.task) tab = stageTab(run.detail, pref.get(`task-choice-${selected}`));
-  for (const node of document.querySelectorAll("[data-tab]")) {
+  const { screens, relevant } = screensOf(run);
+  const wide = wideLayout.matches;
+  byId("tab-screens").hidden = !relevant;
+  if (relevant) screensView.update(run.task?.id ?? run.id, screens);
+  if (run.task) {
+    const [state, choice] = (pref.get(`task-view-${selected}`) ?? "").split(":");
+    tab = stageTab(run.detail, state === run.task.state ? choice : null, {
+      wide,
+      screensTab: relevant,
+      captured: screens.length > 0,
+      failed: Boolean(currentFailedCheck(run.detail)),
+      asked: waitingForDecision(run),
+    });
+  } else if (wide && tab === "activity") tab = "context";
+  for (const node of document.querySelectorAll("#tabs [data-tab]")) {
     const current = node.dataset.tab === tab;
     node.setAttribute("aria-selected", String(current));
     node.tabIndex = current ? 0 : -1;
   }
+  byId("task-split").dataset.tab = inlineDoc && tab === "activity" ? "doc" : tab;
+  byId("count-screens").textContent = screens.length || "";
+  const criteria = run.task?.criteria.length ?? 0;
+  byId("count-checks").textContent = criteria && run.agent ? `${coveredCriteria(run)}/${criteria}` : "";
 }
 
 async function agentAction(run, action) {
@@ -584,7 +624,14 @@ function renderTaskLaunch(actions, recommendation, disabled) {
     syncLaunch();
   });
   syncLaunch();
-  actions.append(selector, mode, runMode, launch);
+  const field = (label, control) => {
+    const node = el("label", "launch-field");
+    node.append(el("span", null, label), control);
+    return node;
+  };
+  const fields = el("div", "launch-fields");
+  fields.append(field("Agent", selector), field("Material choices", mode), field("During the run", runMode));
+  actions.append(fields, launch, el("p", "quiet", "It works in a separate worktree until you accept."));
   if (files.length) actions.append(manifest);
 }
 
@@ -597,11 +644,10 @@ let evidenceSignature;
 function renderEvidence(run) {
   const overview = byId("review-overview");
   const panel = byId("review-evidence");
-  const disclosure = byId("review-detail");
   overview.hidden =
     !run.task || !run.agent || run.task.blockedReason?.startsWith("Decision needed: ") || !["done", "review", "blocked", "cancelled"].includes(run.task.state);
+  panel.hidden = byId("review-publication").hidden = overview.hidden;
   if (evidenceTask !== run.task?.id) {
-    disclosure.open = false;
     evidenceTask = run.task?.id;
     evidenceSignature = null;
   }
@@ -616,6 +662,7 @@ function renderEvidence(run) {
     ["Release", "Unverified"],
   ];
   const report = reportEvidence(shown(run.agent.result ?? ""));
+  byId("review-overview").dataset.state = task.state;
   const checks = checkEvidence(detail);
   const guidance = reviewGuidance({
     task,
@@ -651,7 +698,7 @@ function renderEvidence(run) {
     );
   }
   const change = report.change.split(/(?<=[.!?])\s+/)[0];
-  set("review-change", change ? "Agent · " + clip(change, 145) : "No summary. See Changes and checks.");
+  set("review-change", change ? "Agent · " + clip(change, 145) : "No summary. See Changes.");
   set("review-verified", guidance.verified);
   set("review-reported-gap", guidance.reportedGap);
   byId("review-reported-gap").hidden = !guidance.reportedGap;
@@ -674,11 +721,11 @@ function renderEvidence(run) {
   evidenceSignature = signature;
   panel.replaceChildren();
   if (report.change !== change || change.length > 145) section("Agent report", [report.change]);
-  const checkSection = section(
-    "Project checks",
-    checks.rows.length ? checks.rows.map((r) => "Solumbe · " + r.command + " · " + r.status) : ["No project-check evidence recorded"],
-  );
-  for (const claim of report.claims) checkSection.append(el("p", "quiet", "Agent reported · " + claim));
+  if (report.claims.length)
+    section(
+      "Reported by the agent, not verified",
+      report.claims.map((claim) => "Agent reported · " + claim),
+    );
   if (decided.length || phases.decisions.mode)
     section("Decisions", decided.length ? decided : [`No decision point was reached in ${phases.decisions.mode === "pair" ? "Pair" : "Agent"} mode.`]);
   if (blocked.length)
@@ -801,66 +848,6 @@ function renderPrStatus(pr, taskId) {
 }
 
 const overview = document.querySelector(".task-tools");
-const overviewContent = byId("task-overview-content");
-overview.addEventListener("toggle", async () => {
-  overviewContent.replaceChildren();
-  const run = currentRun();
-  if (!overview.open || !run || (run.task && !run.detail)) return;
-  const target = root(run);
-  const section = (heading) => {
-    const group = el("section");
-    group.append(el("h3", null, heading));
-    overviewContent.append(group);
-    return group;
-  };
-  const changes = section("Changes");
-  const loading = el("small", "quiet", "Loading changes…");
-  changes.append(loading);
-  const pr = run.detail?.linkedPr;
-  if (pr) {
-    const prs = section("Pull requests");
-    const link = el("a", "overview-row", "PR #" + pr.number);
-    link.href = pr.url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    const head = pr.publishedAtRefresh === pr.commit && pr.headRefOid;
-    link.append(el("small", "quiet", [prStatusLabel(pr), head && head.slice(0, 7)].filter(Boolean).join(" · ")));
-    prs.append(link);
-  }
-  const prepared = run.detail?.runs.findLast((attempt) => attempt.purpose === "context" && attempt.status === "succeeded");
-  const files = prepared?.context?.summary?.topFiles ?? [];
-  const attachments = run.detail?.attachments ?? [];
-  if (files.length || attachments.length) {
-    const sources = section("Sources");
-    for (const file of attachments) {
-      const link = el("a", "overview-row", file.name);
-      link.href = "/tasks/" + run.task.id + "/files/" + file.id;
-      link.download = file.name;
-      link.append(el("small", "quiet", "Attachment"));
-      sources.append(link);
-    }
-    for (const file of files.slice(0, 3)) {
-      const path = typeof file === "string" ? file : file.path;
-      if (path) sources.append(button(path, () => openDoc({ kind: "file", root: target, path }), "overview-row"));
-    }
-    if (files.length > 3) sources.append(button("View all in Context", () => setTab("context", true), "overview-more"));
-  }
-  try {
-    const diff = await workspaceChanges(target);
-    if (!loading.isConnected) return;
-    const row = button("", () => setTab("changes", true), "overview-row");
-    const name = [health?.repo.split("/").pop(), diff.branch].filter(Boolean).join(" · ");
-    const label = el("span", "overview-branch", name);
-    label.title = name;
-    row.append(label);
-    const totals = lineTotals(diff.files);
-    if (totals.length) row.append(...totals);
-    else row.append(el("small", "quiet", diff.files.length ? diff.files.length + " changed files" : "No changes"));
-    loading.replaceWith(row);
-  } catch (problem) {
-    loading.textContent = "Changes unavailable · " + problem.message;
-  }
-});
 overview.addEventListener("click", (event) => {
   if (event.target.closest("button, a")) overview.open = false;
 });
@@ -894,21 +881,33 @@ function lineTotals(files) {
 }
 
 let titleDiffKey = "";
+/** The paths the task's worktree changes, for the task `key` was made from. */
+let changedFiles = { key: "", paths: [] };
 async function refreshTitleDiff(run, force = false) {
   const target = run?.task && root(run);
   const key = target && target !== "repo" ? JSON.stringify([run.task.id, target, run.id, run.task.state]) : "";
   if (!force && key === titleDiffKey) return;
   const node = byId("title-diff");
-  if (!key || key !== titleDiffKey) node.hidden = true;
+  const count = byId("count-changes");
+  if (!key || key !== titleDiffKey) {
+    node.hidden = true;
+    count.textContent = "";
+  }
   titleDiffKey = key;
   if (!key) return;
   try {
-    const { files } = await workspaceChanges(target);
+    const answer = await workspaceChanges(target);
     if (titleDiffKey !== key || selected !== run.task.id) return;
-    const label = files.length + (files.length === 1 ? " file" : " files");
-    node.textContent = label;
+    const files = answer.files.filter((file) => !isEvidencePath(file.path));
+    const paths = files.map((file) => file.path);
+    const same = changedFiles.key === key && JSON.stringify(changedFiles.paths) === JSON.stringify(paths);
+    changedFiles = { key, paths };
+    node.textContent = files.length + (files.length === 1 ? " file" : " files");
     for (const total of lineTotals(files)) node.append(" ", total);
-    node.hidden = false;
+    node.hidden = !files.length;
+    count.textContent = files.length || "";
+    // The first answer can show that this is an interface task, which adds the Screens tab.
+    if (!same && changesInterface(paths) && byId("tab-screens").hidden) render();
   } catch {
     if (titleDiffKey === key) node.hidden = true;
   }
@@ -967,12 +966,6 @@ function renderHeader(run) {
       ? ["preparing", "running"].includes(run.agent.phase)
       : !run.done && !run.failed;
   byId("tab-activity").setAttribute("aria-label", working ? "Activity, work in progress" : "Activity");
-  const prHost = byId("pr-status");
-  if (!byId("review-overview").hidden) {
-    if (prHost.parentElement !== byId("review-pr")) byId("review-pr").append(prHost);
-  } else if (prHost.parentElement !== byId("request-live-step").parentElement) {
-    byId("request-live-step").before(prHost);
-  }
   renderPrStatus(run.detail?.linkedPr, run.task?.id);
   const title = run.task?.title ?? run.request;
   const generated = run.task && title === run.task.request.split("\n")[0].slice(0, 100);
@@ -984,8 +977,8 @@ function renderHeader(run) {
   if (base) byId("request-source").textContent = base.remote + "/" + base.branch + " · " + base.commit.slice(0, 8);
   byId("request-source").title = base?.commit ?? "";
   byId("request-source").hidden = !byId("request-source").textContent;
-  byId("task-options-open").hidden = !run.task;
-  byId("rename-task").hidden = !run.task;
+  for (const id of ["task-options-open", "rename-task", "task-archive-open", "task-end-open", "task-usage-open"]) byId(id).hidden = !run.task;
+  byId("task-archive-open").textContent = run.task?.archivedAt ? "Restore task" : "Archive task";
   refreshTitleDiff(run);
   const agentWorking = activeAgentTask(run);
   const progress = agentWorking ? taskProgress(run) : null;
@@ -1005,14 +998,13 @@ function renderHeader(run) {
   if (model.textContent !== modelName) model.textContent = modelName;
   statusNode.classList.toggle("agent-working", agentWorking);
   const failureLabel = "Project checks failed";
-  const showFailure = tab === "activity" && Boolean(currentFailedCheck(run.detail)) && statusText?.endsWith(" · " + failureLabel);
+  const showFailure = Boolean(currentFailedCheck(run.detail)) && statusText?.endsWith(" · " + failureLabel);
   if (statusNode.textContent !== statusText || Boolean(statusNode.firstElementChild) !== Boolean(showFailure)) {
     if (showFailure) {
       const link = button(
         failureLabel,
         () => {
-          setTab("changes");
-          byId("failed-check-detail").focus();
+          showFailedCheck();
         },
         "check-failure-link",
       );
@@ -1026,8 +1018,11 @@ function renderHeader(run) {
   if (stepNode.textContent !== step) stepNode.textContent = step;
   const actions = byId("request-action");
   const actionHost =
-    !agentWorking && run.task && taskProgress(run) && byId("review-overview").hidden ? byId("task-progress") : document.querySelector(".request-header");
-  if (actions.parentElement !== actionHost) actionHost.append(actions);
+    !agentWorking && run.task && taskProgress(run) && byId("review-overview").hidden ? byId("task-progress") : byId("request-title").closest("header");
+  if (actions.parentElement !== actionHost) {
+    if (actionHost === byId("task-progress")) actionHost.append(actions);
+    else actionHost.querySelector(".task-tools").before(actions);
+  }
   // Leave a native selector in place while someone is choosing an agent.
   if (
     actions.contains(document.activeElement) &&
@@ -1059,8 +1054,8 @@ function renderHeader(run) {
     else if (!task.archivedAt && task.state === "ready" && health?.agents?.enabled && run.detail.runs.length) {
       renderTaskLaunch(actions, run.pick?.agent, busyTask || storage?.healthy === false);
       return;
-    } else if (task.state === "running" && run.agent) actions.append(button("Cancel", () => runTaskAction("cancel")));
-    else if (!task.archivedAt && task.state === "review" && (tab === "changes" || !checkEvidence(run.detail).passed)) {
+    } else if (task.state === "running" && run.agent) actions.append(button("Stop", () => runTaskAction("cancel")));
+    else if (!task.archivedAt && task.state === "review") {
       const passed = checkEvidence(run.detail).passed;
       const needsPublish = passed && task.criteria.some(requestsDraftPr) && !run.detail.draftCurrent;
       actions.append(
@@ -1073,7 +1068,7 @@ function renderHeader(run) {
                 ? "Accept changes"
                 : "Run project checks",
           () => {
-            if (tab !== "changes") setTab("changes");
+            if (!passed && tab !== "checks") setTab("checks");
             runTaskAction(passed ? "accept" : "validate");
           },
           "primary",
@@ -1081,21 +1076,20 @@ function renderHeader(run) {
       );
       if (needsPublish) actions.lastElementChild.disabled = true;
     } else if (!task.archivedAt && task.state === "done") actions.append(button("Reopen task", () => runTaskAction("reopen")));
-    else if (task.state === "review") actions.append(button("Review changes", () => setTab("changes"), "primary"));
     else if (!task.archivedAt && task.state === "ready" && !run.detail.runs.some((item) => item.purpose === "execution"))
       actions.append(button("Accept analysis", () => runTaskAction("accept-analysis"), "primary"));
     else if (task.state === "ready" && tab !== "context") actions.append(button("Inspect context", () => setTab("context"), "primary"));
     for (const node of actions.querySelectorAll("button")) node.disabled ||= (busyTask && task.state !== "running") || storage?.healthy === false;
     if (run.detail?.canOpenDraft && !run.detail.draftCurrent && !["CLOSED", "MERGED"].includes(run.detail.linkedPr?.state)) {
       const pending = publishingTasks.has(task.id);
-      const create = button(pending ? "Opening PR…" : run.detail.linkedPr ? "Update PR" : "Open PR", () => runTaskAction("draft-pr"), "subtle");
+      const create = button(pending ? "Opening PR…" : run.detail.linkedPr ? "Update PR" : "Open PR", () => runTaskAction("draft-pr"));
       create.disabled = pending || busyTask || storage?.healthy === false;
-      actions.append(create);
+      actions.prepend(create);
     }
     return;
   }
   if (run.agent && !terminal.includes(run.agent.phase)) {
-    actions.append(button("Cancel", () => agentAction(run, "cancel")));
+    actions.append(button("Stop", () => agentAction(run, "cancel")));
   } else if (run.agent && terminal.includes(run.agent.phase)) {
     actions.append(button("Review changes", () => setTab("changes"), "primary"));
   } else if (run.done && !run.failed && run.pick && health?.agents?.enabled) {
@@ -1153,25 +1147,20 @@ api("/workspace/overview")
 function renderProgress(run) {
   const progress = run.task && taskProgress(run);
   const card = byId("task-progress");
-  card.hidden = activeAgentTask(run) || !progress || !byId("review-overview").hidden;
+  const asked = run.task?.blockedReason?.startsWith("Decision needed: ");
+  // The dock says what the user can do next. A review says it in the thread and in the header instead.
+  card.hidden = activeAgentTask(run) || !progress || asked || Boolean(run.task.archivedAt) || (!byId("review-overview").hidden && run.task.state !== "blocked");
   if (progress && !card.hidden) {
     card.dataset.state = ["validate", "draft-pr"].includes(pendingActions.get(run.task.id)) ? "running" : run.task.state;
-    const latest = run.detail.runs.at(-1);
-    let position = 0;
-    if (latest?.purpose === "execution") {
-      position = run.events.some((event) => event.id === latest.id && event.data.phase === "step") ? 2 : 1;
-      if (["review", "done"].includes(run.task.state)) position = 3;
-    }
-    for (const [index, step] of [...byId("progress-track").children].entries()) {
-      if (index === position) step.setAttribute("aria-current", "step");
-      else step.removeAttribute("aria-current");
-    }
+    card.dataset.tone = run.task.state === "blocked" ? "danger" : "";
+    if (run.task.state === "ready" && byId("request-action").querySelector(".launch-fields")) progress[1] = "Start the agent";
     for (const [i, id] of ["progress-phase", "progress-action", "progress-detail"].entries()) {
       const value =
         ["validate", "draft-pr"].includes(pendingActions.get(run.task.id)) && i < 2 ? ["In progress", "Running project checks…"][i] : progress[i] || "";
       if (byId(id).textContent !== value) byId(id).textContent = value;
     }
   }
+  byId("task-usage-open").disabled = !run.task || run.task.state === "draft";
   usagePanel.hidden = !run.task || !["ready", "review", "done", "blocked", "cancelled"].includes(run.task.state);
   byId("task-replay").disabled = !run.events.length;
   if (usagePanel.hidden || !usagePanel.open) return;
@@ -1217,7 +1206,7 @@ usagePanel.addEventListener("toggle", () => {
 
 function renderActivity(run) {
   const panel = byId("panel-activity");
-  const scroll = byId("main").scrollTop;
+  const scroll = byId("thread-scroll").scrollTop;
   const filesAlreadyShown = panel.dataset.runId === run.id && panel.querySelector(".ranked-files");
   const activityWasOpen = panel.dataset.runId === run.id && panel.querySelector(".recent-activity")?.open;
   const conversationWasOpen = panel.dataset.runId === run.id && panel.querySelector(".task-conversation")?.open;
@@ -1227,8 +1216,8 @@ function renderActivity(run) {
   const execution = run.stages.get("execute");
   const hasAgentOutput = Boolean(run.agent?.result || run.agent?.error);
   if (run.task && run.agent) {
-    if (hasAgentOutput) panel.append(el("span", "provenance", "Agent output"));
-  } else if (run.task && run.stages.has("context")) panel.append(el("h2", "result-heading", "Repository context"));
+    if (hasAgentOutput) panel.append(el("h3", "result-heading", "The agent's report"));
+  } else if (run.task && run.stages.has("context")) panel.append(el("h3", "result-heading", "Repository context"));
   else if (execution)
     panel.append(
       el(
@@ -1237,26 +1226,6 @@ function renderActivity(run) {
         execution.kind === "simulated" ? "Simulation · no execution" : execution.kind === "model" ? "Model output" : "Deterministic analysis",
       ),
     );
-  const screenshots = new Map();
-  for (const event of run.events) {
-    if (event.id === run.id) for (const shot of event.data?.step?.evidence ?? []) screenshots.set(shot.name, shot);
-  }
-  for (const shot of run.agent?.evidence ?? []) screenshots.set(shot.name, shot);
-  if (screenshots.size) {
-    const gallery = el("section", "screenshot-previews");
-    gallery.setAttribute("aria-label", "Screenshots");
-    for (const shot of screenshots.values()) {
-      const src = `/runs/${encodeURIComponent(run.id)}/evidence/${encodeURIComponent(shot.name)}`;
-      const label = shot.path?.split("/").pop() || shot.name;
-      const preview = button("", () => openDoc({ kind: "image", src, path: label }), "screenshot-preview");
-      const image = el("img");
-      image.alt = label;
-      image.src = src;
-      preview.append(image, el("span", null, label));
-      gallery.append(preview);
-    }
-    panel.append(gallery);
-  }
   const result = shown(run.agent?.result ?? (run.task ? null : execution?.data?.output?.text));
   const latestEvent = latestAgentEvent(run);
   const summary =
@@ -1300,10 +1269,10 @@ function renderActivity(run) {
   const caption =
     run.agent?.phase === "done"
       ? "Agent completion is separate from project validation and human acceptance."
-      : !run.task && execution?.kind === "simulated"
+      : execution?.kind === "simulated"
         ? "No code was changed by this execution lane. Start an agent to work on the request."
         : "The Context tab contains the files and scope identified by Solumbe.";
-  if (!run.task || run.agent?.phase === "done") panel.append(el("p", "activity-caption", caption));
+  if (!run.task) panel.append(el("p", "activity-caption", caption));
   const useful = run.events
     .filter(
       (event) =>
@@ -1368,7 +1337,7 @@ function renderActivity(run) {
     panel.append(conversation);
   }
 
-  byId("main").scrollTop = scroll;
+  byId("thread-scroll").scrollTop = scroll;
 }
 
 /** @type {{ taskId: string, base: string[], editor: ReturnType<typeof createCriteriaEditor>, node: HTMLElement, dirty: boolean }|null} */
@@ -1499,15 +1468,15 @@ function renderContext(run) {
     if (status?.installed) agent.append(el("p", "quiet", describeAccess(status.access)));
     if (status && !status.installed) agent.append(el("p", "agent-warning", `${status.label} is not installed. ${status.hint}`));
     else if (status?.signedIn === false && !status.sessionKey) agent.append(el("p", "agent-warning", `${status.label} is not signed in. ${status.hint}`));
-    if (run.task?.state === "ready" && !run.task.archivedAt && health?.agents?.enabled) {
-      const other = run.pick.agent === "codex" ? "claude" : "codex";
-      if (health.agents.available?.[other] && !run.detail.attachments?.length)
-        agent.append(
-          button(`Start with ${other === "claude" ? "Claude Code" : "Codex"} instead`, () => taskAction("launch", { agent: other }).catch(() => {})),
-        );
-    }
     panel.append(agent);
   }
+}
+
+function coveredCriteria(run) {
+  const rows = checkEvidence(run.detail).rows;
+  const links = run.detail.criterionLinks ?? {};
+  return run.task.criteria.filter((criterion, index) => (requestsDraftPr(criterion) ? run.detail.draftCurrent : rows[links[index]]?.status === "Passed"))
+    .length;
 }
 
 function renderCriterionReview(run, panel, rows, check) {
@@ -1515,9 +1484,7 @@ function renderCriterionReview(run, panel, rows, check) {
   const header = el("header");
   const criteria = run.task.criteria;
   const links = run.detail.criterionLinks ?? {};
-  const covered = criteria.filter((criterion, index) =>
-    requestsDraftPr(criterion) ? run.detail.draftCurrent : rows[links[index]]?.status === "Passed",
-  ).length;
+  const covered = coveredCriteria(run);
   header.append(
     el("h3", null, "Acceptance criteria"),
     el("span", "quiet", covered + " of " + criteria.length + (criteria.some(requestsDraftPr) ? " with current evidence" : " with a passing check")),
@@ -1638,9 +1605,133 @@ function renderFailedCheck(check) {
   if (section.childElementCount === 1) section.append(el("p", null, "No command result recorded."));
 }
 
+function showFailedCheck() {
+  setTab("checks");
+  byId("failed-check-detail").focus();
+}
+
+/** The failure, above the message box, with the next thing to do about it. */
+function renderFailedCard(run) {
+  const check = currentFailedCheck(run.detail);
+  const card = byId("failed-card");
+  card.hidden = !check || run.task.state !== "review" || Boolean(run.task.archivedAt) || pendingActions.get(run.task.id) === "validate";
+  if (card.hidden) return;
+  const results = check.evidence.results ?? [];
+  const index = Math.max(
+    0,
+    results.findIndex((result) => result.passed === false || result.error),
+  );
+  const command = (results[index]?.command ?? check.evidence.commands?.[index] ?? []).join(" ");
+  const text = shown(`${command || "The check"}: ${clip(failureMessage(results[index] ?? {}), 220)}`) ?? "";
+  if (byId("failed-card-text").textContent !== text) byId("failed-card-text").textContent = text;
+  byId("failed-card-ask").onclick = () => appendSuggestion(`Fix the failing check, then run it again: ${command}\n${text}`);
+}
+byId("failed-card-open").addEventListener("click", showFailedCheck);
+
+let checksSignature = "";
+function renderChecks(run) {
+  const host = byId("checks-record");
+  renderFailedCheck(run.task ? currentFailedCheck(run.detail) : null);
+  if (!run.task) {
+    checksSignature = "";
+    host.replaceChildren(el("p", "doc-note", "Checks belong to a task. This is activity Solumbe observed, with no task."));
+    return;
+  }
+  const { detail, task } = run;
+  const check = detail.checks?.at(-1);
+  const evidence = checkEvidence(detail);
+  const latest = detail.runs.at(-1);
+  const pending = pendingActions.get(task.id);
+  const signature = JSON.stringify([
+    task.id,
+    task.version,
+    run.id,
+    latest?.status,
+    check,
+    evidence,
+    detail.checkFreshness,
+    detail.gate,
+    detail.gateCurrent,
+    pending,
+    detail.criterionLinks,
+    detail.draftCurrent,
+    detail.draftPr,
+    detail.draftError,
+    detail.steering,
+    canMessage(),
+  ]);
+  if (signature === checksSignature) return;
+  checksSignature = signature;
+  const same = host.dataset.taskId === task.id;
+  const expanded = new Set(same ? Array.from(host.querySelectorAll("details[open]"), (node) => node.dataset.criterion ?? "record") : []);
+  host.dataset.taskId = task.id;
+  host.replaceChildren();
+  if (task.criteria.length) renderCriterionReview(run, host, evidence.rows, check);
+  const results = el("section", "project-results");
+  const status = !check
+    ? "Not run"
+    : detail.checkFreshness === "stale"
+      ? "Stale evidence"
+      : check.verdict === "passed" && !evidence.passed
+        ? "Unverified snapshot"
+        : check.verdict;
+  results.dataset.status = status;
+  results.append(el("h3", null, "Project checks · " + status));
+  for (const row of evidence.rows) {
+    const line = el("p", "check-row");
+    line.dataset.status = row.status;
+    line.append(el("code", null, row.command), el("span", "criterion-status", row.status));
+    // Point at this result: the message goes to the agent anchored to the check.
+    if (canMessage()) {
+      const comment = button("Comment", () => startMessage({ kind: "check", name: clip(row.command), result: clip(row.status, 100) }));
+      comment.classList.add("subtle", "check-comment");
+      comment.setAttribute("aria-label", `Message the agent about check ${row.command}`);
+      line.append(comment);
+    }
+    const messages = marker("check", { name: clip(row.command) });
+    if (messages) line.append(messages);
+    results.append(line);
+  }
+  if (!evidence.rows.length) results.append(el("p", "quiet", "No project checks captured. Configure checks and prepare context again."));
+  if (!task.archivedAt && task.state === "review" && evidence.passed) {
+    const repeat = button(pending === "validate" ? "Running checks…" : "Run checks again", () => runTaskAction("validate"));
+    repeat.disabled = pendingActions.has(task.id);
+    results.append(repeat);
+  }
+  if (check) {
+    const record = el("details", "event-details");
+    record.append(el("summary", null, "Full check record"), el("pre", null, JSON.stringify(check.evidence, null, 2)));
+    results.append(record);
+  }
+  host.append(results);
+  if (latest?.purpose === "execution" && latest.outcome?.worktree && !["queued", "running"].includes(latest.status)) {
+    const gate = detail.gate;
+    const section = el("section", "gate-results");
+    section.append(el("h3", null, "Solumbe gate"));
+    if (gate) {
+      section.append(
+        el("strong", null, (detail.gateCurrent ? "" : "Stale · ") + gate.verdict),
+        el("p", "quiet", "Base " + gate.base + " · Evaluated tree " + gate.tree),
+      );
+      if (gate.verdict === "PASS") section.append(el("p", "quiet", "The evaluated change passed the local gate."));
+      for (const item of gate.checks.filter((item) => item.status === "WARN" || item.status === "FAIL"))
+        section.append(el("p", null, item.name + " · " + item.summary));
+    }
+    const control = button(pending === "gate" ? "Running Solumbe gate…" : "Run Solumbe gate", () => runTaskAction("gate"));
+    control.disabled = pendingActions.has(task.id);
+    section.append(control);
+    host.append(section);
+  }
+  for (const node of host.querySelectorAll("details")) node.open = expanded.has(node.dataset.criterion ?? "record");
+}
+
+/** The one message box on screen: the live one while the agent runs, otherwise the task composer. */
+const messageBox = () => steeringView.box() ?? byId("request");
+
 function draftChangeQuestion(taskId, attemptNumber, path, row) {
-  const input = byId("request");
-  if (selected !== taskId || byId("ask").hidden || input.readOnly) return;
+  const input = messageBox();
+  if (selected !== taskId || input.closest("[hidden]") || input.readOnly) return;
+  wantsActivity();
   const added = row.type === "add";
   const location = path + ":" + (added ? row.newNo : row.oldNo);
   const reference = `Attempt ${attemptNumber}, ${location} (${added ? "added" : "removed"}):\n${added ? "+" : "-"}${row.text}`;
@@ -1656,6 +1747,8 @@ function draftChangeQuestion(taskId, attemptNumber, path, row) {
   input.dispatchEvent(new window.Event("input", { bubbles: true }));
 }
 
+/** The changed file whose diff is open in the Changes tab. */
+let openChange = "";
 async function renderChanges(run, retry = false) {
   if (!run || (run.task && !taskDetail)) return;
   const selectedRoot = root(run);
@@ -1669,11 +1762,6 @@ async function renderChanges(run, retry = false) {
     changesCache = "";
     changesRequest = null;
     panel.replaceChildren();
-  }
-  const again = panel.querySelector("[data-repeat-checks]");
-  if (again) {
-    again.disabled = pendingActions.has(selected);
-    again.textContent = pendingActions.get(selected) === "validate" ? "Running checks…" : "Run checks again";
   }
   if (changesRequest) return;
   const pending = attempt && ["queued", "running"].includes(attempt.status);
@@ -1699,70 +1787,10 @@ async function renderChanges(run, retry = false) {
     if (scope === "attempt" && !pending) savedAttempt = { id: attempt.id, answer };
     run = currentRun();
     feedback.hidden = true;
-    const check = run.detail?.checks?.at(-1);
-    const serialized = JSON.stringify([
-      selectedRoot,
-      run.id,
-      answer,
-      check,
-      run.detail?.checkFreshness,
-      run.detail?.gate,
-      run.detail?.gateCurrent,
-      pendingActions.get(selected),
-      run.task?.version,
-      run.detail?.criterionLinks,
-      run.detail?.draftCurrent,
-      run.detail?.draftPr,
-      run.detail?.draftError,
-      run.detail?.steering,
-    ]);
+    const serialized = JSON.stringify([selectedRoot, run.id, answer, run.task?.archivedAt, canMessage()]);
     if (serialized === changesCache) return;
-    const checksOpen = panel.querySelector(".project-results")?.open;
-    const expanded = new Set(Array.from(panel.querySelectorAll("details[open][data-criterion]"), (d) => d.dataset.criterion));
     changesCache = serialized;
     panel.replaceChildren();
-    const rows = run.task ? checkEvidence(run.detail).rows : [];
-    if (run.task?.criteria.length && run.detail.runs.at(-1)?.purpose === "execution" && ["review", "done"].includes(run.task.state)) {
-      renderCriterionReview(run, panel, rows, check);
-      for (const d of panel.querySelectorAll("[data-criterion]")) d.open = expanded.has(d.dataset.criterion);
-    }
-    if (rows.length || check) {
-      const details = el("details", "event-details project-results");
-      const status = !check
-        ? "Not run"
-        : run.detail.checkFreshness === "stale"
-          ? "Stale evidence"
-          : check.verdict === "passed" && !checkEvidence(run.detail).passed
-            ? "Unverified snapshot"
-            : check.verdict;
-      details.dataset.status = status;
-      details.append(el("summary", null, "Project checks · " + status));
-      details.open = Boolean(checksOpen);
-      for (const row of rows) {
-        const line = el("p", null, row.command + " · " + row.status);
-        // Point at this result: the message goes to the agent anchored to the check.
-        if (canMessage()) {
-          const comment = button("Comment", () => startMessage({ kind: "check", name: clip(row.command), result: clip(row.status, 100) }));
-          comment.classList.add("subtle", "check-comment");
-          comment.setAttribute("aria-label", `Message the agent about check ${row.command}`);
-          line.append(" ", comment);
-        }
-        const messages = marker("check", { name: clip(row.command) });
-        if (messages) line.append(" ", messages);
-        details.append(line);
-      }
-      if (check) {
-        const record = el("details", "event-details");
-        record.append(el("summary", null, "Full check record"), el("pre", null, JSON.stringify(check.evidence, null, 2)));
-        details.append(record);
-      }
-      if (!run.task.archivedAt && run.task.state === "review" && checkEvidence(run.detail).passed) {
-        const repeat = button("Run checks again", () => runTaskAction("validate"));
-        repeat.dataset.repeatChecks = "";
-        details.append(repeat);
-      }
-      panel.append(details);
-    } else if (run.task?.state === "review") panel.append(el("p", "quiet", "No project checks captured. Configure checks and prepare context again."));
     if (attempts.length) {
       const controls = el("div", "change-scopes");
       function choose(value, id) {
@@ -1771,8 +1799,8 @@ async function renderChanges(run, retry = false) {
         renderChanges(currentRun());
       }
       for (const [value, label] of [
+        ["task", "All task changes"],
         ["attempt", "This attempt"],
-        ["task", "Task changes"],
       ]) {
         const control = button(label, () => choose(value, chosenAttempt));
         control.setAttribute("aria-pressed", String(value === scope));
@@ -1788,24 +1816,12 @@ async function renderChanges(run, retry = false) {
       }
       panel.append(controls);
     }
-    const latestRun = run.detail?.runs.at(-1);
-    if (scope === "task" && latestRun?.purpose === "execution" && latestRun.outcome?.worktree && !pending) {
-      const gate = run.detail.gate;
-      const section = el("section", "context-block");
-      section.append(el("h3", null, "Solumbe gate"));
-      if (gate) {
-        section.append(
-          el("strong", null, (run.detail.gateCurrent ? "" : "Stale · ") + gate.verdict),
-          el("p", "quiet", "Base " + gate.base + " · Evaluated tree " + gate.tree),
-        );
-        if (gate.verdict === "PASS") section.append(el("p", "quiet", "The evaluated change passed the local gate."));
-        for (const check of gate.checks.filter((item) => item.status === "WARN" || item.status === "FAIL"))
-          section.append(el("p", null, check.name + " · " + check.summary));
-      }
-      const control = button(pendingActions.get(selected) === "gate" ? "Running Solumbe gate…" : "Run Solumbe gate", () => runTaskAction("gate"));
-      control.disabled = pendingActions.has(selected);
-      section.append(control);
-      panel.append(section);
+    const files = answer.files.filter((file) => !isEvidencePath(file.path));
+    const pictures = answer.files.length - files.length;
+    if (pictures) {
+      const line = el("p", "changes-note", `${pictures} screenshot file${pictures === 1 ? "" : "s"} saved for this review. `);
+      line.append(button("See Screens", () => setTab("screens", true), "link"));
+      panel.append(line);
     }
     if (scope === "attempt") {
       if (!answer.files.length)
@@ -1820,7 +1836,7 @@ async function renderChanges(run, retry = false) {
                 : "This attempt made no file changes.",
           ),
         );
-      for (const file of answer.files) {
+      for (const [index, file] of files.entries()) {
         const detail = el("details", "attempt-file");
         const summary = el("summary", "file-row");
         summary.append(el("span", "file-status", file.status), el("span", "file-path", file.path));
@@ -1836,17 +1852,33 @@ async function renderChanges(run, retry = false) {
           detail.append(diff);
         };
         panel.append(detail);
+        detail.open = !index;
       }
       return;
     }
-    panel.append(el("h3", "changes-heading", selectedRoot === "repo" ? "Changes in main checkout" : "Changes in task worktree"));
-    if (!answer.files.length) panel.append(el("p", "doc-note", "No changes against HEAD."));
-    for (const file of answer.files) {
-      const row = button("", () => openDoc({ kind: "diff", root: selectedRoot, path: file.path, status: file.status }), "file-row");
+    if (selectedRoot === "repo") panel.append(el("h3", "changes-heading", "Changes in main checkout"));
+    if (!files.length) {
+      panel.append(
+        el("p", "doc-note", run.task?.state === "running" ? "No changes yet. Edits appear here as the agent makes them." : "No changes against HEAD."),
+      );
+      return;
+    }
+    const list = el("div", "changed-files");
+    const preview = el("div", "changed-file-diff");
+    const open = (file) => {
+      openChange = file.path;
+      for (const row of list.children) row.setAttribute("aria-current", String(row.dataset.path === file.path));
+      renderDoc({ kind: "diff", root: selectedRoot, path: file.path, status: file.status }, preview, docContext);
+    };
+    for (const file of files) {
+      const row = button("", () => open(file), "file-row");
+      row.dataset.path = file.path;
       row.append(el("span", "file-status", file.status), el("span", "file-path", file.path));
       if (typeof file.added === "number") row.append(el("span", "file-count", `+${file.added} −${file.deleted ?? 0}`));
-      panel.append(row);
+      list.append(row);
     }
+    panel.append(list, preview);
+    open(files.find((file) => file.path === openChange) ?? files[0]);
   } catch (problem) {
     if (changesRequest !== request) return;
     feedback.hidden = false;
@@ -1857,26 +1889,15 @@ async function renderChanges(run, retry = false) {
   }
 }
 
-function renderComposerTraces() {
-  const form = byId("ask");
-  const graphic = form.querySelector(".composer-traces");
-  const initial = !selected && !documentOpen && !restoringTask;
-  const first = taskDetail?.task.id === selected && taskDetail.runs.length === 1 ? taskDetail.runs[0] : null;
-  let state = "";
-  if (initial) state = "draft";
-  else if (!documentOpen && !taskDetail?.task.archivedAt && first?.purpose === "context" && first.input.revision === taskDetail.task.revision) {
-    if (taskDetail.task.state === "running" && ["queued", "running"].includes(first.status)) state = "preparing";
-    if (taskDetail.task.state === "ready" && first.status === "succeeded") state = "ready";
-  }
-  graphic.hidden = !state;
-  form.dataset.traces = state;
-  if (state === "draft") {
-    const length = byId("request").value.length;
-    graphic.style.setProperty("--drift", Math.sin(length / 5).toFixed(3));
-  }
-}
-
 byId("edit-answer").addEventListener("click", () => byId("request").focus());
+byId("steering-later").addEventListener("click", () => {
+  steeringView.writeLater(true);
+  byId("request").focus();
+});
+byId("ask-live").addEventListener("click", () => {
+  steeringView.writeLater(false);
+  messageBox().focus();
+});
 const editView = createEditView();
 const planView = createPlanView({ post });
 {
@@ -1885,8 +1906,14 @@ const planView = createPlanView({ post });
   composerMode.onchange = () => pref.set("run-mode", composerMode.value);
 }
 setupReadingSwitches();
+const screensView = createScreensView({
+  ask: () =>
+    appendSuggestion("Capture every screen this task changes, before and after, as asked in the task instructions. Say which ones you could not capture."),
+});
 const steeringView = createSteeringView({
   post,
+  changed: () => render(),
+  reveal: wantsActivity,
   saved(taskId, steering, steeringDelivery) {
     if (taskDetail?.task.id !== taskId) return;
     taskDetail = { ...taskDetail, steering, ...(steeringDelivery ? { steeringDelivery } : {}) };
@@ -1900,7 +1927,6 @@ function render() {
     stopSpeech();
     speechSelection = selected;
   }
-  renderComposerTraces();
   listRequests();
   const run = currentRun();
   if (run) runNotices(run);
@@ -1911,10 +1937,19 @@ function render() {
     run,
     run?.task && run.detail?.runs ? checkEvidence(run.detail).rows.filter((row) => ["Passed", "Failed", "Unverified snapshot"].includes(row.status)) : [],
   );
-  steeringView.update(run?.task && taskDetail?.task.id === run.task.id ? taskDetail : null);
+  const asking = Boolean(run?.task && waitingForDecision(run));
+  steeringView.update(run?.task && taskDetail?.task.id === run.task.id ? taskDetail : null, asking);
   const composer = byId("ask");
   const welcome = byId("welcome");
   const showWelcome = !run && !restoringTask;
+  // One message box: docked under the thread in a task, under the heading for a new one.
+  const host = byId("composer-host");
+  const place = run && !documentOpen && !(tasks.has(selected) && !taskDetail) ? byId("task-dock") : byId("main");
+  if (host.parentElement !== place) {
+    const active = host.contains(document.activeElement) ? document.activeElement : null;
+    place.append(host);
+    active?.focus({ preventScroll: true });
+  }
   const wasWelcome = !welcome.hidden;
   const composerMoves = motion.matches && !composer.hidden && wasWelcome !== showWelcome;
   const from = composerMoves ? composer.getBoundingClientRect() : null;
@@ -1927,7 +1962,9 @@ function render() {
   const awaitingDecision = run?.task?.blockedReason?.startsWith("Decision needed: ");
   const quick = byId("start-codex");
   quick.hidden =
-    Boolean(run && (!run.task || run.task.state === "running" || run.task.archivedAt)) || !health?.agents?.enabled || !health.agents.available?.codex;
+    Boolean(run && (!run.task || ["running", "ready"].includes(run.task.state) || run.task.archivedAt)) ||
+    !health?.agents?.enabled ||
+    !health.agents.available?.codex;
   quick.textContent = run?.task ? "Continue with Codex" : "Start with Codex";
   byId("run-mode").hidden = quick.hidden;
   byId("send").hidden = Boolean(run?.task && !quick.hidden);
@@ -1936,6 +1973,8 @@ function render() {
   byId("send-label").textContent = saving ?? (awaitingDecision ? "Save answer" : run?.task ? "Add instructions" : quick.hidden ? "Start task" : "Prepare only");
   composer.classList.toggle("follow-up", Boolean(run?.task));
   byId("send").classList.toggle("primary", !run?.task && quick.hidden);
+  // One main action at a time: in a review that is the header's, so continuing is the quieter choice here.
+  quick.classList.toggle("primary", run?.task?.state !== "review");
   byId("composer-caption").classList.toggle("linked-follow-up", Boolean(!quick.hidden && run?.detail?.linkedPr));
   byId("composer-caption").textContent = run?.task
     ? run.task.state === "running"
@@ -1944,13 +1983,13 @@ function render() {
         ? "Updates PR #" + run.detail.linkedPr.number + " after checks"
         : "Instructions stay with this task"
     : "Solumbe will find the relevant files.";
-  byId("request-search").hidden = tasks.size < 2 && !runs.size;
+  byId("request-search").hidden = tasks.size < 6;
   byId("task-filter").hidden = ![...tasks.values()].some((task) => task.archivedAt);
-  document.body.classList.toggle("empty-workspace", !tasks.size && !runs.size && !run);
   const placeholder = awaitingDecision ? "Your decision for this task…" : run?.task ? "Add instructions to this task…" : "Describe what you want to work on…";
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
   renderComposerFiles();
-  composer.hidden = (!run && restoringTask) || Boolean(run?.task?.archivedAt);
+  composer.hidden = (!run && restoringTask) || Boolean(run?.task?.archivedAt) || asking || steeringView.showing();
+  byId("ask-live").hidden = !steeringView.canWriteNow();
   byId("request-view").classList.toggle("preparing", run?.task?.state === "running" && !run.agent);
   welcome.hidden = !showWelcome;
   const loading = Boolean(detailRequest && !taskDetail && !detailError) || (!listingConfirmed && !listError && restoringTask);
@@ -1977,20 +2016,23 @@ function render() {
   if (run && (!run.task || taskDetail)) {
     selectStageTab(run);
     renderEvidence(run);
-    steeringView.setReviewMode(!byId("review-overview").hidden);
     renderHeader(run);
+    if (run.task) renderFailedCard(run);
+    else byId("failed-card").hidden = true;
     const question = run.task?.state === "blocked" && run.task.blockedReason?.match(/^Decision needed: (.+)/)?.[1];
     byId("edit-question").hidden = !question;
     byId("edit-question-text").textContent = question || "";
     renderProgress(run);
-    byId("changes-status").hidden = tab !== "changes" || Boolean(inlineDoc);
-    if (tab === "changes") renderFailedCheck(currentFailedCheck(run.detail));
-    for (const name of ["activity", "changes", "context"]) byId(`panel-${name}`).hidden = name !== tab || Boolean(inlineDoc);
+    const viewing = inlineDoc ? "doc" : tab;
+    for (const id of ["changes-status", "changes-tools"]) byId(id).hidden = viewing !== "changes";
+    byId("evidence-pane").dataset.tab = viewing;
+    for (const name of ["screens", "changes", "checks", "context"]) byId(`panel-${name}`).hidden = name !== viewing;
     byId("inline-doc").hidden = !inlineDoc;
-    if (!documentOpen && !inlineDoc) {
-      if (tab === "activity") renderActivity(run);
-      if (tab === "context" && !editingCriteria()) renderContext(run);
-      if (tab === "changes") renderChanges(run);
+    if (!documentOpen) {
+      renderActivity(run);
+      if (viewing === "context" && !editingCriteria()) renderContext(run);
+      if (viewing === "checks") renderChecks(run);
+      if (viewing === "changes") renderChanges(run);
     }
   }
   if (from && !composer.hidden) {
@@ -2008,7 +2050,7 @@ function render() {
   }
 }
 
-const tabNames = { activity: "Activity", changes: "Changes and checks", context: "Context" };
+const tabNames = { activity: "Activity", screens: "Screens", changes: "Changes", checks: "Checks", context: "Context" };
 const docContext = { open: openDoc, rootLabel: (id) => (id === "repo" ? "Main checkout" : "Agent worktree") };
 
 /**
@@ -2019,19 +2061,17 @@ const docContext = { open: openDoc, rootLabel: (id) => (id === "repo" ? "Main ch
 function openDoc(doc) {
   if (inlineDoc || (currentRun() && !documentOpen && !byId("request-view").hidden)) {
     const first = !inlineDoc;
-    if (first) inlineDoc = { tab, scroll: byId("main").scrollTop };
-    byId(`panel-${tab}`).hidden = true;
-    byId("changes-status").hidden = true;
-    byId("inline-doc").hidden = false;
+    if (first) inlineDoc = { tab, scroll: byId("evidence-pane").scrollTop };
+    for (const node of byId("evidence-pane").children) if (node.id !== "live-edit" && node.id !== "edit-stage") node.hidden = node.id !== "inline-doc";
+    byId("evidence-pane").dataset.tab = "doc";
+    if (tab === "activity") byId("task-split").dataset.tab = "doc";
+    byId("evidence-pane").scrollTop = 0;
     byId("inline-doc-back").textContent = `← Back to ${tabNames[inlineDoc.tab] ?? "task"}`;
     renderDoc(doc, byId("inline-doc-content"), docContext);
-    const nav = document.querySelector("#request-view .task-nav");
-    if (nav && nav.getBoundingClientRect().top < byId("main").getBoundingClientRect().top) nav.scrollIntoView({ block: "start" });
     if (first) byId("inline-doc-back").focus({ preventScroll: true });
     return;
   }
   documentOpen = true;
-  renderComposerTraces();
   byId("welcome").hidden = true;
   byId("request-view").hidden = true;
   byId("document-view").hidden = false;
@@ -2106,7 +2146,9 @@ function commands() {
   const choices = [
     ["New task", newRequest],
     ["Open file", openFiles],
+    ["Code map", () => byId("map-open").click()],
     ["Settings", () => openPage("settings")],
+    ["Help", () => window.open("/help", "_blank", "noopener")],
     ["Repository reports", () => openPage("reports")],
     ["Details", details],
     ...[...tasks.values()].map((task) => [task.title, () => pick(task.id)]),
@@ -2246,7 +2288,6 @@ byId("file-input").addEventListener("change", (event) => {
   event.target.value = "";
 });
 const composer = byId("ask");
-byId("request").addEventListener("input", renderComposerTraces);
 document.addEventListener("dragover", (event) => {
   if (!event.dataTransfer?.types.includes("Files")) return;
   event.preventDefault();
@@ -2524,8 +2565,10 @@ function closeInlineDoc() {
   if (!inlineDoc) return;
   const { tab: from, scroll } = inlineDoc;
   inlineDoc = null;
+  // Opening a file replaced what the diff viewer was drawing, so the changes are drawn again.
+  changesCache = "";
   render();
-  byId("main").scrollTop = scroll;
+  byId("evidence-pane").scrollTop = scroll;
   byId(`tab-${from}`)?.focus({ preventScroll: true });
 }
 byId("inline-doc-back").addEventListener("click", closeInlineDoc);
@@ -2536,12 +2579,21 @@ byId("search-open").addEventListener("click", () => {
 byId("command-search").addEventListener("input", commands);
 byId("file-search").addEventListener("input", drawFiles);
 for (const node of document.querySelectorAll("[data-close]")) node.addEventListener("click", () => byId(node.dataset.close).close());
-for (const node of document.querySelectorAll("[data-tab]")) node.addEventListener("click", () => setTab(node.dataset.tab));
+for (const node of document.querySelectorAll("#tabs [data-tab]")) node.addEventListener("click", () => setTab(node.dataset.tab));
 byId("tabs").addEventListener("keydown", (event) => {
-  const names = ["activity", "changes", "context"];
+  const names = tabOrder();
   const index = names.indexOf(tab);
+  const count = names.length;
   const next =
-    event.key === "ArrowRight" ? (index + 1) % 3 : event.key === "ArrowLeft" ? (index + 2) % 3 : event.key === "Home" ? 0 : event.key === "End" ? 2 : null;
+    event.key === "ArrowRight"
+      ? (index + 1) % count
+      : event.key === "ArrowLeft"
+        ? (index + count - 1) % count
+        : event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? count - 1
+            : null;
   if (next === null) return;
   event.preventDefault();
   setTab(names[next], true);
@@ -2627,6 +2679,17 @@ function openTaskSettings() {
 }
 byId("title-diff").addEventListener("click", () => setTab("changes", true));
 byId("rename-task").addEventListener("click", openTaskSettings);
+byId("task-archive-open").addEventListener("click", () => {
+  const task = currentRun()?.task;
+  if (task) taskAction("", { archived: !task.archivedAt }, "PATCH", task).catch(() => {});
+});
+byId("task-end-open").addEventListener("click", () => openRowActions(selected));
+byId("task-usage-open").addEventListener("click", () => {
+  usagePanel.open = true;
+  wantsActivity();
+  usagePanel.scrollIntoView({ block: "start" });
+  usagePanel.querySelector("summary").focus();
+});
 byId("task-options-open").addEventListener("click", openTaskSettings);
 async function updateTaskSettings(values) {
   const session = settingsSession;
@@ -2720,6 +2783,7 @@ if (!navigator.platform.startsWith("Mac")) {
   byId("search-open").querySelector("kbd").textContent = "Ctrl K";
   byId("submit-shortcut").textContent = "Ctrl ↵";
 }
+wideLayout.addEventListener("change", () => render());
 compactLayout.addEventListener("change", () => setSidebar(!compactLayout.matches && pref.get("workspace-sidebar") !== "closed"));
 
 let watcherState;
@@ -2740,7 +2804,8 @@ byId("watch-suggest").addEventListener("click", () => {
   appendSuggestion(text);
 });
 function appendSuggestion(text) {
-  const input = byId("request");
+  wantsActivity();
+  const input = messageBox();
   if (!input.value.includes(text)) input.value = [input.value, text].filter(Boolean).join("\n\n");
   input.dispatchEvent(new window.Event("input", { bubbles: true }));
   input.focus();

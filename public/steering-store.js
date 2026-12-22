@@ -122,6 +122,7 @@ export function anchorLabel(anchor) {
   if (anchor.kind === "line") return `You on ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "reason") return `You on the reason at ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "plan") return `You on plan option ${anchor.option}${anchor.label ? ": " + anchor.label : ""}`;
+  if (anchor.kind === "screen") return `You on screen ${anchor.name}`;
   return `You on check ${anchor.name}`;
 }
 /** What the anchor said when the message was written. @param {any} anchor */
@@ -138,6 +139,7 @@ export function chipLabel(anchor) {
   if (anchor.kind === "line") return `About ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "reason") return `About the reason at ${anchor.file} line ${anchor.line}`;
   if (anchor.kind === "plan") return `About plan option ${anchor.option}${anchor.label ? ": " + anchor.label : ""}`;
+  if (anchor.kind === "screen") return `About screen ${anchor.name}`;
   return `About check ${anchor.name}`;
 }
 

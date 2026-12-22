@@ -139,7 +139,7 @@ test("the IDE workspace and its assets are served", async () => {
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.ok(html.includes("<title>Solumbe IDE</title>"));
-    assert.ok(html.includes("Deterministic context. Verifiable changes."));
+    assert.ok(html.includes("What are you working on?"));
     assert.match(html, /workspace\.css/);
     assert.doesNotMatch(html, /id="flow"/);
 

@@ -70,7 +70,7 @@ test(
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`${url}/?task=${taskId}`);
-    await page.locator("#steering:not([hidden])").waitFor();
+    await page.locator("#steering-form:not([hidden])").waitFor();
     await page.fill("#steering-text", "Please keep the policy simple and say why in one comment.");
     await page.click("#steering-send");
     const state = page.locator(".steering-state").first();

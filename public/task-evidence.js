@@ -83,7 +83,7 @@ export function reviewGuidance({ task, checks, report, linkedDependencies = [], 
   else if (task.state === "cancelled") next = "The run was cancelled. Review the evidence before starting again.";
   else if (task.state === "blocked") next = "Read the blocker in detailed evidence before retrying.";
   else if (validating) next = "Wait for the project checks to finish.";
-  else if (statuses.includes("Failed")) next = "Open Changes and checks, fix the failure, then rerun checks.";
+  else if (statuses.includes("Failed")) next = "Fix the failed check, then run the checks again.";
   else if (!checks.passed) next = "Run project checks on the current worktree before relying on this result.";
   else if (browserGap && hasDependency) next = "Before release, verify the browser flow and the dependency.";
   else if (browserGap) next = "Verify the browser flow before release.";
@@ -152,10 +152,21 @@ export function activityRunSummary(detail, agentLabel, validating = false) {
   return agentLabel + " finished" + duration + " · Project checks " + result;
 }
 
-export function stageTab(detail, choice) {
-  if (["activity", "context", "changes"].includes(choice)) return choice;
-  if (!detail) return "activity";
-  if (["draft", "ready"].includes(detail.task.state)) return "context";
-  if (["review", "done"].includes(detail.task.state)) return detail.runs.at(-1)?.purpose === "execution" ? "changes" : "context";
-  return "activity";
+/**
+ * The tab a task opens on. A choice the user made in this stage wins. Otherwise a review opens on its screenshots when there are
+ * any, on the failed check when there is one, and on the changes when there is neither.
+ * @param {any} detail @param {string | null | undefined} choice
+ * @param {{ wide?: boolean, screensTab?: boolean, captured?: boolean, failed?: boolean, asked?: boolean }} [view]
+ *   wide: the activity thread is always on screen, so it is not a tab
+ */
+export function stageTab(detail, choice, { wide = false, screensTab = false, captured = false, failed = false, asked = false } = {}) {
+  const tabs = [...(wide ? [] : ["activity"]), ...(screensTab ? ["screens"] : []), "changes", "checks", "context"];
+  if (choice && tabs.includes(choice)) return choice;
+  const reviewing = ["review", "done"].includes(detail?.task.state) && detail.runs.at(-1)?.purpose === "execution";
+  if (reviewing && failed) return "checks";
+  if (reviewing && captured) return "screens";
+  if (!wide) return "activity";
+  if (reviewing) return "changes";
+  if (!detail || asked || ["draft", "ready", "review", "done"].includes(detail.task.state)) return "context";
+  return "changes";
 }

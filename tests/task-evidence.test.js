@@ -5,19 +5,32 @@ import test from "node:test";
 import { failureMessage, activityRunSummary, checkEvidence, stageTab, reportEvidence, reviewGuidance } from "../public/task-evidence.js";
 import { galleryWorkspace, report } from "../fixtures/vendor-gallery/workspace.js";
 
-test("task stage defaults follow execution, preserve a deliberate choice, and keep analysis review in Context", () => {
-  for (const [state, purpose, tab] of [
-    ["draft", null, "context"],
-    ["ready", "context", "context"],
-    ["running", "execution", "activity"],
-    ["review", "execution", "changes"],
-    ["done", "execution", "changes"],
-    ["done", "context", "context"],
+test("a task opens on the evidence its stage needs, and a deliberate choice wins", () => {
+  const wide = { wide: true };
+  for (const [state, purpose, beside, alone] of [
+    // Beside the activity thread; alone, when Activity is a tab of its own.
+    ["draft", null, "context", "activity"],
+    ["ready", "context", "context", "activity"],
+    ["running", "execution", "changes", "activity"],
+    ["blocked", "execution", "changes", "activity"],
+    ["review", "execution", "changes", "activity"],
+    ["done", "execution", "changes", "activity"],
+    ["done", "context", "context", "activity"],
   ]) {
     const detail = { task: { state }, runs: purpose ? [{ purpose }] : [] };
-    assert.equal(stageTab(detail), tab);
-    assert.equal(stageTab(detail, "activity"), "activity");
+    assert.equal(stageTab(detail, null, wide), beside, `${state} beside the thread`);
+    assert.equal(stageTab(detail, null), alone, `${state} alone`);
+    assert.equal(stageTab(detail, "checks", wide), "checks");
+    assert.equal(stageTab(detail, "activity", wide), beside, "Activity is not a tab when it is always on screen");
   }
+  const review = { task: { state: "review" }, runs: [{ purpose: "execution" }] };
+  const shots = { screensTab: true, captured: true };
+  assert.equal(stageTab(review, null, { ...wide, ...shots }), "screens", "screenshots open first");
+  assert.equal(stageTab(review, null, shots), "screens", "on a narrow window too");
+  assert.equal(stageTab(review, null, { ...wide, ...shots, failed: true }), "checks", "a failed check comes before them");
+  assert.equal(stageTab(review, null, { ...wide, screensTab: true }), "changes", "an empty gallery is not the default");
+  assert.equal(stageTab(review, "screens", wide), "changes", "a tab that is gone cannot be the choice");
+  assert.equal(stageTab({ task: { state: "running" }, runs: [{ purpose: "execution" }] }, null, { ...wide, asked: true }), "context");
 });
 
 test("gallery review keeps merge, check freshness, reported gaps and the exact sibling receipt independent", async (t) => {

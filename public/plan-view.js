@@ -14,29 +14,21 @@
 import { el } from "/dom.js";
 import { presenting, shown } from "/mask-view.js";
 import { canMessage, clip, marker, onSteeringChange, startMessage, steeringMessages } from "/steering-store.js";
-import { EDITED_IN_PLANNING, NO_PLAN, NO_PROBLEM, ONE_OPTION, READ_ONLY_NO_PLAN, SOURCES, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
+import { EDITED_IN_PLANNING, NO_PLAN, NO_PROBLEM, ONE_OPTION, READ_ONLY_NO_PLAN, UNREADABLE_PLAN, buildPhases } from "/plan-phases.js";
 import { getReading, onReadingChange, plainView, risks, setReading } from "/plain-reading.js";
-import { decisionBlock } from "/decision-view.js";
+import { chip, columns, decisionBlock } from "/decision-view.js";
 
 const plural = (/** @type {number} */ n, /** @type {string} */ one, /** @type {string} */ many = one + "s") => `${n} ${n === 1 ? one : many}`;
-
-/** @param {typeof SOURCES[number]} source */
-function chip(source) {
-  if (!SOURCES.includes(source)) throw new Error("unknown provenance label");
-  const node = el("span", "prov", source);
-  node.dataset.source = source;
-  return node;
-}
 
 /** The agent's own words: masked, one element, text only. @param {string} text */
 const said = (text) => el("q", "agent-text", shown(text) ?? "");
 
-/** A row with its provenance label. @param {typeof SOURCES[number]} source @param {(Node|string)[]} content */
+/** A row with its provenance label. @param {Parameters<typeof chip>[0]} source @param {(Node|string)[]} content */
 function item(source, ...content) {
   const row = el("li", "phase-item");
   row.dataset.source = source;
   row.append(chip(source), " ", ...content);
-  return row;
+  return columns(row);
 }
 
 /** A missing part, said plainly. Canvas's own words, no label: nothing is claimed. @param {string} text */
@@ -90,13 +82,14 @@ function planPhase(model) {
     const row = item("agent said", el("strong", "option-id", "Option " + shown(option.id)), " ", said(option.label));
     row.classList.add("plan-option");
     row.dataset.option = option.id;
+    const words = /** @type {HTMLElement} */ (row.querySelector(".phase-words"));
     if (option.chosen) {
       row.dataset.chosen = "true";
-      row.append(" ", el("span", "chosen-note", "chosen"));
+      words.append(" ", el("span", "chosen-note", "chosen"));
     }
     const tradeoff = el("div", "plan-tradeoff", option.tradeoff ? "Trade-off: " : "No trade-off was given.");
     if (option.tradeoff) tradeoff.append(said(option.tradeoff));
-    row.append(tradeoff);
+    words.append(tradeoff);
     const actions = el("span", "plan-actions");
     if (canMessage()) {
       const reply = el("button", "subtle plan-reply", "Reply");
@@ -107,7 +100,7 @@ function planPhase(model) {
     }
     const sent = marker("plan", { option: option.id });
     if (sent) actions.append(" ", sent);
-    if (actions.childNodes.length) row.append(actions);
+    if (actions.childNodes.length) words.append(actions);
     rows.push(row);
   }
   if (plan.one) rows.push(gap(ONE_OPTION + ". Canvas does not add others."));
@@ -118,7 +111,7 @@ function planPhase(model) {
       plan.chosen.why ? " because " : "",
       ...(plan.chosen.why ? [said(plan.chosen.why)] : []),
     );
-    if (!plan.chosen.listed) row.append(el("div", "plan-tradeoff", "That option is not one the agent listed."));
+    if (!plan.chosen.listed) row.querySelector(".phase-words")?.append(el("div", "plan-tradeoff", "That option is not one the agent listed."));
     rows.push(row);
   } else rows.push(gap("The plan did not say which option was chosen."));
   rows.push(
@@ -253,7 +246,7 @@ function plainRow(row, key) {
   const code = row.opens;
   if (!code) {
     node.append(words);
-    return node;
+    return columns(node);
   }
   const open = opened.has(key);
   const line = el("button", "plain-line");
@@ -289,7 +282,7 @@ function plainRow(row, key) {
   }
   if (actions.childNodes.length) node.append(actions);
   if (open) node.append(codeFor(code));
-  return node;
+  return columns(node);
 }
 
 /** The risks the run shows in both readings: Canvas's own notes, in plain words or with the files named. @param {ReturnType<typeof buildPhases>} model @param {boolean} plainMode */
@@ -330,6 +323,19 @@ let refresh = () => {};
  * @param {{ post?: (url: string, body: any) => Promise<any> }} [options] `post` sends the user's answers and mode switches to the task
  */
 export function createPlanView({ post } = {}) {
+  const dock = /** @type {HTMLElement} */ (document.getElementById("decision-dock"));
+  /** @param {HTMLElement | null} question */
+  const showQuestion = (question) => {
+    // A redraw keeps what the user has typed so far.
+    const old = /** @type {HTMLInputElement | null} */ (dock.querySelector(".decision-own input"));
+    const typing = old === document.activeElement;
+    const field = /** @type {HTMLInputElement | null | undefined} */ (question?.querySelector(".decision-own input"));
+    const same = /** @type {HTMLElement | null} */ (dock.firstElementChild)?.dataset.decision === question?.dataset.decision;
+    if (old && field && same) field.value = old.value;
+    dock.replaceChildren(...(question ? [question] : []));
+    dock.hidden = !question;
+    if (typing && same) field?.focus({ preventScroll: true });
+  };
   const panel = /** @type {HTMLElement} */ (document.getElementById("phases"));
   const list = /** @type {HTMLElement} */ (document.getElementById("phases-list"));
   let key = "";
@@ -352,6 +358,7 @@ export function createPlanView({ post } = {}) {
     if (!showing) {
       key = "";
       list.replaceChildren();
+      showQuestion(null);
       return;
     }
     const model = buildPhases(run, { checks });
@@ -409,28 +416,33 @@ export function createPlanView({ post } = {}) {
           anchor: item.kind === "plan" && item.choice ? { kind: "plan", option: item.choice.id, label: clip(item.choice.label) } : null,
         }),
     });
-    list.replaceChildren(
-      ...(decisions ? [decisions] : []),
-      ...(risk ? [risk] : []),
-      ...[
-        ["understand", "Understand", understand.summary, rowsFor("understand", understand.rows)],
-        ["plan", "Plan", plan.summary, plainMode ? rowsFor("plan", []) : [...plan.rows, ...comparison]],
-        ["type", "Type", type.summary, rowsFor("type", type.rows)],
-        ["check", "Check", check.summary, rowsFor("check", check.rows)],
-      ].map(([name, title, summary, rows]) => {
-        const phase = el("li", "phase");
-        phase.dataset.phase = /** @type {string} */ (name);
-        phase.dataset.state = model.has[/** @type {string} */ (name)] ? "recorded" : "empty";
-        if (live && model.reached === name) phase.dataset.current = "true";
-        const head = el("h3", "phase-head");
-        head.append(el("span", "phase-dot"), /** @type {string} */ (title));
-        if (summary) head.append(" ", el("small", null, /** @type {string} */ (summary)));
-        const body = el("ul", "phase-items");
-        body.append(.../** @type {HTMLElement[]} */ (rows));
-        phase.append(head, body);
-        return phase;
-      }),
-    );
+    showQuestion(decisions?.question ?? null);
+    const order = ["understand", "plan", "type", "check"];
+    const phases = [
+      ["understand", "Understand", understand.summary, rowsFor("understand", understand.rows)],
+      ["plan", "Plan", plan.summary, plainMode ? rowsFor("plan", []) : [...plan.rows, ...comparison]],
+      ["type", "Edit", type.summary, rowsFor("type", type.rows)],
+      ["check", "Check", check.summary, rowsFor("check", check.rows)],
+    ].map(([name, title, summary, rows]) => {
+      const phase = el("li", "phase");
+      phase.dataset.phase = /** @type {string} */ (name);
+      phase.dataset.state = model.has[/** @type {string} */ (name)] ? "recorded" : "empty";
+      if (live && model.reached === name) phase.dataset.current = "true";
+      // A phase the run has not come to yet has no gaps to report.
+      if (live && !model.has[/** @type {string} */ (name)] && order.indexOf(/** @type {string} */ (name)) > order.indexOf(model.reached ?? "understand"))
+        phase.dataset.ahead = "true";
+      const head = el("h3", "phase-head");
+      head.append(el("span", "phase-dot"), /** @type {string} */ (title));
+      if (summary) head.append(" ", el("small", null, /** @type {string} */ (summary)));
+      const body = el("ul", "phase-items");
+      body.append(.../** @type {HTMLElement[]} */ (rows));
+      phase.append(head, body);
+      return phase;
+    });
+    // Decisions belong to the plan; what is worth a look comes after the work it is about.
+    if (decisions) phases.splice(2, 0, decisions.block);
+    if (risk) phases.push(risk);
+    list.replaceChildren(...phases);
   }
   refresh = () => update(last, lastChecks);
   onReadingChange(() => update(last, lastChecks));

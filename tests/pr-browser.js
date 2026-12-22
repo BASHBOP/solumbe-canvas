@@ -24,12 +24,12 @@ export async function openPrBrowser(url) {
         await checks.promise;
         await route.fulfill({ status: 503, json: { error: "Checks unavailable" } });
       });
-      await page.getByRole("tab", { name: "Activity", exact: true }).click();
+      await page.locator("#tab-changes").click();
       await button("Run project checks").evaluate((node) => {
         node.click();
         node.click();
       });
-      assert.equal(await page.getByRole("tab", { name: "Changes and checks", exact: true }).getAttribute("aria-selected"), "true");
+      assert.equal(await page.locator("#tab-checks").getAttribute("aria-selected"), "true");
       assert.ok(await button("Running checks…").isDisabled());
       checks.resolve();
       await page.locator("#action-error").filter({ hasText: "Checks unavailable" }).waitFor();
@@ -53,11 +53,11 @@ export async function openPrBrowser(url) {
       return Promise.all([response, concurrent()]);
     },
     async verifyLinked(updateStatus) {
-      await page.locator("#review-detail > summary").click();
+      await page.locator("#tab-checks").click();
       await page.getByText(/GitHub · Unknown.*Refresh failed/s).waitFor();
       await updateStatus("OPEN");
       await page.reload();
-      await page.locator("#review-detail > summary").click();
+      await page.locator("#tab-checks").click();
       await page.getByText(/GitHub · Open \(Draft\)/).waitFor();
       const refresh = Promise.withResolvers();
       let attempts = 0;
@@ -100,7 +100,7 @@ export async function openPrBrowser(url) {
         if (state === "MERGED") {
           const mergedTime = await page.evaluate(() => new Date("2026-01-01T10:00:00Z").toLocaleString());
           assert.ok((await page.locator("#pr-status").innerText()).includes(mergedTime));
-          assert.match(await page.locator("#request-status").innerText(), /Ready to review/);
+          assert.match(await page.locator('.request-item[aria-current="true"]').innerText(), /Ready to review/, "a merge on GitHub does not accept the task");
         }
       }
       await updateStatus(null);

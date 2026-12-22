@@ -46,8 +46,8 @@ test("a file opened from a task shows in place of the tab and Back returns to it
 
     await openPackageJson();
     await inline.waitFor();
-    await page.getByRole("tab", { name: "Activity" }).click();
-    await page.locator("#panel-activity").waitFor();
+    await page.getByRole("tab", { name: "Changes" }).click();
+    await page.locator("#panel-changes").waitFor();
     assert.equal(await inline.isVisible(), false, "switching tabs closes the file");
   } finally {
     await browser.close();
@@ -68,7 +68,8 @@ test("a repository search opens its ranked middleware file in Activity", { skip:
     const page = await browser.newPage();
     page.setDefaultTimeout(10000);
     await page.goto(url + "/?run=" + id);
-    await page.getByRole("tab", { name: "Activity" }).click();
+    // Wide enough for the activity to sit beside the file, so it is not a tab.
+    assert.equal(await page.locator("#tab-activity").isVisible(), false);
     await page.locator("#panel-activity .ranked-file").filter({ hasText: "src/auth/middleware.js" }).click();
     await page.locator("#inline-doc").getByText("authMiddleware", { exact: true }).first().waitFor();
   } finally {

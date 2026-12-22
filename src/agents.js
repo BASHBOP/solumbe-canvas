@@ -110,6 +110,10 @@ export const MAX_LATE_PLAN_STEPS = 20;
 export const MAX_EVIDENCE = 40;
 export const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024;
 
+/** How the agent's screenshots are named, so the canvas can put the same screen side by side (public/screens.js reads these paths). */
+export const SCREENSHOT_INSTRUCTION =
+  "If this task changes what a user sees, capture every affected screen when you can run the app: once before your first edit, as evidence/before/<screen>.png, and again when you finish, as evidence/after/<screen>.png, with the same name, window size and data both times. Save a screen that did not exist before as evidence/new/<screen>.png. Keep a before screenshot that is already there. Never recreate a before screenshot after editing, and never draw or edit one: if you could not capture a screen, say so in your report.";
+
 /** Image types the canvas stores and serves as evidence. SVG is left out: it can carry script. */
 export const EVIDENCE_TYPES = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
 const EVIDENCE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
@@ -353,6 +357,8 @@ export function buildAgentPrompt({ request, context, branch, earlier = [], resum
     "",
     `You are running headless from the Solumbe canvas, in a git worktree on branch ${branch}. Make the change in this directory.`,
     "If you take screenshots to check the change, save them as PNG files under evidence/ in this directory; the canvas shows every image you create here, and every screenshot a tool returns, as evidence.",
+    // A read-only run changes no screen, so it is not asked for screenshots of one.
+    readOnly ? "" : SCREENSHOT_INSTRUCTION,
     prHandoff,
     // A read-only run edits nothing, so it has no plan to write before editing.
     readOnly ? "" : planningTurn ? PLANNING_INSTRUCTION : PLAN_INSTRUCTION,

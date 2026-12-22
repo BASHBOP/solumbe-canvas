@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/brand.css" />
     <link rel="stylesheet" href="/pipeline-wave.css" />
     <link rel="stylesheet" href="/workspace.css" />
+    <link rel="stylesheet" href="/workspace-layout.css" />
     <script type="module" src="/workspace.js"></script>
     <script type="module" src="/tooltips.js"></script>
   </head>
@@ -27,16 +28,17 @@
         <span class="sidebar-icon" aria-hidden="true"></span>
       </button>
       <a class="brand" href="/" aria-label="Solumbe">
-        <img class="brand-light" src="/brand-wordmark-light.svg" width="125" height="28" alt="" />
-        <img class="brand-dark" src="/brand-wordmark-dark.svg" width="125" height="28" alt="" />
+        <svg viewBox="0 0 64 64" width="22" height="22" fill="none" stroke-width="7.5" aria-hidden="true">
+          <path d="M50 13H27L14 26V37H33" stroke="var(--accent)" />
+          <path d="M14 51H37L50 38V27H31" stroke="currentColor" />
+        </svg>
       </a>
       <span id="repo" class="repository">Connecting…</span>
-      <div class="header-actions">
-        <button id="map-open" type="button" class="subtle">Code map</button>
-        <button id="search-open" data-tip="Find tasks, files, and workspace commands." class="subtle" type="button">Search <kbd>⌘ K</kbd></button>
-        <a class="header-link" href="/help" target="_blank" rel="noopener">Help</a>
-        <button id="settings-open" class="subtle" type="button">Settings</button>
-      </div>
+      <button id="search-open" data-tip="Find tasks, files, and workspace commands." class="find" type="button">
+        <span>Find<span class="wide-only"> or run anything</span></span
+        ><kbd>⌘ K</kbd>
+      </button>
+      <button id="settings-open" class="subtle" type="button">Settings</button>
     </header>
     <div id="frame" class="workspace-frame">
       <aside id="sidebar" class="sidebar" aria-label="Workspace sidebar">
@@ -48,33 +50,30 @@
           <nav data-project-list aria-label="Workspace projects"></nav>
         </section>
 
-        <div class="sidebar-head">
-          <h2>Tasks</h2>
-          <button id="new-request" class="subtle" type="button"><span aria-hidden="true">+</span> New task</button>
-        </div>
+        <button id="new-request" type="button">New task</button>
         <label class="sr-only" for="request-search">Find a task</label>
         <input id="request-search" type="search" placeholder="Find a task…" autocomplete="off" />
-        <label class="sr-only" for="task-filter">Task visibility</label
-        ><select id="task-filter">
-          <option value="active">Active tasks</option>
-          <option value="archived">Archived tasks</option>
-        </select>
         <div id="requests" class="request-list"></div>
-        <details class="repo-overview">
-          <summary>About this repository</summary>
-          <p id="repo-description">Loading repository description…</p>
-          <button type="button" id="repo-description-source" hidden></button>
-        </details>
+        <div class="sidebar-foot">
+          <label class="sr-only" for="task-filter">Task visibility</label
+          ><select id="task-filter">
+            <option value="active">Active tasks</option>
+            <option value="archived">Archived tasks</option>
+          </select>
+          <button id="map-open" type="button" class="subtle">Code map</button>
+          <a class="header-link" href="/help" target="_blank" rel="noopener">Help</a>
+          <details class="repo-overview">
+            <summary>About this repository</summary>
+            <p id="repo-description">Loading repository description…</p>
+            <button type="button" id="repo-description-source" hidden></button>
+          </details>
+        </div>
       </aside>
       <button id="sidebar-scrim" class="scrim" type="button" aria-label="Close sidebar" hidden></button>
       <main id="main" class="work-area" tabindex="-1">
         <section id="welcome" class="welcome">
-          <svg class="canvas-mark" viewBox="0 0 64 64" fill="none" stroke-width="7.5" aria-hidden="true">
-            <path d="M50 13H27L14 26V37H33" stroke="var(--accent)" />
-            <path d="M14 51H37L50 38V27H31" stroke="currentColor" />
-          </svg>
           <h1>What are you working on?</h1>
-          <p class="welcome-tagline">Deterministic context. Verifiable changes.</p>
+          <p class="welcome-tagline">Solumbe finds the relevant files first. Then you choose an agent and start it.</p>
         </section>
         <div id="mode-notice" class="mode-notice" role="status" hidden>
           <span id="mode-notice-text"></span>
@@ -89,241 +88,285 @@
         <section id="request-view" class="request-view" hidden>
           <header class="request-header">
             <div class="heading-copy">
-              <div class="task-heading">
-                <h1 id="request-title"></h1>
-                <button id="rename-task" type="button" aria-label="Rename task" title="Rename task" hidden>✎</button>
-                <button id="title-diff" type="button" title="Open changes and checks" hidden></button>
-              </div>
-
+              <h1 id="request-title"></h1>
               <div class="request-status-line">
                 <p id="request-status" role="status"></p>
                 <small id="request-model" hidden></small>
+                <button id="title-diff" type="button" title="Open changes" hidden></button>
                 <span class="eyebrow" id="request-source"></span>
               </div>
-              <div id="pr-status" class="request-action" hidden></div>
-              <p id="request-live-step" hidden></p>
             </div>
             <div id="request-action" class="request-action"></div>
-          </header>
-          <section id="review-overview" aria-labelledby="review-heading" hidden>
-            <h2 id="review-heading">Review</h2>
-            <dl id="review-statuses"></dl>
-            <div id="review-summary">
-              <section>
-                <h3>What changed</h3>
-                <p id="review-change"></p>
-              </section>
-              <section>
-                <h3>What was tested</h3>
-                <p id="review-verified"></p>
-                <p id="review-reported-gap" hidden></p>
-              </section>
-              <section>
-                <h3>Next step</h3>
-                <p id="review-next"></p>
-              </section>
-            </div>
-            <details id="review-detail">
-              <summary>Details</summary>
-              <div id="review-pr"></div>
-              <section id="review-evidence" aria-label="Detailed review evidence"></section>
-            </details>
-          </section>
-          <div class="task-nav">
-            <nav id="tabs" role="tablist" aria-label="Request views">
-              <button
-                type="button"
-                id="tab-activity"
-                data-tip="Review task progress and the latest outcome."
-                role="tab"
-                aria-selected="true"
-                aria-controls="panel-activity"
-                data-tab="activity"
-              >
-                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                  <use href="/brand-icons.svg#activity" /></svg
-                >Activity
-              </button>
-              <button
-                type="button"
-                id="tab-changes"
-                data-tip="Inspect the worktree diff and run project checks."
-                role="tab"
-                aria-selected="false"
-                aria-controls="panel-changes"
-                data-tab="changes"
-                tabindex="-1"
-              >
-                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#changes" /></svg>Changes and checks
-              </button>
-              <button
-                type="button"
-                id="tab-context"
-                data-tip="See the files, instructions, and agent Solumbe selected."
-                role="tab"
-                aria-selected="false"
-                aria-controls="panel-context"
-                data-tab="context"
-                tabindex="-1"
-              >
-                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><use href="/brand-icons.svg#context" /></svg>Context
-              </button>
-            </nav>
-            <button id="history-toggle" type="button" class="subtle" aria-expanded="false" aria-controls="edit-stage" hidden>Edit history</button>
             <details class="task-tools">
-              <summary>Task overview</summary>
+              <summary aria-label="More task actions">•••</summary>
               <div class="view-tools">
+                <button id="rename-task" type="button" hidden>Rename</button>
+                <button id="task-options-open" type="button" hidden>Task settings</button>
+                <button id="file-open" type="button">Open file…</button>
+                <button id="task-pipeline" type="button">Pipeline</button>
+                <button id="task-replay" type="button">Pipeline replay</button>
+                <button id="task-usage-open" type="button">Token usage</button>
+                <button id="task-archive-open" type="button" hidden>Archive task</button>
+                <button id="task-end-open" type="button" hidden>End or delete…</button>
                 <div id="task-overview-content"></div>
-                <div class="overview-tools">
-                  <button id="task-pipeline" type="button">Pipeline</button><button id="task-replay" type="button">Pipeline replay</button>
-                  <button id="task-options-open" class="subtle" type="button" hidden>Task settings</button
-                  ><button id="file-open" class="subtle" type="button">Open file</button>
-                </div>
               </div>
             </details>
-          </div>
-          <section id="phases" class="context-block phases" hidden aria-labelledby="phases-title">
-            <div class="phases-bar">
-              <h2 id="phases-title">Run timeline</h2>
-              <div class="reading-switch" data-reading-switch></div>
-            </div>
-            <ol id="phases-list" class="phases-list"></ol>
-          </section>
-          <section id="live-edit" class="context-block" hidden aria-label="Live agent edit">
-            <div class="live-edit-bar">
-              <h2>Live edit</h2>
-              <div class="reading-switch" data-reading-switch></div>
-              <strong id="live-edit-file"></strong>
-              <p id="live-edit-state" role="status"></p>
-              <div class="edit-toolbar">
-                <select id="live-edit-speed" aria-label="Live typing speed" title="Live typing speed"></select>
-                <button id="live-edit-raw" type="button" aria-pressed="false" hidden>Show raw patch</button>
-                <button id="live-edit-pause" type="button">Pause display</button>
+          </header>
+          <div id="task-split" class="task-split" data-tab="activity">
+            <section id="task-thread" class="task-thread" aria-label="Activity">
+              <div id="thread-scroll" class="thread-scroll">
+                <section id="phases" class="phases" hidden aria-labelledby="phases-title">
+                  <div class="phases-bar">
+                    <h2 id="phases-title" class="sr-only">Run timeline</h2>
+                    <div class="reading-switch" data-reading-switch></div>
+                  </div>
+                  <ol id="phases-list" class="phases-list"></ol>
+                </section>
+                <p id="request-live-step" class="live-step" hidden></p>
+                <section id="review-overview" class="review-phase" aria-labelledby="review-heading" hidden>
+                  <h3 id="review-heading" class="phase-head"><span class="phase-dot"></span>Review</h3>
+                  <dl id="review-summary">
+                    <div>
+                      <dt>Changed</dt>
+                      <dd id="review-change"></dd>
+                    </div>
+                    <div>
+                      <dt>Tested</dt>
+                      <dd><span id="review-verified"></span> <span id="review-reported-gap" hidden></span></dd>
+                    </div>
+                    <div>
+                      <dt>Next</dt>
+                      <dd id="review-next"></dd>
+                    </div>
+                  </dl>
+                </section>
+                <section id="steering" class="steering" hidden aria-labelledby="steering-title">
+                  <h3 id="steering-title">Messages to the agent</h3>
+                  <ol id="steering-list" class="steering-list" aria-label="Your messages, oldest first"></ol>
+                </section>
+                <div id="panel-activity" class="task-panel"></div>
+                <details id="task-usage" class="output-details" hidden>
+                  <summary>Task usage</summary>
+                  <dl id="usage-values"></dl>
+                </details>
               </div>
-            </div>
-            <div class="edit-panes">
-              <p id="live-edit-target" hidden></p>
-              <div class="live-edit-body">
-                <div id="live-edit-text" role="region" aria-label="Live file lines" tabindex="0">
-                  <div id="live-edit-before"></div>
-                  <div id="live-edit-text-lines"></div>
-                  <div id="live-edit-after"></div>
+              <div id="task-dock" class="task-dock">
+                <div id="decision-dock" class="dock-card" hidden></div>
+                <section id="edit-question" class="dock-card" hidden>
+                  <h3>Decision needed</h3>
+                  <p id="edit-question-text"></p>
+                  <button type="button" data-speak="edit-question-text">Listen to question</button>
+                  <button id="edit-answer" type="button">Write your answer</button>
+                </section>
+                <section id="task-progress" class="task-progress dock-card" hidden>
+                  <div class="progress-copy">
+                    <small id="progress-phase"></small>
+                    <strong id="progress-action" role="status"></strong>
+                    <span id="progress-detail"></span>
+                    <ol id="progress-track" aria-label="Task progress">
+                      <li>Context</li>
+                      <li>Handoff</li>
+                      <li>Agent work</li>
+                      <li>Review</li>
+                    </ol>
+                  </div>
+                </section>
+                <section id="failed-card" class="dock-card" data-tone="danger" aria-label="A project check failed" hidden>
+                  <h2>A project check failed</h2>
+                  <p id="failed-card-text"></p>
+                  <div class="dock-actions">
+                    <button id="failed-card-ask" type="button">Ask the agent to fix it</button>
+                    <button id="failed-card-open" type="button" class="link">See the failure</button>
+                  </div>
+                </section>
+                <form id="steering-form" class="message-box" hidden>
+                  <p id="steering-anchor" class="steering-chip" hidden></p>
+                  <label class="sr-only" for="steering-text">Message the agent</label>
+                  <textarea id="steering-text" rows="2" maxlength="4000" placeholder="Message the agent…" aria-describedby="steering-intro"></textarea>
+                  <div class="steering-foot">
+                    <button id="steering-later" class="subtle" type="button" title="Write longer instructions, or attach files, for the next attempt">
+                      Attach files for the next attempt
+                    </button>
+                    <span id="steering-error" class="error-message" role="alert" hidden></span>
+                    <button id="steering-send" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter">Send to next attempt</button>
+                  </div>
+                  <p id="steering-intro" class="box-note"></p>
+                </form>
+              </div>
+            </section>
+            <section class="task-evidence" aria-label="Evidence">
+              <nav id="tabs" role="tablist" aria-label="Task evidence">
+                <button
+                  type="button"
+                  id="tab-activity"
+                  data-tip="Follow the agent and message it."
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="task-thread"
+                  data-tab="activity"
+                  tabindex="-1"
+                >
+                  Activity<em id="count-activity" aria-hidden="true"></em>
+                </button>
+                <button
+                  type="button"
+                  id="tab-screens"
+                  data-tip="Compare screenshots from before and after the change."
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panel-screens"
+                  data-tab="screens"
+                  tabindex="-1"
+                >
+                  Screens<em id="count-screens" aria-hidden="true"></em>
+                </button>
+                <button
+                  type="button"
+                  id="tab-changes"
+                  data-tip="Read the changed files and the live edit."
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panel-changes"
+                  data-tab="changes"
+                  tabindex="-1"
+                >
+                  Changes<em id="count-changes" aria-hidden="true"></em>
+                </button>
+                <button
+                  type="button"
+                  id="tab-checks"
+                  data-tip="See criteria, project checks and what is still open."
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panel-checks"
+                  data-tab="checks"
+                  tabindex="-1"
+                >
+                  Checks<em id="count-checks" aria-hidden="true"></em>
+                </button>
+                <button
+                  type="button"
+                  id="tab-context"
+                  data-tip="See the request, criteria and files Solumbe selected."
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="panel-context"
+                  data-tab="context"
+                  tabindex="-1"
+                >
+                  Context<em id="count-context" aria-hidden="true"></em>
+                </button>
+              </nav>
+              <div id="evidence-pane" class="evidence-pane">
+                <div id="panel-screens" class="task-panel screens" role="tabpanel" aria-labelledby="tab-screens" hidden></div>
+                <div id="changes-tools" class="changes-bar" hidden>
+                  <button id="history-toggle" type="button" class="subtle" aria-expanded="false" aria-controls="edit-stage" hidden>Edit history</button>
                 </div>
-                <section id="live-edit-margin" class="live-margin" hidden aria-label="Reason for the current line">
-                  <h3 id="live-edit-margin-title"></h3>
-                  <p class="margin-source">agent said</p>
-                  <p id="live-edit-reason"></p>
-                  <p id="live-edit-checked" class="margin-checked"></p>
-                  <button type="button" data-speak="live-edit-reason" id="live-edit-listen">Listen to reason</button>
-                  <button id="live-edit-open" type="button" aria-expanded="false" hidden>Show the code</button>
-                  <button id="live-edit-reply" type="button">Reply</button>
-                  <span id="live-edit-reason-marker"></span>
+                <section id="live-edit" class="context-block" hidden aria-label="Live agent edit">
+                  <div class="live-edit-bar">
+                    <h2>Live edit</h2>
+                    <div class="reading-switch" data-reading-switch></div>
+                    <strong id="live-edit-file"></strong>
+                    <p id="live-edit-state" role="status"></p>
+                    <div class="edit-toolbar">
+                      <select id="live-edit-speed" aria-label="Live typing speed" title="Live typing speed"></select>
+                      <button id="live-edit-raw" type="button" aria-pressed="false" hidden>Show raw patch</button>
+                      <button id="live-edit-pause" type="button">Pause display</button>
+                    </div>
+                  </div>
+                  <div class="edit-panes">
+                    <p id="live-edit-target" hidden></p>
+                    <div class="live-edit-body">
+                      <div id="live-edit-text" role="region" aria-label="Live file lines" tabindex="0">
+                        <div id="live-edit-before"></div>
+                        <div id="live-edit-text-lines"></div>
+                        <div id="live-edit-after"></div>
+                      </div>
+                      <section id="live-edit-margin" class="live-margin" hidden aria-label="Reason for the current line">
+                        <h3 id="live-edit-margin-title"></h3>
+                        <p class="margin-source">agent said</p>
+                        <p id="live-edit-reason"></p>
+                        <p id="live-edit-checked" class="margin-checked"></p>
+                        <button type="button" data-speak="live-edit-reason" id="live-edit-listen">Listen to reason</button>
+                        <button id="live-edit-open" type="button" aria-expanded="false" hidden>Show the code</button>
+                        <button id="live-edit-reply" type="button">Reply</button>
+                        <span id="live-edit-reason-marker"></span>
+                      </section>
+                    </div>
+                  </div>
+                </section>
+                <section id="edit-stage" hidden aria-label="Follow agent edits">
+                  <header>
+                    <div>
+                      <small>Edit history</small>
+                      <h2 id="edit-file">Follow edits</h2>
+                    </div>
+                    <label><input id="edit-follow" type="checkbox" checked /> Follow agent</label>
+                  </header>
+                  <div class="edit-toolbar">
+                    <label
+                      >Event
+                      <select id="edit-event"></select></label
+                    ><label
+                      >Typing speed
+                      <select id="edit-speed">
+                        <option value="300">0.5×</option>
+                        <option value="150">1×</option>
+                        <option value="75">2×</option>
+                        <option value="0">Instant</option>
+                      </select></label
+                    ><button type="button" id="edit-start">Watch from start</button><button type="button" id="edit-play">Pause</button>
+                  </div>
+                  <small id="edit-state" role="status"></small>
+                  <div class="edit-panes">
+                    <div id="edit-code" role="region" aria-label="File lines" tabindex="0">
+                      <div id="edit-code-lines"></div>
+                      <details class="reason-balloon" hidden>
+                        <summary><span id="edit-note-label">Reason</span></summary>
+                        <p id="edit-note"></p>
+                        <button type="button" data-speak="edit-note">Listen to reason</button>
+                      </details>
+                      <div id="edit-code-after"></div>
+                    </div>
+                  </div>
+                  <details id="edit-original">
+                    <summary>View unified diff</summary>
+                    <pre></pre>
+                  </details>
+                </section>
+                <div id="changes-status" hidden>
+                  <div id="changes-feedback" hidden>
+                    <span id="changes-feedback-text" role="status"></span> <button id="retry-changes" type="button" hidden>Retry</button>
+                  </div>
+                </div>
+                <div id="panel-changes" class="task-panel" role="tabpanel" aria-labelledby="tab-changes" hidden></div>
+                <div id="panel-checks" class="task-panel" role="tabpanel" aria-labelledby="tab-checks" hidden>
+                  <section id="failed-check-detail" tabindex="-1" aria-label="Failed project check" hidden></section>
+                  <div id="checks-record"></div>
+                  <section id="review-evidence" aria-label="Detailed review evidence" hidden></section>
+                  <section id="review-publication" hidden>
+                    <h3>Release</h3>
+                    <dl id="review-statuses"></dl>
+                    <div id="pr-status" class="request-action" hidden></div>
+                  </section>
+                </div>
+                <div id="panel-context" class="task-panel" role="tabpanel" aria-labelledby="tab-context" hidden></div>
+                <section id="inline-doc" class="inline-doc" aria-label="Open file" hidden>
+                  <button id="inline-doc-back" class="subtle back" type="button" aria-keyshortcuts="Escape">← Back</button>
+                  <div id="inline-doc-content"></div>
                 </section>
               </div>
-            </div>
-          </section>
-          <section id="edit-stage" hidden aria-label="Follow agent edits">
-            <header>
-              <div>
-                <small>Edit history</small>
-                <h2 id="edit-file">Follow edits</h2>
-              </div>
-              <label><input id="edit-follow" type="checkbox" checked /> Follow agent</label>
-            </header>
-            <div class="edit-toolbar">
-              <label
-                >Event
-                <select id="edit-event"></select></label
-              ><label
-                >Typing speed
-                <select id="edit-speed">
-                  <option value="300">0.5×</option>
-                  <option value="150">1×</option>
-                  <option value="75">2×</option>
-                  <option value="0">Instant</option>
-                </select></label
-              ><button type="button" id="edit-start">Watch from start</button><button type="button" id="edit-play">Pause</button>
-            </div>
-            <small id="edit-state" role="status"></small>
-            <div class="edit-panes">
-              <div id="edit-code" role="region" aria-label="File lines" tabindex="0">
-                <div id="edit-code-lines"></div>
-                <details class="reason-balloon" hidden>
-                  <summary><span id="edit-note-label">Reason</span></summary>
-                  <p id="edit-note"></p>
-                  <button type="button" data-speak="edit-note">Listen to reason</button>
-                </details>
-                <div id="edit-code-after"></div>
-              </div>
-            </div>
-            <details id="edit-original">
-              <summary>View unified diff</summary>
-              <pre></pre>
-            </details>
-          </section>
-          <section id="edit-question" class="context-block" hidden>
-            <h3>Decision needed</h3>
-            <p id="edit-question-text"></p>
-            <button type="button" data-speak="edit-question-text">Listen to question</button>
-            <button id="edit-answer" type="button">Write your answer</button>
-          </section>
-          <section id="steering" class="context-block steering" hidden aria-labelledby="steering-title">
-            <h2 id="steering-title">Messages to the agent</h2>
-            <p id="steering-intro" class="quiet">
-              The agent can't take messages while it runs. What you send here goes into its next attempt, with what you pointed at.
-            </p>
-            <ol id="steering-list" class="steering-list" aria-label="Your messages, oldest first"></ol>
-            <form id="steering-form">
-              <p id="steering-anchor" class="steering-chip" hidden></p>
-              <label class="sr-only" for="steering-text">Message the agent</label>
-              <textarea id="steering-text" rows="2" maxlength="4000" placeholder="Message the agent…"></textarea>
-              <div class="steering-foot">
-                <button id="steering-send" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter">Send to next attempt</button>
-                <span id="steering-error" class="error-message" role="alert" hidden></span>
-              </div>
-            </form>
-          </section>
-          <section id="task-progress" class="task-progress" hidden>
-            <div class="progress-copy">
-              <small id="progress-phase"></small>
-              <strong id="progress-action" role="status"></strong>
-              <span id="progress-detail"></span>
-              <ol id="progress-track" aria-label="Task progress">
-                <li>Context</li>
-                <li>Handoff</li>
-                <li>Agent work</li>
-                <li>Review</li>
-              </ol>
-            </div>
-          </section>
-          <div id="panel-activity" class="task-panel" role="tabpanel" aria-labelledby="tab-activity"></div>
-          <div id="changes-status" hidden>
-            <section id="failed-check-detail" tabindex="-1" aria-label="Failed project check" hidden></section>
-            <div id="changes-feedback" hidden>
-              <span id="changes-feedback-text" role="status"></span> <button id="retry-changes" type="button" hidden>Retry</button>
-            </div>
+            </section>
           </div>
-          <div id="panel-changes" class="task-panel" role="tabpanel" aria-labelledby="tab-changes" hidden></div>
-          <div id="panel-context" class="task-panel" role="tabpanel" aria-labelledby="tab-context" hidden></div>
-          <section id="inline-doc" class="inline-doc" aria-label="Open file" hidden>
-            <button id="inline-doc-back" class="subtle back" type="button" aria-keyshortcuts="Escape">← Back</button>
-            <div id="inline-doc-content"></div>
-          </section>
-          <details id="review-steering" hidden>
-            <summary>Messages to the agent</summary>
-          </details>
-          <details id="task-usage" class="output-details" hidden>
-            <summary>Task usage</summary>
-            <dl id="usage-values"></dl>
-          </details>
         </section>
         <section id="document-view" class="document-view" hidden>
           <button id="document-back" class="subtle back" type="button">← Back to request</button>
           <div id="document-content"></div>
         </section>
-        <p id="action-error" class="error-message" role="alert" hidden></p>
-        <p id="speech-status" role="status"></p>
-        <form id="ask" class="composer">
+        <div id="composer-host" class="composer-host">
+          <p id="action-error" class="error-message" role="alert" hidden></p>
+          <p id="speech-status" role="status"></p>
+          <button id="speech-off" type="button" hidden>Turn off Listen</button>
           <section id="watch-failure" hidden aria-labelledby="watch-failure-title">
             <strong id="watch-failure-title" role="status"></strong>
             <p>Review the failing assertion, fix its cause here, and rerun npm test.</p>
@@ -333,42 +376,44 @@
             </details>
             <button id="watch-suggest" type="button">Add fix suggestion to instructions</button>
           </section>
-          <div class="composer-traces" aria-hidden="true" hidden><i></i><i></i><i></i></div>
-          <label class="sr-only" for="request">Task instructions</label>
-          <textarea
-            id="request"
-            name="request"
-            rows="2"
-            maxlength="16000"
-            placeholder="Describe what you want to work on…"
-            aria-describedby="composer-caption"
-            required
-          ></textarea>
-          <div id="composer-files" class="instruction-images" aria-label="Attached files" hidden></div>
-          <div id="composer-plan" class="composer-plan" hidden></div>
-          <input id="file-input" type="file" multiple hidden />
-          <div class="composer-foot">
-            <button id="attach-file" class="subtle" type="button">Attach files</button>
-            <span id="composer-caption">Solumbe will find the relevant files.</span>
-            <div class="composer-actions">
-              <button id="send" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter">
-                <span id="send-label">Start task</span><span class="send-arrow" aria-hidden="true">↑</span>
-              </button>
-              <kbd id="submit-shortcut" aria-hidden="true">⌘ ↵</kbd>
-              <select
-                id="run-mode"
-                class="run-mode"
-                aria-label="Who decides during the run"
-                title="Agent: the agent decides for itself and carries on. Pair: it waits for you at a decision."
-                hidden
-              >
-                <option value="agent">Agent mode</option>
-                <option value="pair">Pair mode</option>
-              </select>
-              <button id="start-codex" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" hidden>Start with Codex</button>
+          <form id="ask" class="composer message-box">
+            <label class="sr-only" for="request">Task instructions</label>
+            <textarea
+              id="request"
+              name="request"
+              rows="2"
+              maxlength="16000"
+              placeholder="Describe what you want to work on…"
+              aria-describedby="composer-caption"
+              required
+            ></textarea>
+            <div id="composer-files" class="instruction-images" aria-label="Attached files" hidden></div>
+            <div id="composer-plan" class="composer-plan" hidden></div>
+            <input id="file-input" type="file" multiple hidden />
+            <div class="composer-foot">
+              <button id="attach-file" class="subtle" type="button">Attach files</button>
+              <button id="ask-live" class="subtle" type="button" hidden>Message the running agent</button>
+              <span id="composer-caption">Solumbe will find the relevant files.</span>
+              <div class="composer-actions">
+                <button id="send" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter">
+                  <span id="send-label">Start task</span><span class="send-arrow" aria-hidden="true">↑</span>
+                </button>
+                <kbd id="submit-shortcut" aria-hidden="true">⌘ ↵</kbd>
+                <select
+                  id="run-mode"
+                  class="run-mode"
+                  aria-label="Who decides during the run"
+                  title="Agent: the agent decides for itself and carries on. Pair: it waits for you at a decision."
+                  hidden
+                >
+                  <option value="agent">Agent mode</option>
+                  <option value="pair">Pair mode</option>
+                </select>
+                <button id="start-codex" class="primary" type="submit" aria-keyshortcuts="Meta+Enter Control+Enter" hidden>Start with Codex</button>
+              </div>
             </div>
-          </div>
-        </form>
+          </form>
+        </div>
       </main>
     </div>
     <main id="repo-checks" aria-labelledby="checks-title" hidden>
@@ -423,6 +468,10 @@
         <label class="setting-row" for="presentation-mode"
           ><span><strong>Presentation mode</strong><small>Hides more for screen sharing: emails, long tokens and your home folder.</small></span
           ><input id="presentation-mode" type="checkbox" role="switch"
+        /></label>
+        <label class="setting-row" for="listen-mode"
+          ><span><strong>Listen</strong><small>Show buttons that read reasons and questions aloud. Needs a local Kokoro server.</small></span
+          ><input id="listen-mode" type="checkbox" role="switch" checked
         /></label>
         <label class="setting-row" for="editor-theme"
           ><span><strong>Code editor theme</strong></span>

@@ -423,10 +423,10 @@ test("acceptance requires a real passing check on the current task content and r
       try {
         const page = await browser.newPage();
         await page.goto(url + "/?task=" + taskId);
-        await page.getByRole("tab", { name: "Changes and checks" }).click();
+        await page.locator("#tab-checks").click();
         await page.getByRole("button", { name: "Run Solumbe gate" }).click();
-        await page.locator("#panel-changes").getByText("FAIL", { exact: true }).waitFor();
-        assert.match(await page.locator("#panel-changes").innerText(), /Secret safety/);
+        await page.locator("#panel-checks").getByText("FAIL", { exact: true }).waitFor();
+        assert.match(await page.locator("#panel-checks").innerText(), /Secret safety/);
       } finally {
         await browser.close();
       }
@@ -554,7 +554,7 @@ test("task preparation isolates a dirty feature from a stale main, reuses the tr
         const source = page.locator("#request-source").filter({ hasText: "origin/main · " + expected.slice(0, 8) });
         await source.waitFor();
         assert.equal(await source.getAttribute("title"), expected);
-        await page.locator("#request-status").filter({ hasText: "Context ready" }).waitFor();
+        await page.locator("#request-status").filter({ hasText: "Ready to start" }).waitFor();
       } finally {
         await browser.close();
       }

@@ -117,17 +117,19 @@ test("task feedback survives slow responses, failures and navigation", { skip: p
       const changesRoute = "**/workspace/changes?*";
       const file = "confirmed.txt";
       await page.route(changesRoute, (route) => route.fulfill({ json: { files: [{ path: file, status: "M" }] } }));
-      await page.getByRole("tab", { name: "Changes and checks" }).click();
-      await page.locator("#panel-changes").getByText(file).waitFor();
+      await page.locator("#tab-changes").click();
+      await page.locator("#panel-changes .file-row").getByText(file).waitFor();
       await page.unroute(changesRoute);
       await page.route(changesRoute, (route) => route.fulfill({ status: 503, json: { error: "Diff offline" } }));
-      await page.getByRole("tab", { name: "Changes and checks" }).click();
+      await page.locator("#tab-changes").click();
       await page.getByText("Changes are stale. Diff offline").waitFor();
-      assert.ok(await page.locator("#panel-changes").getByText(file).isVisible());
+      assert.ok(await page.locator("#panel-changes .file-row").getByText(file).isVisible());
       await page.unroute(changesRoute);
       await page.route(changesRoute, (route) => route.fulfill({ json: { files: [] } }));
       await page.locator("#retry-changes").click();
       await page.getByText("No changes against HEAD.", { exact: true }).waitFor();
+      // One column: the message box is with the activity.
+      if (width === 390) await page.locator("#tab-activity").click();
       const upload = Promise.withResolvers();
       let uploads = 0;
       await page.route("**/messages", async (route) => {
@@ -145,6 +147,12 @@ test("task feedback survives slow responses, failures and navigation", { skip: p
       upload.resolve();
       await row(b);
       await page.getByText("Upload offline").waitFor();
+      if (width === 390) {
+        await page.locator("#tab-checks").click();
+        assert.ok(await page.getByText("Upload offline").isVisible(), "a failure stays visible on the other tabs");
+        assert.equal(await input.isVisible(), false);
+        await page.locator("#tab-activity").click();
+      }
       assert.equal(uploads, 1);
       assert.equal(await input.inputValue(), completeDraft);
       await page.getByRole("button", { name: "Remove notes.txt" }).waitFor();
