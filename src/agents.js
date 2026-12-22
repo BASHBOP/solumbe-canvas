@@ -71,6 +71,7 @@ import {
   recommendedOption,
 } from "./decision.js";
 import { stageEvent } from "./schema.js";
+import { agentModels, isModelName } from "./agent-models.js";
 import { imageExtensions } from "./tasks/attachments.js";
 
 const prHandoff = fs
@@ -1041,7 +1042,7 @@ export function linkDependencies(repo, worktree) {
  * @property {string} request
  * @property {string} [source]
  * @property {AgentName} agent
- * @property {string|null} [model]
+ * @property {string|null} [model] the user's choice; left out, it is chosen from the routing tier
  * @property {AgentName} [picked] what pickAgent chose, recorded beside what was launched
  * @property {any} [context] the context stage's summary (paths and risk flags)
  * @property {string[]} [earlier] requests the same source sent just before this one, oldest first
@@ -1132,6 +1133,7 @@ export function createAgentManager(options) {
     if (active.size >= maxConcurrent) return { ok: false, status: 429, error: `${active.size} agents already running (limit ${maxConcurrent})` };
     if (input.mode !== undefined && !MODES.includes(input.mode))
       return { ok: false, status: 400, error: `unknown mode ${JSON.stringify(input.mode)}; known: ${MODES.join(", ")}` };
+    if (input.model !== undefined && input.model !== null && !isModelName(input.model)) return { ok: false, status: 400, error: "That is not a model name" };
     const bin = resolveBin(agent);
     if (!bin) return { ok: false, status: 503, error: `${AGENTS[agent].label} CLI not found. Install it, or set ${AGENTS[agent].env} to its path.` };
 
@@ -1851,6 +1853,7 @@ export function createAgentManager(options) {
         enabled: true,
         running: active.size,
         limit: maxConcurrent,
+        models: agentModels(baseEnv),
         available: Object.fromEntries(AGENT_NAMES.map((name) => [name, Boolean(resolveBin(name))])),
         // Confirmed against each CLI (docs/reference.md). The page reads this; it does not guess.
         liveInput: { claude: true, codex: codexLiveEnabled(), copilot: false, cursor: false },

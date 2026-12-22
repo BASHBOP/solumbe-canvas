@@ -561,6 +561,37 @@ async function agentAction(run, action) {
   }
 }
 
+/** The model the user last chose for this agent, while the agent still offers it. Empty is Automatic. */
+function chosenModel(agent) {
+  const saved = pref.get("model-" + agent) ?? "";
+  return health?.agents?.models?.[agent]?.choices.some((model) => model.id === saved) ? saved : "";
+}
+
+/** Fill a Model menu for one agent. Returns whether there is anything to choose. */
+function fillModels(select, agent) {
+  const models = health?.agents?.models?.[agent];
+  const choices = models?.choices ?? [];
+  const signature = JSON.stringify([agent, models]);
+  if (select.dataset.models !== signature) {
+    select.dataset.models = signature;
+    const automatic = choices.find((model) => model.id === models.automatic)?.label ?? models?.automatic;
+    select.replaceChildren(
+      new window.Option(automatic ? `Automatic (${automatic})` : "Automatic", ""),
+      ...choices.map((model) => new window.Option(model.label, model.id)),
+    );
+    select.title =
+      agent === "codex"
+        ? "Automatic uses the model in your Codex settings."
+        : agent === "claude"
+          ? "Automatic: Solumbe picks Haiku, Sonnet or Opus for the task."
+          : "";
+    select.onchange = () => pref.set("model-" + agent, select.value);
+  }
+  const chosen = chosenModel(agent);
+  if (select.value !== chosen) select.value = chosen;
+  return choices.length > 0;
+}
+
 function renderTaskLaunch(actions, recommendation, disabled) {
   const selector = el("select");
   selector.setAttribute("aria-label", "Coding agent");
@@ -595,14 +626,21 @@ function renderTaskLaunch(actions, recommendation, disabled) {
   runMode.value = pref.get("run-mode") === "pair" ? "pair" : "agent";
   runMode.disabled = disabled;
   runMode.onchange = () => pref.set("run-mode", runMode.value);
+  const model = el("select");
+  model.setAttribute("aria-label", "Model");
+  model.disabled = disabled;
+  const modelField = el("label", "launch-field");
+  modelField.append(el("span", null, "Model"), model);
   const launch = button(
     "Start agent",
-    () => taskAction("launch", { agent: selector.value, decisionMode: mode.value, mode: runMode.value }).catch(() => {}),
+    () => taskAction("launch", { agent: selector.value, decisionMode: mode.value, mode: runMode.value, model: model.value }).catch(() => {}),
     "primary",
   );
   const manifest = el("div", "attachment-manifest");
   const files = currentRun()?.detail?.attachments ?? [];
   const syncLaunch = () => {
+    // Copilot and Cursor choose their own model, and offer no list to choose from.
+    modelField.hidden = !fillModels(model, selector.value);
     consultation.disabled = !readOnlyAgents.includes(selector.value);
     if (consultation.disabled && mode.value === "decision-first") mode.value = "ask";
     manifest.replaceChildren();
@@ -636,7 +674,7 @@ function renderTaskLaunch(actions, recommendation, disabled) {
     return node;
   };
   const fields = el("div", "launch-fields");
-  fields.append(field("Agent", selector), field("Material choices", mode), field("During the run", runMode));
+  fields.append(field("Agent", selector), modelField, field("Material choices", mode), field("During the run", runMode));
   actions.append(fields, launch, el("p", "quiet", "It works in a separate worktree until you accept."));
   if (files.length) actions.append(manifest);
 }
@@ -935,7 +973,7 @@ async function goAhead() {
     const saved = await taskAction("messages", {
       body: "Go ahead with this plan.",
       decisionRunId: attempt.id,
-      ...(startCodex && { startCodex, mode: byId("run-mode").value }),
+      ...(startCodex && { startCodex, mode: byId("run-mode").value, model: chosenModel("codex") }),
     });
     if (saved && !startCodex) await taskAction("prepare", {}, "POST", saved.task);
   } catch {
@@ -2000,6 +2038,7 @@ function render() {
     !health.agents.available?.codex;
   quick.textContent = run?.task ? "Continue with Codex" : "Start with Codex";
   byId("run-mode").hidden = quick.hidden;
+  byId("codex-model").hidden = !fillModels(byId("codex-model"), "codex") || quick.hidden;
   byId("send").hidden = Boolean(run?.task && !quick.hidden);
   quick.disabled = byId("send").disabled;
   byId("send").setAttribute("aria-keyshortcuts", quick.hidden ? "Meta+Enter Control+Enter" : "");
@@ -2387,7 +2426,7 @@ byId("ask").addEventListener("submit", async (event) => {
     if (existingTask) {
       saved = await taskAction(
         "messages",
-        { body: text, attachments, decisionRunId, ...(startCodex && { startCodex, mode: byId("run-mode").value }) },
+        { body: text, attachments, decisionRunId, ...(startCodex && { startCodex, mode: byId("run-mode").value, model: chosenModel("codex") }) },
         "POST",
         existingTask,
       );
@@ -2406,7 +2445,7 @@ byId("ask").addEventListener("submit", async (event) => {
         criteria,
         attachments,
         prepare: true,
-        ...(startCodex && { startCodex, mode: byId("run-mode").value }),
+        ...(startCodex && { startCodex, mode: byId("run-mode").value, model: chosenModel("codex") }),
         mutationId: window.crypto.randomUUID(),
       });
       tasks.set(saved.task.id, saved.task);

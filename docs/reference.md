@@ -177,6 +177,8 @@ The route stage now also picks a **coding agent** for every request and says whi
 
 The split is a starting judgement, not a measured one. Every launch records what was picked beside what was actually launched, which is the evidence any change to these rules should be argued from.
 
+**The model.** The task page has a **Model** menu beside the agent, and beside **Start with Codex** in the message box (`src/agent-models.js`). Automatic is the default: Claude Code gets Haiku, Sonnet or Opus from the routing tier, and Codex uses `model` in its own `config.toml`. The Claude Code choices are its `--model` aliases; the Codex choices are the ones its CLI lists for its own picker (`models_cache.json` in `CODEX_HOME`, or `~/.codex`). Copilot and Cursor offer no list Canvas can read, so they have no menu. The choice is remembered per agent in the browser, stored with the run, and passed on the agent's command line; a value that is not shaped like a model name is refused.
+
 With `--agents`, the **Agent** panel offers to launch the pick (or the other agent) for a finished run. A launch asks for confirmation first. Then it:
 
 - cuts a git worktree from `HEAD` on branch `canvas/<run id>` under `.solumbe/worktrees/` in the primary checkout. Uncommitted changes in your checkout are not included, and nothing is committed or pushed;
