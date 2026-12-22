@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Canvas stops promptly when a browser is still connected.** A connection that was open but unused, or a client that never hung up, could keep the server waiting until it was forced to exit. It now gives open connections one second to finish, then closes them.
+
 ## 0.2.10
 
 - **Choose the agent in the message box.** An **Agent** menu lets you start Codex, Claude Code, Copilot or Cursor straight away; before, only Codex had a shortcut. New tasks use your last choice, and a follow-up stays with the agent that last worked on the task unless you pick another. **Go ahead with this plan** now starts whichever agent wrote the plan.
