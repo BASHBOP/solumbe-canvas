@@ -14,7 +14,7 @@
 //   - It is opt-in. The server only builds a manager when `--agents` is passed.
 //   - Every launch gets a fresh worktree on its own branch, cut from HEAD. The
 //     main checkout is never touched, and nothing is committed or pushed.
-//   - Claude Code runs with `--setting-sources project,local`, so the user's own
+//   - Editable Claude Code runs use `--setting-sources project,local`, so the user's own
 //     hooks (which restart this very canvas when a session opens in another
 //     directory) do not fire inside the child. That also drops the user's MCP
 //     servers, so the solumbe server is passed back with `--mcp-config`.
@@ -465,25 +465,25 @@ export function agentArgs(
       ...(replayUser ? ["--replay-user-messages"] : []),
       // The workspace's other projects, to read. --add-dir alone would let them be edited too.
       ...siblings.flatMap((folder) => ["--add-dir", folder]),
-      // Edits are allowed (the worktree is disposable); shell commands are not,
-      // apart from read-only git and the project's own checks. A read-only run loses the edit tools too.
-      "--permission-mode",
-      readOnly ? "default" : "acceptEdits",
-      ...(readOnly || siblings.length ? ["--disallowedTools"] : []),
-      ...(readOnly ? ["Edit", "Write", "MultiEdit", "NotebookEdit"] : siblings.flatMap((folder) => [`Edit(/${folder}/**)`, `Write(/${folder}/**)`])),
-      "--allowedTools",
-      ...ALLOWED_CHECKS.map((command) => `Bash(${command}:*)`),
-      ...siblings.flatMap((folder) =>
-        ALLOWED_CHECKS.filter((command) => command.startsWith("git ")).map((command) => `Bash(git -C ${folder} ${command.slice(4)}:*)`),
-      ),
-      ...(mcpConfig ? ["mcp__solumbe"] : []),
-      // User settings carry the hooks that re-pin this canvas to whatever
-      // directory a session opens in. Inside the child that would kill the
-      // server that is watching it. They also carry the user's MCP servers,
-      // solumbe among them, so solumbe is handed back explicitly below.
-      "--setting-sources",
-      "project,local",
-      ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
+      // A planning run has no shell, project hooks, subagents or MCP tools. Never fall back
+      // to an editable launch if the installed CLI does not understand restricted mode.
+      ...(readOnly
+        ? ["--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep", "--disallowedTools", "Edit", "Write", "MultiEdit", "NotebookEdit"]
+        : [
+            "--permission-mode",
+            "acceptEdits",
+            ...(siblings.length ? ["--disallowedTools"] : []),
+            ...siblings.flatMap((folder) => [`Edit(/${folder}/**)`, `Write(/${folder}/**)`]),
+            "--allowedTools",
+            ...ALLOWED_CHECKS.map((command) => `Bash(${command}:*)`),
+            ...siblings.flatMap((folder) =>
+              ALLOWED_CHECKS.filter((command) => command.startsWith("git ")).map((command) => `Bash(git -C ${folder} ${command.slice(4)}:*)`),
+            ),
+            ...(mcpConfig ? ["mcp__solumbe"] : []),
+            "--setting-sources",
+            "project,local",
+            ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
+          ]),
       ...(model ? ["--model", model] : []),
     ];
   }
@@ -1242,7 +1242,7 @@ export function createAgentManager(options) {
     }
     // Codex and Cursor read their MCP servers from their own config; Claude
     // (with --setting-sources) loses them, and Copilot is handed solumbe explicitly.
-    const mcpConfig = agent === "claude" || agent === "copilot" ? mcpConfigFor(agent) : null;
+    const mcpConfig = (agent === "claude" && !readOnly) || agent === "copilot" ? mcpConfigFor(agent) : null;
     const flavor = agent === "cursor" ? (options.cursorFlavor ?? cursorFlavor)(bin) : undefined;
     // Claude forks the session when its transcript is still on disk (that is
     // where `--resume` finds it); anything else reads the transcript's tail.

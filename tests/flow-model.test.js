@@ -69,3 +69,14 @@ test("a waiting decision, a plan go-ahead and a failed run are on the flow itsel
   const failed = flowModel(model, { phase: "failed", error: "The agent exited with code 1", taskState: "blocked" });
   assert.deepEqual([failed.focus, by(failed).understand.state, by(failed).understand.detail], ["understand", "failed", "The agent exited with code 1"]);
 });
+
+test("all configured checks must pass, even when the agent ran a command", () => {
+  const model = buildPhases(run([{ type: "command", stepId: "1", status: "ok", label: "$ npm test" }]));
+  const pending = { command: "npm run lint", status: "Not run" };
+  const check = (status) => by(flowModel(model, { checks: [{ command: "npm test", status }, pending] })).check;
+  assert.equal(check("Passed").state, "todo");
+  assert.equal(check("Passed").detail, "1 of 2 passed · 1 pending");
+  assert.equal(check("Not run").label, "Not run");
+  assert.equal(check("Failed").state, "failed");
+  assert.equal(check("Stale evidence").label, "Stale");
+});

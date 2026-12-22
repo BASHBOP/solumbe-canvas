@@ -37,11 +37,13 @@ const ASKS = [
   /\blet me\s+(?:review|approve|see|check|read)\s+(?:the|your)\s+plan\b/,
 ];
 
+// Match the entire reply. An approving phrase inside feedback is not permission to edit.
 const APPROVES = [
-  /^(?:yes|yep|yeah|ok|okay|sure|approved?|agreed|lgtm|proceed|continue|perfect|great)\b/,
-  /\b(?:go ahead|go for it|do it|make the changes?|make the edits?|write the code|start (?:coding|editing|building|implementing|the work)|carry on|sounds good|looks good|lgtm)\b/,
-  /^(?:please\s+|now\s+|then\s+)*(?:implement|build|proceed|start)\b/,
-  /\b(?:i approve|plan (?:is )?approved|approve (?:the|this|your) plan|proceed with|follow (?:the|this|your) plan)\b/,
+  /^(?:yes|yep|yeah|ok|okay|sure|approved?|agreed|lgtm|i approve|plan (?:is )?approved)$/,
+  /^(?:i approve|approve|follow) (?:the|this|your) plan$/,
+  /^(?:go ahead|proceed)(?: with (?:the|this|your) plan)?$/,
+  /^(?:go for it|do it|make the changes?|make the edits?|write the code|start (?:coding|editing|building|implementing|the work))$/,
+  /^(?:implement|build) (?:it|this|(?:this|the|your) plan)$/,
 ];
 
 /** Quoted and pasted text is about something else: a task may quote this very phrase. @param {unknown} text */
@@ -64,15 +66,14 @@ export function asksForPlanOnly(text) {
 
 /** A clear go-ahead. A question, or a message that also asks to hold off, is not one. @param {unknown} text */
 export function approvesPlan(text) {
-  const words = own(text);
-  if (
-    !words ||
-    asksForPlanOnly(text) ||
-    /\?\s*$/.test(words) ||
-    /\b(?:do not|don't|dont|not)\s+(?:\w+\s+)?(?:go ahead|proceed|implement|start|continue|do it)\b/.test(words)
-  )
-    return false;
-  return APPROVES.some((pattern) => pattern.test(words));
+  // Never discard quoted text or code here. It may qualify an otherwise affirmative reply.
+  const words = String(text ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/[.!]+$/, "");
+  const instruction = words.replace(/^(?:yes|ok|okay|looks good|sounds good)[, ]+/, "").replace(/^please /, "");
+  return APPROVES.some((pattern) => pattern.test(instruction));
 }
 
 /** @param {any} run */
