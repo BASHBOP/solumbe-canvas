@@ -23,6 +23,7 @@ export const SOURCES = /** @type {const} */ (["agent said", "tool ran", "test ch
 /** @typedef {typeof SOURCES[number]} Source */
 
 export const NO_PLAN = "No plan was written";
+export const PLAN_ONLY_NO_EDITS = "You asked for a plan only, so the agent did not edit anything.";
 export const READ_ONLY_NO_PLAN = "This was a read-only consultation, so no plan was asked for";
 export const NO_PROBLEM = "No problem statement was written";
 export const ONE_OPTION = "one option considered";
@@ -193,6 +194,8 @@ export function buildPhases(run, extra = {}) {
   const planningRun = (run?.events ?? []).some(
     (/** @type {any} */ event) => event.id === run?.id && event.stage === "agent" && event.data?.phase === "running" && event.data.planningTurn === true,
   );
+  // The user asked for a plan and no edits: said by the start event, or by the end one when a message stopped the run at its plan.
+  const planOnly = (run?.events ?? []).some((/** @type {any} */ event) => event.id === run?.id && event.stage === "agent" && event.data?.planOnly === true);
   const status = new Map();
   for (const step of steps) if (step.stepId && ["ok", "error", "blocked"].includes(step.status)) status.set(step.stepId, step.status);
   // What each tool call or command was, by id, so a blocked result can say which step did not happen.
@@ -320,7 +323,7 @@ export function buildPhases(run, extra = {}) {
       editedInPlanningTurn,
       source: latest ? { stepId: plan.source?.stepId ?? null, seq: plan.source?.seq ?? null } : null,
     },
-    type: { edited, edits: [...declared.values()] },
+    type: { planOnly, edited, edits: [...declared.values()] },
     check: { commands, recorded: checks, plainSummary: plainSummary || parsePlainSummary(run?.agent?.result) },
     comparison,
     blocked,

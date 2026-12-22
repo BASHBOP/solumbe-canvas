@@ -75,6 +75,14 @@ export const PLANNING_INSTRUCTION = [
   PLAN_RULES + " Write nothing outside the block. You will be asked to make the change in the next turn.",
 ].join("\n");
 
+/** The whole prompt's instruction when the user asked for a plan and no edits: the run ends with the plan, and the user decides. */
+export const PLAN_ONLY_INSTRUCTION = [
+  "The user asked for a plan only, so this run is read-only. Do not edit, create or delete any file, and do not commit. Read what you need, then reply with the plan block, in exactly this form (one line per item, short and plain):",
+  ...PLAN_FORM,
+  PLAN_RULES,
+  "After the block, answer what the user asked about the plan, such as the files for each criterion or what blocks one. Say what you could not check. The user reads this and decides whether you go ahead.",
+].join("\n");
+
 /** The second turn, when the planning turn produced a plan Canvas could read. */
 export const EDIT_INSTRUCTION = `Now make the change, following your plan. If it changes, write a new plan block. Before each edit, when you know the line, state it on its own line in your progress message as ${DECLARATION_FORM}`;
 

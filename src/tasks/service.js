@@ -2,6 +2,7 @@ import { requestsDraftPr } from "../../public/pr-criterion.js";
 import { handoffMode } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 
+import { isPlanOnlyRun, planOnlyState } from "../plan-only.js";
 import { AGENTS, AGENT_NAMES, READ_ONLY_AGENTS } from "../agents.js";
 import { MODES } from "../decision.js";
 import { runPipeline } from "../pipeline.js";
@@ -227,7 +228,11 @@ export function createTaskService(options) {
     // Messages the user sent the agent that no attempt has taken yet. They go into this attempt's prompt, for every agent.
     const steering = (detail.steering ?? []).filter((/** @type {any} */ message) => message.state === "next_attempt");
     const answer = detail.messages.findLast((/** @type {any} */ m) => m.role === "user" && m.runId);
-    const question = answer && detail.runs.find((/** @type {any} */ r) => r.id === answer.runId)?.outcome?.decisionQuestion;
+    // "Don't write code yet, show me your plan" holds until the user says to go ahead: this attempt may read and plan, not edit.
+    const { planOnly, plan } = readOnly ? { planOnly: false, plan: "" } : planOnlyState(detail);
+    const answered = answer && detail.runs.find((/** @type {any} */ r) => r.id === answer.runId);
+    // The answer to "Go ahead with this plan?" is carried with the plan below, not as a product decision.
+    const question = isPlanOnlyRun(answered) ? null : answered?.outcome?.decisionQuestion;
     const queued = await call("beginRun", {
       ...body,
       runId: id,
@@ -238,6 +243,7 @@ export function createTaskService(options) {
         context,
         decisionMode,
         mode,
+        ...(planOnly && { planOnly: true }),
         ...(fromComposer && { fromComposer: true }),
         ...(question && { decisionRunId: answer.runId }),
       },
@@ -263,7 +269,13 @@ export function createTaskService(options) {
           (detail.task.criteria.some(requestsDraftPr) || (fromComposer && detail.linkedPr)) &&
             "Solumbe will publish this task to its draft PR after checks. Leave GitHub publication to the IDE.",
           question && "Recorded human decision:\nQuestion: " + question + "\nAnswer: " + answer.body,
+          plan &&
+            (planOnly
+              ? "The plan you showed the user in the last attempt. They have not approved it. Update it for their latest instructions:\n"
+              : "The user approved this plan. It replaces any earlier instruction not to write code. Follow it, and say so if you have to depart from it:\n") +
+              plan,
           decisionMode &&
+            !planOnly &&
             [
               "Decision preference for this attempt:",
               readOnly
@@ -279,6 +291,7 @@ export function createTaskService(options) {
         source: "task",
         mode,
         readOnly,
+        planOnly,
         agent,
         picked: context?.pick?.agent,
         context: context?.summary,
@@ -525,7 +538,9 @@ export function createTaskService(options) {
       const openPR =
         /^(?:(?:ok(?:ay)?[, ]+)?(?:i approve|approved?|lgtm)[, .!]+(?:(?:and|now) )?)?(?:please )?open (?:a |the )?(?:draft )?(?:pr|pull request)(?: now)?[.!]?$/i;
       if (!body.attachments?.length && typeof body.body === "string" && (openPR.test(body.body.trim()) || approvalOnly.test(body.body.trim()))) {
-        return draftPr(body);
+        // "Approved" while a plan is waiting approves the plan. It does not open a pull request.
+        const waiting = approvalOnly.test(body.body.trim()) && (await call("getTask", body));
+        if (!(waiting && waiting.task.state === "blocked" && isPlanOnlyRun(waiting.runs.at(-1)))) return draftPr(body);
       }
       if (body.startCodex === true && (publishing.has(body.taskId) || checking.has(body.taskId)))
         throw Object.assign(new Error("Wait for the current checks or PR update to finish."), { status: 409 });
@@ -559,6 +574,8 @@ export function createTaskService(options) {
       const delivery = manager.deliver(message.runId, {
         id: message.id,
         text: liveSteeringText(message),
+        // The user's own words, without the wrapper the agent reads.
+        body: message.body,
         onUntaken() {
           const job = marked
             .then((delivered) => delivered && call("markSteeringUntaken", { taskId: body.taskId, runId: message.runId, id: message.id }))
