@@ -82,3 +82,25 @@
     padding-inline: 4px;
   }
 }
+
+.help-page .brand .brand-dark,
+[data-theme="dark"] .help-page .brand .brand-light {
+  display: none;
+}
+[data-theme="dark"] .help-page .brand .brand-dark {
+  display: block;
+}
+.help-page .header-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-left: auto;
+}
+.help-page .header-link {
+  align-content: center;
+  min-height: 32px;
+  text-decoration: none;
+}
+.help-page .header-link:hover {
+  text-decoration: underline;
+}

@@ -21,9 +21,12 @@ import {
 } from "/steering-store.js";
 
 /**
- * @param {{ post: (url: string, body: any) => Promise<any>, saved: (taskId: string, steering: any[], steeringDelivery?: any) => void }} deps
+ * There is one message box on screen at a time. This one is it while the agent runs, or when the user has pointed at something;
+ * otherwise the task composer is.
+ * @param {{ post: (url: string, body: any) => Promise<any>, saved: (taskId: string, steering: any[], steeringDelivery?: any) => void, changed: () => void, reveal: () => void }} deps
+ *   changed: the box was opened or closed. reveal: bring the activity thread on screen (narrow windows show one panel at a time)
  */
-export function createSteeringView({ post, saved }) {
+export function createSteeringView({ post, saved, changed, reveal }) {
   const get = (/** @type {string} */ id) => /** @type {any} */ (document.getElementById(id));
   const panel = get("steering"),
     list = get("steering-list"),
@@ -32,12 +35,16 @@ export function createSteeringView({ post, saved }) {
     chip = get("steering-anchor"),
     problem = get("steering-error"),
     send = get("steering-send"),
-    intro = get("steering-intro"),
-    review = get("review-steering"),
-    progress = get("task-progress");
+    intro = get("steering-intro");
   let taskId = null,
     anchor = null,
-    sending = false;
+    sending = false,
+    open = false,
+    running = false,
+    waiting = false,
+    later = false;
+  /** Whether this box is the one on screen. A question from the agent takes its place, unless the user is pointing at something. */
+  const showing = () => open && (Boolean(anchor) || (running && !waiting && !later));
 
   function setAnchor(next) {
     anchor = next;
@@ -49,7 +56,8 @@ export function createSteeringView({ post, saved }) {
     remove.setAttribute("aria-label", "Remove the anchor: " + chipLabel(anchor));
     remove.onclick = () => {
       setAnchor(null);
-      text.focus();
+      changed();
+      if (!form.hidden) text.focus();
     };
     chip.append(el("span", null, shown(chipLabel(anchor))), " ", remove);
     // The excerpt the message is about, so the user sees what the agent will be told.
@@ -58,14 +66,14 @@ export function createSteeringView({ post, saved }) {
   }
   registerSteeringView(
     (next) => {
-      if (panel.hidden) return;
-      if (!review.hidden) review.open = true;
+      if (!open) return;
       setAnchor(next);
-      panel.scrollIntoView({ block: "nearest" });
+      reveal();
+      changed();
       text.focus();
     },
     (id) => {
-      if (!review.hidden) review.open = true;
+      reveal();
       const item = Array.from(list.children).find((item) => item.dataset.message === id);
       item?.scrollIntoView({ block: "nearest" });
       item?.focus();
@@ -78,10 +86,7 @@ export function createSteeringView({ post, saved }) {
     send.textContent = sendLabel(info);
     const messages = steeringMessages();
     list.replaceChildren();
-    if (!messages.length) {
-      list.append(el("li", "quiet", "Nothing sent yet. Choose a line number, Reply on a reason, or Comment on a check result to point at it."));
-      return;
-    }
+    panel.hidden = !open || !messages.length;
     const firstWaiting = messages.find((message) => message.state === "next_attempt")?.id;
     for (const message of messages) {
       const item = el("li", "steering-item");
@@ -118,6 +123,7 @@ export function createSteeringView({ post, saved }) {
       text.value = "";
       setAnchor(null);
       saved(taskId, result.steering, result.steeringDelivery);
+      changed();
     } catch (failure) {
       problem.textContent = failure.message;
       problem.hidden = false;
@@ -131,30 +137,36 @@ export function createSteeringView({ post, saved }) {
   });
 
   return {
-    /** @param {boolean} enabled */
-    setReviewMode(enabled) {
-      review.hidden = !enabled || panel.hidden;
-      if (enabled && panel.parentElement !== review) review.append(panel);
-      else if (!enabled && panel.parentElement === review) progress.before(panel);
+    showing,
+    /** The box the user can type in now, or null when it is not this one. */
+    box: () => (showing() ? text : null),
+    /** Swap to the task composer, which takes files and longer instructions, or back. @param {boolean} value */
+    writeLater(value) {
+      later = value;
+      changed();
     },
-    /** @param {any} detail the open task's detail, or null */
-    update(detail) {
-      const open = Boolean(detail && !detail.task.archivedAt && (detail.steering?.length || detail.runs?.some((run) => run.purpose === "execution")));
+    canWriteNow: () => open && running && !waiting && later,
+    /** @param {any} detail the open task's detail, or null @param {boolean} asked the agent is waiting for a decision */
+    update(detail, asked) {
+      open = Boolean(detail && !detail.task.archivedAt && (detail.steering?.length || detail.runs?.some((run) => run.purpose === "execution")));
       if (detail?.task.id !== taskId) {
-        review.open = false;
+        later = false;
         taskId = detail?.task.id ?? null;
         setAnchor(null);
         text.value = "";
         problem.hidden = true;
       }
-      panel.hidden = !open;
       const runs = detail?.runs ?? [];
+      running = runs.at(-1)?.purpose === "execution" && ["queued", "running"].includes(runs.at(-1).status);
+      waiting = asked;
       setDelivery({
         ...(detail?.steeringDelivery ?? {}),
         running: runs.filter((run) => ["queued", "running"].includes(run.status)).map((run) => run.id),
       });
       setSteering(open ? (detail.steering ?? []) : [], open);
-      if (!list.childElementCount) draw();
+      if (!intro.textContent) draw();
+      panel.hidden = !open || !steeringMessages().length;
+      form.hidden = !showing();
     },
   };
 }

@@ -84,11 +84,13 @@ test(
       assert.ok(!text.includes(FAKE_KEY), "the secret is masked on screen");
       assert.equal(await page.evaluate(() => globalThis.__pwned), undefined, "nothing ran");
       assert.equal(await page.locator("#phases img, #phases script, #phases svg, #phases b").count(), 0, "no element was made from the agent's text");
-      // Every label chip is one of the four, and each chip comes from Canvas: the forged ones are inside quoted agent text.
-      const chips = await page.locator("#phases .prov").evaluateAll((nodes) => nodes.map((node) => [node.textContent, node.closest(".agent-text") !== null]));
+      // Every chip's word matches its recorded source, one of the four, and each chip comes from Canvas: the forged ones are inside quoted agent text.
+      const chips = await page
+        .locator("#phases .prov")
+        .evaluateAll((nodes) => nodes.map((node) => [node.dataset.source, node.textContent, node.closest(".agent-text") !== null]));
       assert.ok(chips.length >= 4);
-      for (const [label, insideAgentText] of chips) {
-        assert.ok(["agent said", "tool ran", "test checked", "Solumbe inferred"].includes(label));
+      for (const [source, label, insideAgentText] of chips) {
+        assert.equal({ "agent said": "Agent", "tool ran": "Tool", "test checked": "Check", "Solumbe inferred": "Solumbe" }[source], label);
         assert.equal(insideAgentText, false);
       }
       const inferred = await page.locator('#phases .prov[data-source="Solumbe inferred"]').count();

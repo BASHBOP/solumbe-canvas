@@ -26,7 +26,8 @@ test("asking from an older attempt quotes the exact side and line in the existin
     await page.goto(url + "/?task=" + task.id);
     await page.locator("#tab-changes").click();
     await page.getByRole("combobox", { name: "Review attempt" }).selectOption("hour");
-    await page.locator(".attempt-file summary").click();
+    // The first file of an attempt is already open.
+    await page.locator(".attempt-file[open] summary").waitFor();
     const input = page.locator("#request");
     await input.fill("Explain these lines.");
     for (const label of ["removed line 9", "added line 12"]) {

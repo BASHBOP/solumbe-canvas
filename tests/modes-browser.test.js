@@ -62,7 +62,7 @@ test("a Pair decision is asked in Code and in Plain, answered through the page, 
   page.on("console", (message) => message.type() === "error" && problems.push("console: " + message.text()));
   page.on("response", (response) => response.status() >= 500 && problems.push(`${response.status()} ${response.url()}`));
   await page.goto(`${seeded.url}/?task=${seeded.task.id}`);
-  const card = page.locator('#phases .decision-question[data-decision="d1"]');
+  const card = page.locator('#decision-dock .decision-question[data-decision="d1"]');
   await card.waitFor();
 
   // Code: the mode, the question, one choice per option with the agent's words, its own pick marked.
@@ -86,24 +86,29 @@ test("a Pair decision is asked in Code and in Plain, answered through the page, 
   assert.equal(await card.locator("button.primary.decision-send").count(), 1);
   assert.equal(await card.locator(".decision-option[data-recommended] .decision-recommends").count(), 1, "the recommendation is a line of its own");
 
-  await page.getByRole("tab", { name: "Context", exact: true }).click();
+  await page.getByRole("tab", { name: "Changes", exact: true }).click();
   assert.ok(await card.isVisible(), "a pending Pair decision stays reachable on another tab");
-  await page.locator("#tab-activity").click();
+
+  // A redraw while the user is typing keeps the words.
+  const own = card.locator(".decision-own input");
+  await own.fill("Use the profile name");
 
   // Plain: the agent's plain lines under "agent said"; the option with no plain line is a gap.
   await page.locator('#phases [data-reading-switch] button[data-reading="plain"]').click();
-  const plain = await page.locator('#phases .decision-question[data-decision="d1"]').innerText();
+  const plain = await page.locator('#decision-dock .decision-question[data-decision="d1"]').innerText();
   assert.match(plain, /Use the visitor's name where the greeting is built/);
   assert.match(plain, /No plain line was written for this choice\./);
   assert.ok(!/src\/greeting/.test(plain), "no path in Plain");
-  assert.equal(await page.locator('#phases .decision-option[data-option="A"] .prov').first().innerText(), "agent said");
+  assert.equal(await page.locator('#decision-dock .decision-option[data-option="A"] .prov').first().getAttribute("data-source"), "agent said");
+  assert.equal(await own.inputValue(), "Use the profile name", "switching the reading keeps what was typed");
+  assert.equal(await page.locator("#ask").isVisible(), false, "the question is the only thing to answer");
 
   // Answer with the page's own button.
-  await page.locator('#phases .decision-option[data-option="A"] .decision-choose').click();
+  await page.locator('#decision-dock .decision-option[data-option="A"] .decision-choose').click();
   await page.locator('#phases .decision-entry[data-state="decided"]').waitFor();
   assert.deepEqual(answers, [{ id: "run_exec", decisionId: "d1", choice: "A", text: "" }]);
-  assert.equal(await page.locator('#phases .decision-entry[data-state="decided"] .prov').innerText(), "you said");
-  assert.equal(await page.locator("#phases .decision-question").count(), 0, "the question is gone once answered");
+  assert.equal(await page.locator('#phases .decision-entry[data-state="decided"] .prov').getAttribute("data-source"), "you said");
+  assert.equal(await page.locator(".decision-question").count(), 0, "the question is gone once answered");
   assert.deepEqual(problems, [], "no page errors and no 5xx responses");
 });
 
@@ -135,9 +140,9 @@ test("an Agent-mode decision shows agent decided with Undo, and no question to a
   await page.goto(`${seeded.url}/?task=${seeded.task.id}`);
   const entry = page.locator('#phases .decision-entry[data-state="decided"]');
   await entry.waitFor();
-  assert.equal(await entry.locator(".prov").innerText(), "agent decided");
+  assert.equal(await entry.locator(".prov").getAttribute("data-source"), "agent decided");
   assert.match(await entry.innerText(), /Agent mode/);
-  assert.equal(await page.locator("#phases .decision-question").count(), 0);
+  assert.equal(await page.locator(".decision-question").count(), 0);
   assert.equal(await entry.locator(".decision-undo").count(), 1);
   assert.match(await page.locator("#phases .decision-mode-switch").innerText(), /Take the wheel/);
   assert.deepEqual(problems, []);

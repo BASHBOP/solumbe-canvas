@@ -71,6 +71,10 @@ esac
     const ready = await call("finishContext", { runId: "context", context });
     await call("beginRun", { version: ready.task.version, purpose: "execution", runId: "agent", input: { context }, mutationId: "launch" });
     await fs.writeFile(path.join(repo, "notes.md"), "Task changes");
+    for (const file of ["evidence/before/home.png", "evidence/after/home.png", "evidence/after/notes.txt", "evidence/kept.png"]) {
+      await fs.mkdir(path.dirname(path.join(repo, file)), { recursive: true });
+      await fs.writeFile(path.join(repo, file), "x");
+    }
     await call("recordStage", { eventId: "done", stage: { id: "agent", stage: "agent", data: { phase: "done", worktree: repo } } });
 
     let detail = await call("getTask", {});
@@ -150,6 +154,11 @@ esac
     assert.equal(saved.runs.length, 2);
     assert.equal(saved.draftPr.url, "https://github.com/test/task/pull/1");
     assert.equal(git("--git-dir", bare, "show", saved.draftPr.branch + ":notes.md"), "Task changes");
+    assert.deepEqual(
+      git("--git-dir", bare, "ls-tree", "-r", "--name-only", saved.draftPr.branch, "evidence").split("\n"),
+      ["evidence/after/notes.txt", "evidence/kept.png"],
+      "review screenshots stay out of the pull request, and nothing else does",
+    );
     const body = await fs.readFile(path.join(tmp, "body"), "utf8");
     for (const name of Object.keys(scripts)) assert.ok(body.includes("npm run " + name + ": passed"));
     assert.match(body, /unknown · osa\.age-assurance-highly-effective/);

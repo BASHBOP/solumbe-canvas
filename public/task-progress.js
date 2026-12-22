@@ -76,7 +76,7 @@ export function taskProgress(run) {
     const check = detail.checks?.findLast((check) => check.run_id === last?.id && check.evidence?.revision === task.revision);
     const verdicts = {
       passed: "Review the recorded checks and changes.",
-      failed: "Project checks failed. Inspect the results in Changes.",
+      failed: "Project checks failed. Inspect the results in Checks.",
       stale: "The workspace changed during checks. Run them again.",
       unknown: "Project checks are awaiting a result.",
     };

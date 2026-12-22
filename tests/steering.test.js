@@ -70,6 +70,8 @@ test("anchors are validated strictly and file excerpts are masked before they ar
   });
   assert.equal(validateAnchor({ kind: "plan", option: "A", label: "Stop it at sign-up" }).option, "A");
   assert.equal(validateAnchor({ kind: "check", name: "npm test", result: "failed" }).result, "failed");
+  assert.deepEqual(validateAnchor({ kind: "screen", name: "Vendor grid" }), { kind: "screen", name: "Vendor grid" });
+  assert.throws(() => validateAnchor({ kind: "screen", name: "Vendor grid", file: "a.png" }), /unknown field/);
   for (const bad of [
     "line 21",
     [],
@@ -86,6 +88,7 @@ test("anchors are validated strictly and file excerpts are masked before they ar
     { kind: "line", file: "src/a.js", line: 3, text: "", extra: 1 },
     { kind: "reason", file: "src/a.js", line: 3 },
     { kind: "check", name: "" },
+    { kind: "screen", name: "" },
     { kind: "plan", option: 5 },
   ])
     assert.throws(() => validateAnchor(bad), /anchor|plan|check|must/i, JSON.stringify(bad));

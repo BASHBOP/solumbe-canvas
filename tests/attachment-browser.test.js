@@ -116,13 +116,12 @@ test("instruction files persist in the workspace and reach only an explicit task
       stage: { id: launch.id, stage: "agent", data: { phase: "done", evidence: [{ name: "01-tool.png", from: "tool" }] } },
     });
     await page.reload();
-    await page.getByRole("tab", { name: "Activity" }).click();
-    const screenshot = page.locator('.screenshot-preview img[alt="01-tool.png"]');
+    // A task with a screenshot has a Screens tab, and it holds the picture itself.
+    await page.locator("#tab-screens").click();
+    const screenshot = page.locator("#panel-screens .shot-stage img");
     await screenshot.waitFor();
     await screenshot.evaluate((image) => image.decode());
     assert.equal(await screenshot.evaluate((image) => image.naturalWidth), 12);
-    await screenshot.click();
-    await page.locator("#inline-doc img").waitFor();
     await page.locator("#new-request").click();
     await input.setInputFiles({ name: "summary.txt", mimeType: "text/plain", buffer: Buffer.from("Summary for the scanned brief") });
     await input.setInputFiles(sample("scan.pdf"));
@@ -164,7 +163,7 @@ test("instruction files persist in the workspace and reach only an explicit task
     await page.locator("#request").fill("Inspect the scanned follow-up");
     assert.equal(launches.length, 2);
     await btn("Continue with Codex").click();
-    await btn("Cancel").waitFor();
+    await btn("Stop").waitFor();
     await t.waitFor(() => assert.equal(launches.length, 3), { timeout: pageTimeout });
     assert.deepEqual(
       launches[2].references.map((file) => file.name),

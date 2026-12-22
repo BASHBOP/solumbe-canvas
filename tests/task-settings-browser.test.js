@@ -40,6 +40,7 @@ test("Task settings edits and persists criteria alongside the title", { skip: pr
     const before = (await detail()).task;
     assert.deepEqual(before.criteria, ["8 seconds gives 8s", "3600 seconds gives 1h"]);
     await page.reload();
+    await page.locator(".task-tools summary").click();
     await page.locator("#rename-task").click();
     assert.equal(await title.inputValue(), "Duration formatting");
     assert.equal(await dialog.getByLabel("Criterion 2", { exact: true }).inputValue(), "3600 seconds gives 1h");

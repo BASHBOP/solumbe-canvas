@@ -85,6 +85,8 @@ test("buildAgentPrompt sends paths and the branch, never file contents", () => {
   assert.match(prompt, /Do not commit, push/);
   assert.match(prompt, /Pull request handoff/);
   assert.match(prompt, /lint, type checks, and tests/);
+  assert.match(prompt, /evidence\/before\/<screen>\.png/, "the before screenshot is asked for before the first edit");
+  assert.doesNotMatch(buildAgentPrompt({ request: "explain it", readOnly: true, branch: "canvas/run_x" }), /evidence\/before/);
 });
 
 test("agentArgs: Claude gets solumbe back through --mcp-config, allowed, and the format and quality checks", () => {

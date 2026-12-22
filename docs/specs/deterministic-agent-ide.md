@@ -8,7 +8,7 @@ Priority: reduce visual noise first, add durable task tracking second.
 
 ## Implementation status
 
-- Implemented: calm shell and appearance. The default route serves the two-region task workspace with Activity/Changes/Context, file previews, keyboard search, optional Details, and System/Light/Dark. The original dashboard remains at `/diagnostics`; unassigned host observations do not take over the selected task.
+- Implemented: calm shell and appearance. The default route serves the two-region task workspace with the activity beside Screens/Changes/Checks/Context, file previews, keyboard search, optional Details, and System/Light/Dark. The original dashboard remains at `/diagnostics`; unassigned host observations do not take over the selected task.
 - SQLite stores tasks, messages, and attempts. It supports archive and restore, migrations and backups, version conflicts, idempotent writes, repository isolation, and interrupted-attempt recovery. Settings exports repository history to JSONL. The CLI imports legacy stage logs as unassigned observations.
 - The empty workspace pairs one question with one composer. **Start task** saves the request and queues Solumbe context immediately. Ranked files appear in Activity. New instructions refresh context when the task is idle. Execution requires saved criteria and a separate launch decision. Returning users resume the selected task and tab.
 - Context captures the Solumbe version, HEAD, index, dirty files, untracked content, and required commands. Launch checks the snapshot. Follow-ups reuse the saved task worktree. Project checks record command results against a fingerprint, and acceptance checks the fingerprint again. Analysis-only tasks can be accepted explicitly. Settings persists the online-analysis choice.
@@ -49,38 +49,35 @@ Solumbe context and change-impact analysis found the pipeline, agent manager, ad
 
 ## The default screen
 
-Use two visible regions: a task sidebar and the selected task's work area. An optional inspector opens only when requested. No permanent icon rail.
+Use a task sidebar and the selected task's work area. On a window of at least 1,181 pixels the work area has two regions, always both open: the activity with one message box, and the evidence. This replaced the single tabbed column in December 2026, so that what the agent says and what shows it can be read together. No permanent icon rail.
 
 ```text
-Solumbe Canvas      sample-repo / task branch          Search   Settings
-──────────────────────────────────────────────────────────────────────
-Tasks                 Fix session cookie
-[+ New task]          Ready to review · 3 changed files
-                      [Review changes]
-Active                ────────────────────────────────────────────────
-  Fix session cookie  Activity    Changes    Context
-  Add export option
-                      Updated cookie options and added regression test.
-Completed             Project checks passed · View evidence
-  Update readme
-                      Recent activity
-                      Context prepared
-                      Agent finished
-                      Validation completed
-                      ────────────────────────────────────────────────
-                      Add instructions to this task…             Send
-──────────────────────────────────────────────────────────────────────
-Local analysis · Agent idle · Saved                         Details
+S  sample-repo / main        [ Find or run anything  ⌘K ]       Settings
+────────────────────────────────────────────────────────────────────────
+New task          Fix session cookie             [Open PR] [Accept changes] •••
+                  Agent finished · Project checks passed · 3 files
+Needs you         ──────────────────────────────────────────────────────
+  Fix session     Understand  read 2 files   │ Screens 2  Changes 3  Checks 2/2  Context
+  Ready to review Plan        2 options      │
+Running           Edit        3 files        │  [Slide | Side by side]        1 of 2
+  Add export      Check       1 check        │  ┌─────────────┬─────────────┐
+Done              Review      what changed   │  │   before    ‹›   after    │
+  Update readme   ┌────────────────────────┐ │  └─────────────┴─────────────┘
+                  │ Add instructions…      │ │
+Code map · Help   └────────────────────────┘ │  Point the agent at this screen
+────────────────────────────────────────────────────────────────────────
+Local analysis · Saved                                  Reports   Details
 ```
 
 The example is a proposed state, not a claim about a tested task. A fresh workspace shows a short explanation, New task, and the chosen repository; it does not show empty diagrams or zero-valued metrics.
 
 ### Navigation and hierarchy
 
-- The sidebar lists tasks by title and plain-language status. Default groups: Active and Completed. Search and a filter menu handle archived tasks; avoid a row of permanent filter chips.
+- The sidebar lists tasks by title and plain-language status. Default groups: Needs you, Running, and Done. Search and a filter menu handle archived tasks; avoid a row of permanent filter chips.
 - The task header contains title, status, a secondary repository/worktree label, and one primary next action. Agent controls appear only when relevant to that task.
-- Three tabs: Activity, Changes, Context. Activity is the default while work runs; keep the selected tab stable when background events arrive. Opening a file uses the work area with a clear return to the task, rather than adding another permanent tab strip above task tabs.
-- Changes lists changed files and opens their diff/preview. Context shows the request, acceptance checklist, scope, ranked files, and evidence freshness. Repository-wide browsing is an explicit Open file command; it is not a second persistent sidebar mode.
+- Evidence tabs: Screens (interface tasks only), Changes, Checks, Context. A review opens on the failed check, else on the screenshots, else on the changes. Below 1,181 pixels, Activity is a tab too and is the default while work runs. Keep the selected tab stable when background events arrive. Opening a file uses the evidence region with a clear return to the task, rather than adding another permanent tab strip above task tabs.
+- Screens compares the agent's before and after screenshots of the same screen. It shows only real screenshots and says when one is missing. Changes lists changed files and opens their diff/preview. Checks holds criteria, project checks, and the gate.
+- There is one message box: to the running agent, or for the next attempt. A question from the agent takes its place. Context shows the request, acceptance checklist, scope, ranked files, and evidence freshness. Repository-wide browsing is an explicit Open file command; it is not a second persistent sidebar mode.
 - Settings contains appearance, agent defaults, analysis mode, storage/export, and diagnostics. Help stays in Settings or the command palette, without a prominent permanent Guide button.
 - The status strip shows connection, agent state, and persistence health in compact text. Task-specific errors appear beside the affected action. Full counters belong in Details.
 

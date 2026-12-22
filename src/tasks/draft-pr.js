@@ -71,7 +71,11 @@ export async function publishDraft(repo, detail, workspaceId, checkApproval) {
     // Capture the proposed tree without changing the reviewer's index, HEAD or validation fingerprint.
     const env = { ...environment, GIT_INDEX_FILE: path.join(tmp, "index"), GIT_AUTHOR_DATE: run.endedAt, GIT_COMMITTER_DATE: run.endedAt };
     await command("git", ["read-tree", "HEAD"], env);
-    await command("git", ["add", "-A", "--", "."], env);
+    // Screenshots taken for the review stay out of the pull request. Anything else in those folders still goes in.
+    const reviewShots = ["before", "after", "new"].flatMap((side) =>
+      ["png", "jpg", "jpeg", "gif", "webp"].map((ext) => `:(exclude,glob)evidence/${side}/**/*.${ext}`),
+    );
+    await command("git", ["add", "-A", "--", ".", ...reviewShots], env);
     const tree = await command("git", ["write-tree"], env);
     if (!prior && tree === (await command("git", ["rev-parse", (await command("git", ["merge-base", baseHead, snapshot.head])) + "^{tree}"])))
       throw new Error("There are no changes to open as a draft PR.");

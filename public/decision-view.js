@@ -14,12 +14,32 @@ import { shown } from "/mask-view.js";
 import { SOURCES } from "/plan-phases.js";
 import { plainDecision } from "/plain-reading.js";
 
+/** Who a row comes from, in one word. The exact source stays in `data-source` and in the tooltip. */
+const WHO = /** @type {const} */ ({
+  "agent said": "Agent",
+  "tool ran": "Tool",
+  "test checked": "Check",
+  "Solumbe inferred": "Solumbe",
+  "Canvas counted": "Solumbe",
+  "agent decided": "Agent",
+  "you said": "You",
+});
+
 /** @param {typeof SOURCES[number]} source */
-function chip(source) {
+export function chip(source) {
   if (!SOURCES.includes(source)) throw new Error("unknown provenance label");
-  const node = el("span", "prov", source);
+  const node = el("span", "prov", WHO[source]);
   node.dataset.source = source;
+  node.title = source;
   return node;
+}
+
+/** Put everything after a row's label in one cell, so labels line up in a column of their own. @param {HTMLElement} row */
+export function columns(row) {
+  const words = el("div", "phase-words");
+  words.append(...[...row.childNodes].filter((node) => !(/** @type {HTMLElement} */ (node).classList?.contains("prov"))));
+  row.append(words);
+  return row;
 }
 
 /** The agent's own words: masked, one element, text only. @param {string} text */
@@ -79,7 +99,11 @@ function questionCard(item, plainMode, actions) {
       else words.append(el("span", "phase-gap", shownView?.text ?? ""));
     } else {
       words.append(chip("agent said"), " ", said(option.label));
-      if (option.tradeoff) words.append(el("div", "plan-tradeoff", "Trade-off: "), said(option.tradeoff));
+      if (option.tradeoff) {
+        const tradeoff = el("div", "plan-tradeoff", "Trade-off: ");
+        tradeoff.append(said(option.tradeoff));
+        words.append(tradeoff);
+      }
     }
     // The recommendation is a line of its own under the option, with the agent's reason quoted (Code only).
     const recommendation = recommended ? el("div", "decision-recommends") : null;
@@ -124,9 +148,8 @@ function questionCard(item, plainMode, actions) {
     el(
       "p",
       "quiet decision-note",
-      "The agent is waiting for you. " +
-        (minutes ? `With no answer in ${minutes} minute${minutes === 1 ? "" : "s"}, the run stops as “Stopped: waiting for your decision”. ` : "") +
-        "A message you send now is held and goes to the agent after your answer.",
+      "The agent is waiting for you." +
+        (minutes ? ` With no answer in ${minutes} minute${minutes === 1 ? "" : "s"}, the run stops as “Stopped: waiting for your decision”.` : ""),
     ),
   );
   return card;
@@ -154,7 +177,7 @@ function entryRow(entry, plainMode, actions) {
       ),
       ...(when ? [" ", el("small", "quiet", when)] : []),
     );
-    return row;
+    return columns(row);
   }
   row.dataset.entry = "decision";
   row.dataset.state = entry.state;
@@ -205,7 +228,7 @@ function entryRow(entry, plainMode, actions) {
       ...(when ? [" ", el("small", "quiet", when)] : []),
     );
   } else row.append(el("span", null, "Waiting for your decision…"));
-  return row;
+  return columns(row);
 }
 
 /** The outlined control that switches mode, beside the badge. @param {any} decisions @param {DecisionActions} actions */
@@ -225,12 +248,14 @@ function modeSwitch(decisions, actions) {
 }
 
 /**
- * The Decisions block, or null when the run has nothing to say about modes.
+ * The Decisions block, or null when the run has nothing to say about modes. The open question, if any, is returned apart: it is
+ * drawn above the message box, where it stays in view.
  * @param {ReturnType<typeof import("/plan-phases.js").buildPhases>} model @param {boolean} plainMode @param {DecisionActions} actions
  */
 export function decisionBlock(model, plainMode, actions) {
   const decisions = model.decisions;
   if (!decisions.mode && !decisions.timeline.length) return null;
+  let question = null;
   const block = el("li", "phase phase-decisions");
   block.dataset.phase = "decisions";
   const head = el("h3", "phase-head");
@@ -260,17 +285,13 @@ export function decisionBlock(model, plainMode, actions) {
     );
   for (const entry of decisions.timeline) {
     body.append(entryRow(entry, plainMode, actions));
-    if (entry.type === "decision" && entry.state === "waiting" && actions.live) {
-      const waiting = el("li", "decision-waiting");
-      waiting.append(questionCard(entry, plainMode, actions));
-      body.append(waiting);
-    }
+    if (entry.type === "decision" && entry.state === "waiting" && actions.live) question = questionCard(entry, plainMode, actions);
   }
   if (actions.error) {
-    const problem = el("li", "decision-error", actions.error);
+    const problem = el(question ? "p" : "li", "decision-error", actions.error);
     problem.setAttribute("role", "alert");
-    body.append(problem);
+    (question ?? body).append(problem);
   }
   block.append(head, body);
-  return block;
+  return { block, question };
 }

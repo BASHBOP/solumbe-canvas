@@ -67,7 +67,7 @@ const masked = (value) => maskSecrets(value.replace(/\s+/g, " ").trim());
 
 /**
  * @param {unknown} anchor
- * @returns {null | ({ kind: "line", file: string, line: number, text: string } | { kind: "reason", file: string, line: number, reason: string } | { kind: "plan", option: string, label: string } | { kind: "check", name: string, result: string }) & { reading?: "plain" }}
+ * @returns {null | ({ kind: "line", file: string, line: number, text: string } | { kind: "reason", file: string, line: number, reason: string } | { kind: "plan", option: string, label: string } | { kind: "check", name: string, result: string } | { kind: "screen", name: string }) & { reading?: "plain" }}
  */
 export function validateAnchor(anchor) {
   if (anchor === null || anchor === undefined) return null;
@@ -85,7 +85,7 @@ export function validateAnchor(anchor) {
 
 /**
  * @param {Record<string, unknown>} value @param {(...keys: string[]) => void} only
- * @returns {{ kind: "line", file: string, line: number, text: string } | { kind: "reason", file: string, line: number, reason: string } | { kind: "plan", option: string, label: string } | { kind: "check", name: string, result: string }}
+ * @returns {{ kind: "line", file: string, line: number, text: string } | { kind: "reason", file: string, line: number, reason: string } | { kind: "plan", option: string, label: string } | { kind: "check", name: string, result: string } | { kind: "screen", name: string }}
  */
 function anchorKind(value, only) {
   switch (value.kind) {
@@ -111,8 +111,11 @@ function anchorKind(value, only) {
     case "check":
       only("name", "result");
       return { kind: "check", name: masked(string(value.name, EXCERPT_MAX, "check name")), result: masked(string(value.result, 100, "check result", false)) };
+    case "screen":
+      only("name");
+      return { kind: "screen", name: masked(string(value.name, 200, "screen name")) };
     default:
-      throw refuse("anchor kind must be line, reason, plan or check");
+      throw refuse("anchor kind must be line, reason, plan, check or screen");
   }
 }
 
@@ -127,7 +130,7 @@ export function quoted(value) {
 function aboutPlain(anchor) {
   if (anchor.kind === "plan") return `About plan option ${quoted(anchor.option)}, read in plain words (${quoted(anchor.label)})`;
   if (anchor.kind === "reason") return `About the change at ${anchor.file}:${anchor.line}, read in plain words (${quoted(anchor.reason)})`;
-  return `About a plain-reading line (${quoted(anchor.kind === "check" ? anchor.name : anchor.text)})`;
+  return `About a plain-reading line (${quoted(anchor.kind === "check" || anchor.kind === "screen" ? anchor.name : anchor.text)})`;
 }
 
 /** @param {ReturnType<typeof validateAnchor>} anchor */
@@ -137,6 +140,7 @@ function aboutAnchor(anchor) {
   if (anchor.kind === "line") return `About ${anchor.file} line ${anchor.line}${anchor.text ? ` (${quoted(anchor.text)})` : ""}`;
   if (anchor.kind === "reason") return `About the reason at ${anchor.file}:${anchor.line} (${quoted(anchor.reason)})`;
   if (anchor.kind === "plan") return `About plan option ${quoted(anchor.option)}${anchor.label ? ` (${quoted(anchor.label)})` : ""}`;
+  if (anchor.kind === "screen") return `About the screenshot of ${quoted(anchor.name)}`;
   return `About check ${quoted(anchor.name)}${anchor.result ? ` (${anchor.result.length < 40 ? anchor.result.replace(/[^\w .-]/g, "") : "result recorded"})` : ""}`;
 }
 

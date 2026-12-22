@@ -23,7 +23,6 @@ test(
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
     await page.goto(`${seeded.url}/?task=${seeded.task.id}`);
-    await page.getByRole("tab", { name: "Activity", exact: true }).click();
     await page.locator("#phases .plan-option, #phases .phase").first().waitFor();
     const pressed = (name) => page.locator(`#phases [data-reading-switch] button[data-reading="${name}"]`).getAttribute("aria-pressed");
 
@@ -45,7 +44,9 @@ test(
     assert.ok(!PATH_LIKE.test(plain), "no file path or line number until a line is opened: " + plain);
     assert.equal((await page.locator('#phases .prov[data-source="Canvas counted"]').count()) > 0, true, "the counts are labelled as Canvas's own");
     assert.equal(
-      await page.locator('#phases .plain-row[data-kind="agent"] .prov').evaluateAll((nodes) => nodes.every((n) => n.textContent === "agent said")),
+      await page
+        .locator('#phases .plain-row[data-kind="agent"] .prov')
+        .evaluateAll((nodes) => nodes.every((n) => n.dataset.source === "agent said" && n.textContent === "Agent")),
       true,
     );
 
