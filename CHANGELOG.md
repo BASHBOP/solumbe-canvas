@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.12
+
 - **Canvas stops promptly when a browser is still connected.** A connection that was open but unused, or a client that never hung up, could keep the server waiting until it was forced to exit. It now gives open connections one second to finish, then closes them.
 
 ## 0.2.11
