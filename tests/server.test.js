@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createCanvasServer, earlierRequests } from "../src/server/index.js";
+import { CLOSE_GRACE_MS, createCanvasServer, earlierRequests } from "../src/server/index.js";
 import { decodeFrame, encodeFrame } from "../src/server/websocket.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures/sample-repo");
@@ -473,6 +473,69 @@ test("a port already in use is explained, not thrown as a raw stack trace", asyn
   } finally {
     await first.close();
   }
+});
+
+/**
+ * Connect to a fresh server, send `bytes`, and never hang up. Returns once the
+ * server has read them, or has answered when `answered`, so close() starts from a known state.
+ */
+async function holdConnection(bytes, answered) {
+  const canvas = createCanvasServer({ repo });
+  const { port } = await canvas.listen({ port: 0 });
+  const accepted = new Promise((resolve) => canvas.server.once("connection", resolve));
+  const client = net.connect({ port, host: "127.0.0.1", allowHalfOpen: true });
+  client.on("error", () => {});
+  let received = "";
+  const firstBytes = new Promise((resolve) =>
+    client.on("data", (chunk) => {
+      received += chunk;
+      resolve(undefined);
+    }),
+  );
+  const serverSide = /** @type {net.Socket} */ (await accepted);
+  if (bytes) client.write(bytes);
+  if (answered) await firstBytes;
+  else while (serverSide.bytesRead < bytes.length) await new Promise((resolve) => setTimeout(resolve, 5));
+  return { canvas, client, received: () => received };
+}
+
+/** Whether close() finishes within `ms`. The client is dropped after, so a failure does not hang the suite. */
+async function closesWithin(canvas, client, ms) {
+  /** @type {NodeJS.Timeout|undefined} */
+  let timer;
+  const closing = canvas.close().then(() => true);
+  const closed = await Promise.race([closing, new Promise((resolve) => (timer = setTimeout(() => resolve(false), ms)))]);
+  clearTimeout(timer);
+  client.destroy();
+  await closing;
+  return closed;
+}
+
+const requestHead = (line, ...headers) => [line, "Host: 127.0.0.1", ...headers, "", ""].join("\r\n");
+const upgradeHead = (route) =>
+  requestHead(`GET ${route} HTTP/1.1`, "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13");
+
+for (const [state, bytes, answered] of /** @type {[string, string, boolean][]} */ ([
+  ["that never sent a request", "", false],
+  ["kept alive after a request", requestHead("GET /health HTTP/1.1"), true],
+  ["whose request never finishes", requestHead("POST /ingest HTTP/1.1", "Content-Type: application/json", "Content-Length: 50") + "{", false],
+  ["whose websocket client never hangs up", upgradeHead("/ws"), true],
+  ["refused an upgrade that never hangs up", upgradeHead("/nope"), true],
+])) {
+  test(`close() is not held open by a connection ${state}`, async () => {
+    const { canvas, client } = await holdConnection(bytes, answered);
+    assert.equal(await closesWithin(canvas, client, CLOSE_GRACE_MS + 1500), true, "close() was still waiting on the connection");
+  });
+}
+
+test("close() lets a request in flight finish", async () => {
+  const body = JSON.stringify({ request: "" });
+  const head = requestHead("POST /ingest HTTP/1.1", "Content-Type: application/json", `Content-Length: ${body.length}`);
+  const { canvas, client, received } = await holdConnection(head + body.slice(0, 5), false);
+  const closing = closesWithin(canvas, client, CLOSE_GRACE_MS + 1500);
+  client.write(body.slice(5));
+  assert.equal(await closing, true);
+  assert.match(received(), /^HTTP\/1\.1 400 /, "the empty request was answered before the connection was dropped");
 });
 
 test("agent launch is off unless the server was started with agents", async () => {

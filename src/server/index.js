@@ -78,6 +78,11 @@ export const REQUEST_LOG = 50;
 /** How many earlier requests a launch carries, and how old one may be. */
 export const EARLIER_REQUESTS = 3;
 export const EARLIER_WINDOW_MS = 30 * 60_000;
+/**
+ * How long close() lets open connections finish before it drops them. Shorter
+ * than the CLI's 3 s forced exit, so the task store still closes cleanly.
+ */
+export const CLOSE_GRACE_MS = 1000;
 
 /**
  * The requests the same source sent just before run `id`, oldest first. The
@@ -726,6 +731,15 @@ export function createCanvasServer(options = {}) {
     return sendJson(res, 404, { ok: false, error: `no route for ${req.method} ${url.pathname}` });
   });
 
+  // Every open TCP connection. server.closeAllConnections() does not cover an
+  // upgraded one, so a websocket client that never hangs up would be missed.
+  /** @type {Set<import('node:net').Socket>} */
+  const connections = new Set();
+  server.on("connection", (socket) => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
+
   server.on("upgrade", (req, socket) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     if (url.pathname !== "/ws") {
@@ -810,7 +824,16 @@ export function createCanvasServer(options = {}) {
       streams.clear();
       for (const socket of sockets) socket.close();
       sockets.clear();
-      return new Promise((resolve) => server.close(() => resolve(undefined))).then(() => watcherClosed).then(() => tasks.close());
+      // server.close() waits for every connection, and Node's request timeouts
+      // stop with it. One a browser opened ahead of time and never used would
+      // hold it open forever, so what is left after the grace period is dropped.
+      const drop = setTimeout(() => {
+        for (const connection of connections) connection.destroy();
+      }, CLOSE_GRACE_MS);
+      return new Promise((resolve) => server.close(() => resolve(undefined)))
+        .then(() => clearTimeout(drop))
+        .then(() => watcherClosed)
+        .then(() => tasks.close());
     },
   };
 }

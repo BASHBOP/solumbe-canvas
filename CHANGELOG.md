@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Canvas stops promptly when a browser is still connected.** A connection that was open but unused, or a client that never hung up, could keep the server waiting until it was forced to exit. It now gives open connections one second to finish, then closes them.
+
 ## 0.2.11
 
 - **A task opens as a picture, not a page of text.** Five steps (Understand, Plan, Edit, Check, Review) show where it stands, with a map of its files and one line about the selected step. The full timeline and report are under **Details**, closed until you open it. Questions, plan approvals and failed checks still show without it, and **See the plan** opens the plan you are asked to approve.
