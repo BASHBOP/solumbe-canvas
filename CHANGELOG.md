@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.8
+
 - **The workspace is rebuilt around one task.** The activity (Understand, Plan, Edit, Check, Review) and its evidence are now side by side, where before they were separate tabs. There is one message box: it goes to the running agent, or into the next attempt, and a question from the agent takes its place. Checks have their own tab, the changed file's diff opens under the file list, tasks are grouped as Needs you, Running and Done, and Accept is in the header as soon as checks pass. Code map and Help moved to the sidebar, and task actions to the ••• menu. Gradients, blur and shadows are gone. On a narrow window it is still one column with tabs.
 - **Before and after screenshots.** A task that changes the interface gets a **Screens** tab, and its review opens there when there are screenshots. The agent is asked to capture each affected screen before its first edit and again when it finishes. Drag the divider, use the arrow keys, or view the two side by side. A missing before screenshot is reported, never made up. You can point the agent at a screen. These images stay out of the pull request.
 - A **Listen** switch in Settings turns read-aloud off, for when you have no local Kokoro server: the Listen buttons are hidden, anything being read stops, and nothing is sent to the speech service. It is on by default. When the server is unavailable, the message also offers **Turn off Listen**.
@@ -25,6 +27,7 @@
 - The message endpoint (`/tasks/<id>/steering`) refuses a page on another site, a rebound `Host` and a request that is not JSON, as the request endpoint does. Text copied from a file into a message's anchor is masked before it is stored.
 - Messages reach Claude Code while it works. Canvas now keeps Claude Code's input open for the run, so a message you send is written to it at once and shows "Delivered", with the attempt it went to. When the agent takes it and says something next, the message shows "Answered" and the agent's next message appears beneath it. A message the agent never answers stays "Delivered, no reply". Codex takes messages live in the desktop app (or with `SOLUMBE_CODEX_LIVE=1`). GitHub Copilot and Cursor can't, so their messages still go into the next attempt, and the panel says which applies to the agent you are using. The send button says "Send" when the agent takes messages live.
 - The agent's input is closed when the run should end: after its last result, on Stop agent, on an error and at the timeout, so it never waits forever. A message sent after that goes into the next attempt. The steering endpoint keeps its cross-site and rebound-Host guard, and a refused request never reaches a running agent.
+- The Linux AppImage builds again: the release workflow packages only the glibc build of the PDF renderer's canvas, which stopped the 0.2.7 release.
 - Task storage moves to schema 6 to record each message's delivery. Existing messages are kept as they were.
 
 ## 0.2.7
