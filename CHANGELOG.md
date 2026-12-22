@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.10
+
 - **Choose the agent in the message box.** An **Agent** menu lets you start Codex, Claude Code, Copilot or Cursor straight away; before, only Codex had a shortcut. New tasks use your last choice, and a follow-up stays with the agent that last worked on the task unless you pick another. **Go ahead with this plan** now starts whichever agent wrote the plan.
 - **Good attachments are no longer rejected on a busy computer.** Word, Excel and PDF files could be refused as “unreadable or corrupt” when the reader was slow to start.
 
