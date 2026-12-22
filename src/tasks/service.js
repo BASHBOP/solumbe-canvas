@@ -2,6 +2,7 @@ import { requestsDraftPr } from "../../public/pr-criterion.js";
 import { handoffMode } from "../../public/attachment-formats.js";
 import crypto from "node:crypto";
 
+import { isModelName } from "../agent-models.js";
 import { isPlanOnlyRun, planOnlyState } from "../plan-only.js";
 import { AGENTS, AGENT_NAMES, READ_ONLY_AGENTS } from "../agents.js";
 import { MODES } from "../decision.js";
@@ -144,8 +145,14 @@ export function createTaskService(options) {
     return { repo, workspaceId };
   }
 
+  /** @param {unknown} model */
+  function checkModel(model) {
+    if (model && !isModelName(model)) throw Object.assign(new Error("That is not a model name"), { status: 400 });
+  }
+
   /** @param {any} body */
   async function prepare(body, startCodex = false) {
+    checkModel(body.model);
     if (stopping) throw Object.assign(new Error("The task service is stopping"), { status: 503 });
     if (jobs.size >= 2) throw Object.assign(new Error("Two tasks are already preparing context. Try again when one finishes."), { status: 429 });
     if (startCodex && !options.agents()?.status().available?.codex)
@@ -184,7 +191,15 @@ export function createTaskService(options) {
         if (startCodex && finished.task.state === "ready") {
           try {
             await launch(
-              { taskId: body.taskId, version: finished.task.version, mutationId: "launch-" + id, agent: "codex", decisionMode: "ask", mode: body.mode },
+              {
+                taskId: body.taskId,
+                version: finished.task.version,
+                mutationId: "launch-" + id,
+                agent: "codex",
+                decisionMode: "ask",
+                mode: body.mode,
+                model: body.model,
+              },
               true,
             );
           } catch (error) {
@@ -222,6 +237,9 @@ export function createTaskService(options) {
     // This is separate from decisionMode above, which is about what the agent does before it edits, across attempts.
     const mode = body.mode ?? "agent";
     if (!MODES.includes(mode)) throw Object.assign(new Error("Unknown mode: choose pair or agent"), { status: 400 });
+    // The model the user chose. With none, the agent's own settings or the routing tier decide.
+    const model = body.model || undefined;
+    checkModel(model);
     const readOnly = decisionMode === "decision-first";
     if (readOnly && !READ_ONLY_AGENTS.includes(agent))
       throw Object.assign(new Error("Choose Codex or GitHub Copilot for a read-only decision."), { status: 400 });
@@ -243,6 +261,7 @@ export function createTaskService(options) {
         context,
         decisionMode,
         mode,
+        ...(model && { model }),
         ...(planOnly && { planOnly: true }),
         ...(fromComposer && { fromComposer: true }),
         ...(question && { decisionRunId: answer.runId }),
@@ -290,6 +309,7 @@ export function createTaskService(options) {
           .join("\n\n"),
         source: "task",
         mode,
+        ...(model && { model }),
         readOnly,
         planOnly,
         agent,
@@ -503,13 +523,17 @@ export function createTaskService(options) {
       }
     },
     async create(/** @type {any} */ body) {
+      checkModel(body.model);
       const created = await call("createTask", body);
       if (body.prepare !== true) return created;
       const taskId = created.task.id;
       const saved = await call("getTask", { taskId });
       if (saved.runs.length || saved.task.version !== created.task.version) return saved;
       try {
-        return await prepare({ taskId, version: created.task.version, mutationId: `initial-${taskId}`, mode: body.mode }, body.startCodex === true);
+        return await prepare(
+          { taskId, version: created.task.version, mutationId: `initial-${taskId}`, mode: body.mode, model: body.model },
+          body.startCodex === true,
+        );
       } catch (problem) {
         return { ...(await call("getTask", { taskId })), preparationError: String(/** @type {Error} */ (problem).message) };
       }
@@ -544,13 +568,20 @@ export function createTaskService(options) {
       }
       if (body.startCodex === true && (publishing.has(body.taskId) || checking.has(body.taskId)))
         throw Object.assign(new Error("Wait for the current checks or PR update to finish."), { status: 409 });
+      checkModel(body.model);
       const saved = await call("addMessage", body);
       if (body.startCodex !== true || saved.task.state !== "draft") return saved;
       const current = await call("getTask", body);
       if (current.task.version !== saved.task.version) return current;
       try {
         return await prepare(
-          { taskId: body.taskId, version: saved.task.version, mutationId: "follow-" + body.taskId + "-" + saved.task.version, mode: body.mode },
+          {
+            taskId: body.taskId,
+            version: saved.task.version,
+            mutationId: "follow-" + body.taskId + "-" + saved.task.version,
+            mode: body.mode,
+            model: body.model,
+          },
           true,
         );
       } catch (error) {

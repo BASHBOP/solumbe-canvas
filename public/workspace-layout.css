@@ -878,7 +878,9 @@ button.link {
 }
 .composer-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   margin-left: auto;
 }
@@ -887,6 +889,10 @@ button.link {
 }
 .composer-actions select {
   padding: 6px 8px;
+}
+#codex-model {
+  max-width: 190px;
+  text-overflow: ellipsis;
 }
 .send-arrow {
   display: none;
