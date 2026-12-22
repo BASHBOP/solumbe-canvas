@@ -102,6 +102,14 @@ jobs:
       - name: Install
         run: npm ci
 
+      # npm also installs the musl build of the PDF renderer's canvas, and linuxdeploy
+      # stops on it because musl is not on the runner. The AppImage needs only glibc's.
+      - name: Keep only the glibc canvas
+        if: runner.os == 'Linux'
+        run: |
+          rm -rf node_modules/@napi-rs/canvas-linux-x64-musl
+          node -e 'require("@napi-rs/canvas").createCanvas(2, 2)'
+
       # The Node the app ships, for this target, checked against nodejs.org's SHASUMS256.txt.
       - name: Fetch the bundled Node
         run: node scripts/fetch-node.mjs ${{ matrix.target }}
@@ -110,6 +118,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # linuxdeploy: run without FUSE, and leave the bundled Node's symbols alone.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "1"
         with:
           releaseId: ${{ needs.version.outputs.release_id }}
           args: --target ${{ matrix.target }}
