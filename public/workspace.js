@@ -900,7 +900,7 @@ function renderEvidence(run) {
   if (blocked.length)
     section(
       "Blocked",
-      blocked.map((what) => `Blocked, did not run · ${what} · the agent had no permission for it`),
+      blocked.map((what) => `Blocked by execution policy · ${what} · action not completed; outcome unverified`),
     );
   const open = section("Still open", [
     ...report.gaps.map((gap) =>
@@ -1139,7 +1139,9 @@ function runNotices(run) {
   const blocked = buildPhases(run).blocked;
   if (live && blocked.length && !noticed.has(run.id + ":blocked:" + blocked.length)) {
     noticed.add(run.id + ":blocked:" + blocked.length);
-    notice(`${title}: the agent was blocked. It needed a permission it does not have, so that step did not happen. The run is still going.`);
+    notice(
+      `${title}: an action was blocked by execution policy. Its outcome is unverified. Review the reported edit or command in an authorized environment and return the result. A blocked check is not a product test failure. The run is still going.`,
+    );
   }
   if (live || noticed.has(run.id + ":end")) return;
   noticed.add(run.id + ":end");
@@ -2688,6 +2690,12 @@ removeKey.addEventListener("click", () => void updateKey("remove"));
 /** What a launched agent may do, in one sentence, from the command line the server builds. */
 function describeAccess(access) {
   if (!access) return "";
+  if (access.approvalPolicy)
+    return (
+      `Configured: ${access.sandbox}. Approval policy: ${access.approvalPolicy}; interactive approval is unavailable. ` +
+      "Command execution, network and loopback access (including databases and browsers), and git metadata writes are unverified and may be blocked. " +
+      "If blocked, run the reported command in an authorized environment and return the result."
+    );
   if (access.sandbox) return `Runs in its own git worktree. Can edit files and run commands there, inside ${access.sandbox}.`;
   const commands = access.commands?.length ? ` The only commands it may run are ${access.commands.join(", ")}.` : " It may not run commands.";
   return `Runs in its own git worktree. ${access.edits ? "Can edit files there without asking." : "Cannot edit files."}${commands}`;
