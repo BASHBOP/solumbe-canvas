@@ -71,6 +71,32 @@ async function checkInvocation(command) {
   throw new Error("Could not find npm on PATH. Install Node.js with npm to run project checks.");
 }
 
+/** Keep failure names ahead of diagnostic excerpts so a large assertion cannot crowd out later failures.
+ * @param {string} output */
+function checkOutput(output) {
+  const masked = maskSecrets(output);
+  if (masked.length <= 16000) return masked;
+  const lines = masked.split(/\r?\n/);
+  const failures = lines.flatMap((line, index) =>
+    /^\s*(?:not ok \d+\b|[✖×●]\s+|FAIL(?:ED)?\s+)/.test(line) && !/^\s*✖ (?:fail \d+|failing tests:)\s*$/.test(line) ? [index] : [],
+  );
+  const names = [...new Set(failures.map((index) => lines[index]))].join("\n").slice(0, 4000);
+  const excerpts = failures
+    .map((index) => {
+      const context = [];
+      for (let next = index + 1; next < Math.min(lines.length, index + 21); next++) {
+        if (/^\s*(?:# Subtest:|(?:not )?ok \d+\b|[✔✖×●]\s+)/.test(lines[next])) break;
+        context.push(lines[next]);
+      }
+      return [lines[index], ...context].join("\n").slice(0, 1200);
+    })
+    .join("\n\n")
+    .slice(0, 7000);
+  const prefix = names ? `Failure headings (bounded):\n${names}\n\nDiagnostic excerpts (bounded):\n${excerpts}\n\n` : "";
+  const marker = "[Output truncated; excerpts may be incomplete. Remaining output tail follows.]\n";
+  return prefix + marker + masked.slice(-(16000 - prefix.length - marker.length));
+}
+
 /** @param {string} cwd @param {string[]} command @param {AbortSignal} [signal] */
 export async function runCheck(cwd, command, signal) {
   const { bin, args } = await checkInvocation(command);
@@ -95,7 +121,7 @@ export async function runCheck(cwd, command, signal) {
         passed: !error,
         elapsedMs: Date.now() - started,
         // Stored and shown, so masked (and stripped of colour codes) before it is kept.
-        output: maskSecrets([stdout, stderr, error?.message].filter(Boolean).join("\n")).slice(-16000),
+        output: checkOutput([stdout, stderr, error?.message].filter(Boolean).join("\n")),
       });
     });
   });

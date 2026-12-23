@@ -287,6 +287,7 @@ const managerWith = (/** @type {any} */ overrides) => {
   const spawned = [];
   const manager = createAgentManager({
     bus,
+    env: {},
     repo: "/repo",
     worktreeRoot: "/tmp/solumbe-canvas-test-worktrees",
     resolveBin: (agent) => `/bin/${agent}`,
@@ -308,6 +309,23 @@ const managerWith = (/** @type {any} */ overrides) => {
   });
   return { bus, manager, gitCalls, spawned };
 };
+
+test("default exec fixtures ignore inherited desktop environment variables", () => {
+  const keys = ["SOLUMBE_CANVAS_APP", "SOLUMBE_CANVAS_PORT", "SOLUMBE_CODEX_LIVE"];
+  const previous = keys.map((key) => process.env[key]);
+  try {
+    process.env.SOLUMBE_CANVAS_APP = "1";
+    process.env.SOLUMBE_CANVAS_PORT = "53441";
+    delete process.env.SOLUMBE_CODEX_LIVE;
+    const { manager } = managerWith({ child: () => fakeChild([]) });
+    assert.equal(manager.status().liveInput.codex, false);
+  } finally {
+    for (const [index, key] of keys.entries()) {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    }
+  }
+});
 
 test("a normal desktop Codex launch advertises live patches without a pilot flag", async () => {
   const child = fakeChild([]);
