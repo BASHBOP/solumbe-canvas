@@ -474,6 +474,25 @@ const methods = {
       return detail(id);
     });
   },
+  projectActivity(input) {
+    const query = db.prepare(`SELECT t.title, t.state, l.heartbeat, r.purpose,
+      CASE WHEN t.state='review' AND json_extract(c.evidence,'$.revision')=t.revision
+        THEN CASE WHEN c.verdict='unknown' AND r.owner=l.owner THEN 1
+                  WHEN c.verdict!='passed' THEN -1 ELSE 0 END ELSE 0 END AS checking
+      FROM tasks t LEFT JOIN leases l ON l.repository_id=t.repository_id
+      LEFT JOIN runs r ON r.id=(SELECT id FROM runs WHERE task_id=t.id ORDER BY attempt DESC LIMIT 1)
+      LEFT JOIN checks c ON c.id=(SELECT id FROM checks WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1)
+      WHERE t.repository_id=? AND t.archived_at IS NULL
+      ORDER BY (checking=1) DESC, t.state='running' DESC, t.updated_at DESC LIMIT 1`);
+    return input.ids.map((/** @type {string} */ id) => {
+      const row = query.get(id);
+      if (!row) return null;
+      const phase =
+        row.checking === 1 ? "checking" : row.checking === -1 ? "blocked" : row.state === "running" && row.purpose === "context" ? "preparing" : row.state;
+      const interrupted = ["running", "preparing", "checking"].includes(String(phase)) && Date.now() - Number(row.heartbeat) > 30000;
+      return { title: maskSecrets(String(row.title)), state: interrupted ? "blocked" : phase };
+    });
+  },
   listTasks(input) {
     const limit = Math.min(200, Math.max(1, Number(input.limit) || 100));
     const offset = Number(input.offset ?? 0);

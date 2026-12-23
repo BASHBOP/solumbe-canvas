@@ -1,5 +1,33 @@
 import fs from "node:fs";
+import crypto from "node:crypto";
+import { registeredWorktrees } from "./worktree-paths.js";
 import path from "node:path";
+
+/** @type {Map<string,Map<string,any>>} */
+const displayCache = new Map();
+/** @param {string} dataDir @param {string} repo @param {string} scope @param {boolean} [display] */
+export function projectScope(dataDir, repo, scope, display = false) {
+  if (typeof scope !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(scope)) throw new Error("Invalid window");
+  const entries = read(path.join(dataDir, "scope-" + scope + ".json"))?.repositories;
+  if (!Array.isArray(entries) || !entries.includes(real(repo))) throw new Error("Workspace unavailable");
+  const key = JSON.stringify([dataDir, scope, repo, entries]);
+  const cached = displayCache.get(key);
+  if (display && cached) return cached;
+  const projects = new Map();
+  for (const folder of entries) {
+    if (typeof folder !== "string" || !path.isAbsolute(folder) || real(folder) !== folder) continue;
+    const trees = registeredWorktrees(folder);
+    if (!trees.some((tree) => tree.dir === folder && !tree.bare)) continue;
+    const id = crypto.hash("sha256", folder);
+    const common = real(path.join(trees[0].dir, ".git"));
+    if (!common) continue;
+    projects.set(id, { id, name: path.basename(folder), folder, primary: crypto.hash("sha256", common) });
+  }
+  if (![...projects.values()].some((project) => project.folder === real(repo))) throw new Error("Unknown workspace repository");
+  if (displayCache.size >= 32) displayCache.clear();
+  displayCache.set(key, projects);
+  return projects;
+}
 
 /** @param {string} file @returns {any} */
 function read(file) {

@@ -5,6 +5,13 @@ use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
 const ACTION_HOST: &str = "projects.solumbe.invalid";
 
+pub(super) fn scope_file(app: &AppHandle, view: &WindowState) -> Option<std::path::PathBuf> {
+    let root = std::env::var_os("SOLUMBE_CANVAS_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| app.path().app_data_dir().ok())?;
+    Some(root.join(format!("scope-{}.json", view.task_key)))
+}
+
 pub fn refresh(window: &WebviewWindow, url: &Url) {
     let state = window.state::<State>();
     let shell = state.0.lock().unwrap();
@@ -23,6 +30,13 @@ pub fn refresh(window: &WebviewWindow, url: &Url) {
         return;
     }
     let workspace = view.projects(&shell.saved);
+    let scope = scope_file(window.app_handle(), view).and_then(|file| {
+        if !repository_page || workspace.repositories.len() < 2 {
+            let _ = std::fs::remove_file(&file);
+            return None;
+        }
+        workspace.save(&file, false).ok().map(|_| view.task_key)
+    });
     let rows: Vec<_> = workspace
         .repositories
         .iter()
@@ -36,6 +50,7 @@ pub fn refresh(window: &WebviewWindow, url: &Url) {
         .collect();
     let model = serde_json::json!({
         "projects": rows,
+        "scope": scope,
         "origin": url.origin().ascii_serialization(),
         "protocol": url.scheme(),
         "host": url.host_str(),

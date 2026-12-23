@@ -149,6 +149,78 @@ kbd {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+#project-body small {
+  flex-basis: 100%;
+}
+.app-header:has(#project-status:not([hidden])) .find {
+  min-width: 32px;
+  flex-shrink: 3;
+}
+#project-status:not([hidden]) {
+  flex-shrink: 0;
+  max-width: 42vw;
+  display: flex;
+  gap: 6px;
+  overflow: auto;
+  min-width: 0;
+}
+#project-status button {
+  display: grid;
+  text-align: left;
+  font-size: 12px;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+#project-history {
+  max-height: 18vh;
+  overflow: auto;
+}
+#project-history button,
+#project-new {
+  width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 4px;
+}
+#project-dialog {
+  width: min(620px, 92vw);
+  max-height: 85vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 22px;
+  background: var(--bg);
+  color: inherit;
+}
+#project-dialog form {
+  float: right;
+}
+#project-body {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+#project-body textarea {
+  min-height: 96px;
+}
+#project-body fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+#project-body pre {
+  white-space: pre-wrap;
+  max-height: 32vh;
+  overflow: auto;
+}
+#project-error,
+#project-status [data-state="blocked"] {
+  color: var(--danger, #db634b);
+}
 #desktop-projects {
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
