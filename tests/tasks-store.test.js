@@ -7,6 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { createTaskStore, repositoryIdentity } from "../src/tasks/store.js";
+import { runCheck } from "../src/tasks/checks.js";
+import { verifiedCheck } from "../public/check-provenance.js";
 
 async function fixture() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-tasks-"));
@@ -15,6 +17,121 @@ async function fixture() {
   execFileSync("git", ["init", "-q", repo]);
   return { directory, repo, dataDir: path.join(directory, "data") };
 }
+
+test("check provenance survives reload and older attempt completions cannot announce success", async () => {
+  const context = await fixture();
+  let store = await createTaskStore(context);
+  try {
+    let detail = await store.call("createTask", { request: "Check provenance", mutationId: "create" });
+    const taskId = detail.task.id;
+    const command = [process.execPath, "-e", "process.stdout.write('verified')"];
+    const commands = [command];
+    detail = await store.call("updateTask", { taskId, version: detail.task.version, criteria: ["Record checks"], mutationId: "scope" });
+    await store.call("beginRun", { taskId, version: detail.task.version, runId: "context", purpose: "context", input: {}, mutationId: "context" });
+    detail = await store.call("finishContext", { taskId, runId: "context", context: { commands } });
+    await store.call("beginRun", {
+      taskId,
+      version: detail.task.version,
+      runId: "execution",
+      purpose: "execution",
+      input: { context: { commands } },
+      mutationId: "run",
+    });
+    await store.call("recordStage", { eventId: "done", stage: { id: "execution", stage: "agent", data: { phase: "done", worktree: context.repo } } });
+    detail = await store.call("getTask", { taskId });
+    const provenance = {
+      version: 1,
+      source: "host-project",
+      taskId,
+      runId: "execution",
+      attempt: detail.runs.at(-1).attempt,
+      worktree: context.repo,
+      revision: detail.task.revision,
+      snapshot: "tree",
+      head: "head",
+      startedAt: new Date().toISOString(),
+    };
+    detail = await store.call("beginChecks", {
+      taskId,
+      version: detail.task.version,
+      runId: "execution",
+      id: "check",
+      digest: "tree",
+      commands,
+      provenance,
+      mutationId: "check",
+    });
+    const result = await runCheck(context.repo, command);
+    detail = await store.call("finishChecks", {
+      taskId,
+      runId: "execution",
+      id: "check",
+      verdict: "passed",
+      evidence: { results: [result], snapshotAfter: "tree" },
+    });
+    assert.equal(detail.checks.at(-1).verdict, "passed");
+    assert.equal(verifiedCheck(detail.checks.at(-1)), true);
+    const saved = detail.checks.at(-1);
+    await store.close();
+    store = await createTaskStore(context);
+    detail = await store.call("getTask", { taskId });
+    assert.deepEqual(detail.checks.at(-1), saved);
+    assert.equal(verifiedCheck(detail.checks.at(-1)), true);
+    detail = await store.call("beginChecks", {
+      taskId,
+      version: detail.task.version,
+      runId: "execution",
+      id: "legacy",
+      digest: "tree",
+      commands,
+      mutationId: "legacy",
+    });
+    const legacyCompletion = { taskId, runId: "execution", id: "legacy", verdict: "passed", evidence: { results: [result], snapshotAfter: "tree" } };
+    detail = await store.call("finishChecks", legacyCompletion);
+    assert.equal(detail.checks.at(-1).verdict, "unverified");
+    await assert.rejects(
+      store.call("decide", { taskId, version: detail.task.version, action: "accept", runId: "execution", digest: "tree", mutationId: "unverified-accept" }),
+      /passing project checks/,
+    );
+    await assert.rejects(store.call("finishChecks", legacyCompletion), /already finished/);
+    await store.close();
+    store = await createTaskStore(context);
+    detail = await store.call("getTask", { taskId });
+    assert.equal(detail.checks.at(-1).verdict, "unverified");
+    await assert.rejects(store.call("finishChecks", legacyCompletion), /already finished/);
+    detail = await store.call("beginChecks", {
+      taskId,
+      version: detail.task.version,
+      runId: "execution",
+      id: "late",
+      digest: "tree",
+      commands,
+      provenance,
+      mutationId: "late",
+    });
+    await store.call("beginRun", { taskId, version: detail.task.version, runId: "new-context", purpose: "context", input: {}, mutationId: "new-context" });
+    detail = await store.call("finishChecks", {
+      taskId,
+      runId: "execution",
+      id: "late",
+      verdict: "passed",
+      evidence: { results: [result], snapshotAfter: "tree" },
+    });
+    assert.equal(detail.checks.at(-1).verdict, "stale");
+    const events = (await store.call("events", {})).events;
+    assert.equal(events.filter((event) => event.type === "checks-finished").at(-1).data.verdict, "stale");
+    await assert.rejects(
+      store.call("finishChecks", { taskId, runId: "execution", id: "late", verdict: "passed", evidence: { results: [result], snapshotAfter: "tree" } }),
+      /already finished/,
+    );
+    const blocked = await runCheck(context.repo, [path.join(context.repo, "missing-executable")]);
+    assert.equal(blocked.status, "blocked");
+    assert.equal(blocked.passed, false);
+  } finally {
+    await store.close();
+    await fs.rm(context.directory, { recursive: true, force: true });
+  }
+});
 
 test("tasks, conversation and settings survive reopening; retries are idempotent and conflicting updates roll back", async () => {
   const context = await fixture();

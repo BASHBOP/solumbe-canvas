@@ -1,4 +1,5 @@
 import { requestsDraftPr } from "../../public/pr-criterion.js";
+import { verifiedCheck } from "../../public/check-provenance.js";
 import { validateAttachments } from "./attachments.js";
 import { maskSecrets } from "../../public/mask.js";
 import { PENDING_CHARS_MAX, PENDING_MAX, STEERING_REPLY_MAX, STEERING_TEXT_MAX, validateAnchor } from "./steering.js";
@@ -874,6 +875,12 @@ const methods = {
     return mutation({ ...input, operation: "beginChecks" }, () => {
       const task = editable(input);
       if (task.archived_at || task.state !== "review") fail("Review the finished attempt before running checks", 409);
+      const run = detail(task.id).runs.at(-1);
+      if (!run || run.id !== input.runId || run.purpose !== "execution") fail("Check attempt is no longer current", 409);
+      if (JSON.stringify(input.commands) !== JSON.stringify(run?.input.context?.commands)) fail("Check commands do not match the attempt", 409);
+      const provenance = input.provenance
+        ? { ...input.provenance, taskId: task.id, runId: run?.id, attempt: run?.attempt, revision: task.revision, snapshot: input.digest }
+        : null;
       db.prepare("INSERT INTO checks VALUES (?,?,?,?,?,?,?,?)").run(
         input.id,
         task.id,
@@ -881,7 +888,7 @@ const methods = {
         "project",
         "unknown",
         input.digest,
-        JSON.stringify({ commands: input.commands, revision: task.revision }),
+        JSON.stringify({ commands: input.commands, revision: task.revision, provenance }),
         now(),
       );
       changeState(task.id, "review");
@@ -892,11 +899,28 @@ const methods = {
   finishChecks(input) {
     return transaction(() => {
       const task = taskRow(input.taskId);
+      const saved = detail(task.id);
+      const check = db.prepare("SELECT * FROM checks WHERE id=? AND task_id=?").get(input.id, task.id);
+      if (!check || check.run_id !== input.runId) fail("Check attempt does not match", 409);
+      if (!check) return;
+      const previous = JSON.parse(String(check.evidence));
+      if (check.verdict !== "unknown" || previous.results || previous.provenance?.endedAt) fail("Check is already finished", 409);
+      const evidence = {
+        ...previous,
+        results: input.evidence.results,
+        snapshotAfter: input.evidence.snapshotAfter,
+        provenance: previous.provenance ? { ...previous.provenance, endedAt: now() } : null,
+      };
+      let verdict = input.verdict;
+      if (saved.runs.at(-1)?.id !== check.run_id || previous.revision !== task.revision || task.state !== "review") verdict = "stale";
+      else if (verdict === "passed" && !verifiedCheck({ ...check, evidence })) verdict = "unverified";
+      if (!["passed", "failed", "blocked", "incomplete", "stale", "unverified"].includes(verdict)) verdict = "unverified";
       const updated = db
         .prepare("UPDATE checks SET verdict=?, evidence=? WHERE id=? AND task_id=? AND verdict='unknown'")
-        .run(input.verdict, JSON.stringify(input.evidence), input.id, task.id);
+        .run(verdict, JSON.stringify(evidence), input.id, task.id);
       if (!updated.changes) fail("Check is already finished", 409);
-      event(task.id, input.runId, "checks-finished", { id: input.id, verdict: input.verdict });
+      changeState(task.id, task.state, task.blocked_reason);
+      event(task.id, input.runId, "checks-finished", { id: input.id, verdict });
       return detail(task.id);
     });
   },
@@ -921,6 +945,7 @@ const methods = {
         if (
           !check ||
           check.verdict !== "passed" ||
+          !verifiedCheck({ ...check, evidence: JSON.parse(String(check.evidence)) }) ||
           check.fingerprint !== input.digest ||
           JSON.parse(String(check.evidence)).revision !== task.revision ||
           check.run_id !== input.runId

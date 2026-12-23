@@ -7,7 +7,7 @@ import test from "node:test";
 import { chromium } from "playwright-core";
 import { createCanvasServer } from "../src/server/index.js";
 
-test("Task settings edits and persists criteria alongside the title", { skip: process.env.CANVAS_BROWSER_TESTS !== "1" }, async (t) => {
+test("Task settings edits and persists criteria alongside the title", { skip: process.env.CANVAS_BROWSER_TESTS !== "1", timeout: 90000 }, async (t) => {
   const repo = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-settings-"));
   t.after(() => fs.rm(repo, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
@@ -23,6 +23,11 @@ test("Task settings edits and persists criteria alongside the title", { skip: pr
       mutationId: "settings-test",
     });
     const page = await browser.newPage();
+    page.setDefaultTimeout(15000);
+    page.setDefaultNavigationTimeout(15000);
+    page.on("pageerror", (error) => t.diagnostic("Browser error: " + error.message));
+    t.signal.addEventListener("abort", () => void browser.close(), { once: true });
+    t.diagnostic("Opening task settings");
     await page.goto(url + "/?task=" + task.id);
     await page.locator(".task-tools summary").click();
     await page.getByRole("button", { name: "Task settings", exact: true }).click();
@@ -34,18 +39,22 @@ test("Task settings edits and persists criteria alongside the title", { skip: pr
     await dialog.getByRole("button", { name: "Remove criterion 2" }).click();
     await dialog.getByLabel("Add a criterion").fill("3600 seconds gives 1h");
     await save.click();
+    t.diagnostic("Waiting for criteria settings to save and close");
     await dialog.waitFor({ state: "hidden" });
     const detail = () => server.tasks.call("getTask", { taskId: task.id });
+    t.diagnostic("Waiting for prepared context");
     await t.waitFor(async () => assert.equal((await detail()).task.state, "ready"), { timeout: 45000 });
     const before = (await detail()).task;
     assert.deepEqual(before.criteria, ["8 seconds gives 8s", "3600 seconds gives 1h"]);
     await page.reload();
+    t.diagnostic("Reopening persisted task settings");
     await page.locator(".task-tools summary").click();
     await page.locator("#rename-task").click();
     assert.equal(await title.inputValue(), "Duration formatting");
     assert.equal(await dialog.getByLabel("Criterion 2", { exact: true }).inputValue(), "3600 seconds gives 1h");
     await title.fill("Whole hours");
     await save.click();
+    t.diagnostic("Waiting for title settings to save and close");
     await dialog.waitFor({ state: "hidden" });
     const after = (await detail()).task;
     assert.equal(after.title, "Whole hours");

@@ -144,6 +144,8 @@ test("blocked notices describe actions accurately for file edits and commands", 
     const runNotices = vm.runInNewContext(`(${body})`, {
       watchedLive: new Set(),
       noticed: new Set(),
+      noticeAttempt: null,
+      byId: () => ({ hidden: false }),
       shown: (text) => text,
       buildPhases: () => ({ blocked: [{ type, status: "blocked" }] }),
       notice: (text) => notices.push(text),
@@ -152,12 +154,19 @@ test("blocked notices describe actions accurately for file edits and commands", 
       id: "run_blocked",
       task: { title: "Update label" },
       agent: { phase: "running" },
-      detail: { runs: [{ purpose: "execution", input: { mode: "agent" } }] },
+      detail: { runs: [{ id: "run_blocked", purpose: "execution", input: { mode: "agent" } }] },
     });
     assert.equal(notices.length, 1);
     assert.match(notices[0], /an action was blocked/);
     assert.match(notices[0], /reported edit or command/);
     assert.doesNotMatch(notices[0], /The check is unverified|step did not happen/);
+    runNotices({
+      id: "run_old",
+      task: { title: "Update label" },
+      agent: { phase: "running" },
+      detail: { runs: [{ id: "run_new", purpose: "execution", input: { mode: "agent" } }] },
+    });
+    assert.equal(notices.length, 1, "an old attempt cannot emit a current notice");
   }
 });
 

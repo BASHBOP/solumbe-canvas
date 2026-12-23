@@ -4,6 +4,7 @@ import { createEditView } from "/edit-view.js";
 import { drawPipeline } from "/pipeline-wave.js";
 import {
   activityRunSummary,
+  isCurrentTaskDetail,
   currentFailedCheck,
   criterionLinks,
   failureMessage,
@@ -290,6 +291,7 @@ function loadDetail(id, foreground = false) {
   const request = api(`/tasks/${id}`)
     .then((detail) => {
       if (detailRequest !== request) return;
+      if (!isCurrentTaskDetail(detail, taskDetail) || detail.task.version < (tasks.get(id)?.version ?? 0)) return;
       // A PR refresh may have completed while this snapshot was in flight.
       if (taskDetail?.linkedPr !== previousPr) detail.linkedPr = taskDetail.linkedPr;
       taskDetail = detail;
@@ -548,7 +550,7 @@ async function taskAction(action, values = {}, method = "POST", task = currentRu
       { ...values, version: task.version, mutationId: window.crypto.randomUUID() },
       method,
     );
-    if (selected === taskId) {
+    if (selected === taskId && isCurrentTaskDetail(result, taskDetail) && result.task.version >= (tasks.get(taskId)?.version ?? 0)) {
       detailRequest = null;
       detailError = "";
       taskDetail = result;
@@ -1124,6 +1126,7 @@ function waitingForDecision(run) {
 // running, and never claims anything was accepted or merged.
 const watchedLive = new Set();
 const noticed = new Set();
+let noticeAttempt = null;
 function notice(text) {
   byId("mode-notice-text").textContent = text;
   byId("mode-notice").hidden = false;
@@ -1131,7 +1134,11 @@ function notice(text) {
 byId("mode-notice-close").addEventListener("click", () => (byId("mode-notice").hidden = true));
 function runNotices(run) {
   const attempt = run.detail?.runs?.at(-1);
-  if (!run.task || !run.agent || attempt?.purpose !== "execution" || attempt.input?.mode !== "agent") return;
+  if (noticeAttempt !== attempt?.id) {
+    byId("mode-notice").hidden = true;
+    noticeAttempt = attempt?.id;
+  }
+  if (!run.task || !run.agent || attempt?.id !== run.id || attempt?.purpose !== "execution" || attempt.input?.mode !== "agent") return;
   const live = ["preparing", "running"].includes(run.agent.phase);
   if (live) watchedLive.add(run.id);
   if (!watchedLive.has(run.id)) return;
@@ -1853,6 +1860,7 @@ function renderChecks(run) {
     check,
     evidence,
     detail.checkFreshness,
+    document.documentElement.dataset.presentation,
     detail.gate,
     detail.gateCurrent,
     pending,
@@ -1880,6 +1888,22 @@ function renderChecks(run) {
         : check.verdict;
   results.dataset.status = status;
   results.append(el("h3", null, "Project checks · " + status));
+  if (check) {
+    const provenance = check.evidence?.provenance;
+    results.append(
+      el("p", "quiet", "Freshness: " + (detail.checkFreshness ?? "unknown")),
+      el(
+        "p",
+        "quiet",
+        provenance
+          ? shown(
+              `Source: ${provenance.source} · Attempt: ${provenance.attempt} · Worktree: ${provenance.worktree} · HEAD: ${provenance.head} · Snapshot: ${provenance.snapshot} · Started: ${provenance.startedAt} · Finished: ${provenance.endedAt ?? "pending"}`,
+            )
+          : "Unknown legacy provenance. Run project checks again to verify this work.",
+      ),
+      el("p", "quiet", "These results verify only the recorded commands. Database, browser and provider coverage require separate evidence."),
+    );
+  }
   for (const row of evidence.rows) {
     const line = el("p", "check-row");
     line.dataset.status = row.status;
@@ -1903,7 +1927,7 @@ function renderChecks(run) {
   }
   if (check) {
     const record = el("details", "event-details");
-    record.append(el("summary", null, "Full check record"), el("pre", null, JSON.stringify(check.evidence, null, 2)));
+    record.append(el("summary", null, "Full check record"), el("pre", null, shown(JSON.stringify(check.evidence, null, 2))));
     results.append(record);
   }
   host.append(results);
