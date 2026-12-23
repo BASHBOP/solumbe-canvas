@@ -393,7 +393,7 @@ export function buildAgentPrompt({
 /**
  * Command line for one agent. Exported so the tests can hold it still.
  * @param {AgentName} agent
- * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null, resume?: string|null, imagePaths?: string[], readOnly?: boolean, streamInput?: boolean, replayUser?: boolean, flavor?: "grok" | "cursor-agent", siblings?: string[] }} input
+ * @param {{ prompt: string, model: string|null, cwd: string, mcpConfig?: string|null, resume?: string|null, imagePaths?: string[], readOnly?: boolean, streamInput?: boolean, replayUser?: boolean, flavor?: "grok" | "cursor-agent", siblings?: string[], isolated?: boolean }} input
  *   mcpConfig: the `--mcp-config` JSON that hands Claude the solumbe server (see solumbeMcpConfig)
  *   resume: a Claude Code session id to fork; the original session is never written to
  * @returns {string[]}
@@ -412,6 +412,7 @@ export function agentArgs(
     replayUser = false,
     flavor = "cursor-agent",
     siblings = [],
+    isolated = false,
   },
 ) {
   if (agent === "copilot") {
@@ -470,26 +471,28 @@ export function agentArgs(
       // Echoes each user message back with its own uuid once the model takes it, which is how a live message is known to have arrived.
       ...(replayUser ? ["--replay-user-messages"] : []),
       // The workspace's other projects, to read. --add-dir alone would let them be edited too.
-      ...siblings.flatMap((folder) => ["--add-dir", folder]),
+      ...(isolated ? [] : siblings.flatMap((folder) => ["--add-dir", folder])),
       // A planning run has no shell, project hooks, subagents or MCP tools. Never fall back
       // to an editable launch if the installed CLI does not understand restricted mode.
       ...(readOnly
         ? ["--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep", "--disallowedTools", "Edit", "Write", "MultiEdit", "NotebookEdit"]
-        : [
-            "--permission-mode",
-            "acceptEdits",
-            ...(siblings.length ? ["--disallowedTools"] : []),
-            ...siblings.flatMap((folder) => [`Edit(/${folder}/**)`, `Write(/${folder}/**)`]),
-            "--allowedTools",
-            ...ALLOWED_CHECKS.map((command) => `Bash(${command}:*)`),
-            ...siblings.flatMap((folder) =>
-              ALLOWED_CHECKS.filter((command) => command.startsWith("git ")).map((command) => `Bash(git -C ${folder} ${command.slice(4)}:*)`),
-            ),
-            ...(mcpConfig ? ["mcp__solumbe"] : []),
-            "--setting-sources",
-            "project,local",
-            ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
-          ]),
+        : isolated
+          ? ["--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep,Edit,Write", "--permission-mode", "acceptEdits"]
+          : [
+              "--permission-mode",
+              "acceptEdits",
+              ...(siblings.length ? ["--disallowedTools"] : []),
+              ...siblings.flatMap((folder) => [`Edit(/${folder}/**)`, `Write(/${folder}/**)`]),
+              "--allowedTools",
+              ...ALLOWED_CHECKS.map((command) => `Bash(${command}:*)`),
+              ...siblings.flatMap((folder) =>
+                ALLOWED_CHECKS.filter((command) => command.startsWith("git ")).map((command) => `Bash(git -C ${folder} ${command.slice(4)}:*)`),
+              ),
+              ...(mcpConfig ? ["mcp__solumbe"] : []),
+              "--setting-sources",
+              "project,local",
+              ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
+            ]),
       ...(model ? ["--model", model] : []),
     ];
   }
@@ -1066,6 +1069,7 @@ export function linkDependencies(repo, worktree) {
  * @property {{type: keyof typeof imageExtensions, data: string}[]} [images] Saved image attachments
  * @property {string} id the pipeline run this launch belongs to
  * @property {string} [savedWorktree] absolute worktree path recorded in task history
+ * @property {boolean} [checkoutBranch] server-created task branch in this manager's repository
  * @property {string} [workspaceId] earlier task attempt whose worktree should be continued
  * @property {string} [baseCommit] captured commit for a new task worktree
  * @property {boolean} [readOnly]
@@ -1101,6 +1105,7 @@ export function linkDependencies(repo, worktree) {
  *   cursorFlavor?: (bin: string) => "grok" | "cursor-agent",
  *   linkDeps?: (repo: string, worktree: string) => number,
  *   siblings?: () => string[],
+ *   isolated?: boolean,
  * }} options
  */
 export function createAgentManager(options) {
@@ -1173,8 +1178,11 @@ export function createAgentManager(options) {
     const model = input.model === undefined ? modelFor(agent, input.context?.tier ?? "mid") : input.model;
     const workspaceId = input.workspaceId ?? input.id;
     if (input.workspaceId && !/^run_task_[a-f0-9]{32}$/.test(input.workspaceId)) return { ok: false, status: 400, error: "Invalid saved task workspace" };
-    const branch = `canvas/${workspaceId}`;
-    const worktree = input.workspaceId ? resolveSavedWorkspace(workspaceId, input.savedWorktree) : path.join(worktreeRoot, workspaceId);
+    const checkout = input.checkoutBranch === true;
+    if (checkout && (!options.isolated || !input.workspaceId || input.savedWorktree !== repo || !input.baseCommit))
+      return { ok: false, status: 409, error: "Invalid checkout task" };
+    const branch = checkout ? "canvas/project_" + workspaceId : `canvas/${workspaceId}`;
+    const worktree = checkout ? repo : input.workspaceId ? resolveSavedWorkspace(workspaceId, input.savedWorktree) : path.join(worktreeRoot, workspaceId);
     if (!worktree) return { ok: false, status: 409, error: "Saved task worktree is unavailable" };
     const started = performance.now();
     const source = input.source ?? "canvas";
@@ -1226,6 +1234,8 @@ export function createAgentManager(options) {
     try {
       if (input.workspaceId) {
         if ((await git(["symbolic-ref", "--short", "HEAD"], worktree)) !== branch) throw new Error("Saved worktree branch changed");
+        if (checkout && ((await git(["rev-parse", "HEAD"], repo)) !== input.baseCommit || (await git(["status", "--porcelain"], repo))))
+          throw new Error("Checkout changed before launch");
         if (
           (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], worktree)) !==
           (await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo))
@@ -1250,7 +1260,7 @@ export function createAgentManager(options) {
     }
     let dependencies = 0;
     try {
-      dependencies = linkDeps(repo, worktree);
+      if (!checkout) dependencies = linkDeps(repo, worktree);
     } catch {
       // Best-effort: without them the agent can still edit, only not run checks.
     }
@@ -1287,7 +1297,7 @@ export function createAgentManager(options) {
       readOnly: input.readOnly === true,
       planningTurn,
     });
-    const siblings = agent === "claude" ? (options.siblings?.() ?? []) : [];
+    const siblings = agent === "claude" && !options.isolated ? (options.siblings?.() ?? []) : [];
     if (agent === "codex")
       prompt += `\n\nExecution policy configured for this launch: ${readOnly ? "read-only" : "workspace-write"} sandbox. ${CODEX_EXECUTION_GUIDANCE}`;
     if (siblings.length) prompt += "\n\nOther projects in this workspace, to read and not to change (use git -C <folder> for git):\n" + siblings.join("\n");
@@ -1366,6 +1376,7 @@ export function createAgentManager(options) {
         readOnly,
         flavor,
         siblings,
+        isolated: options.isolated,
       });
       child = spawnImpl(
         codexLive ? process.execPath : bin,

@@ -34,6 +34,7 @@
         </svg>
       </a>
       <span id="repo" class="repository">Connecting…</span>
+      <div id="project-status" aria-live="polite" hidden></div>
       <button id="search-open" data-tip="Find tasks, files, and workspace commands." class="find" type="button">
         <span>Find<span class="wide-only"> or run anything</span></span
         ><kbd>⌘ K</kbd>
@@ -56,6 +57,12 @@
       </details>
       <button id="settings-open" class="subtle" type="button">Settings</button>
     </header>
+    <dialog id="project-dialog" aria-label="Multi-project task">
+      <form method="dialog"><button>Close</button></form>
+      <h2>Multi-project task</h2>
+      <div id="project-body"></div>
+      <p role="alert" id="project-error"></p>
+    </dialog>
     <div id="frame" class="workspace-frame">
       <aside id="sidebar" class="sidebar" aria-label="Workspace sidebar">
         <section id="desktop-projects" aria-label="Projects" hidden>
@@ -64,6 +71,8 @@
             <button data-project-add class="subtle" type="button" aria-label="Add projects"><span aria-hidden="true">+</span> Add projects</button>
           </div>
           <nav data-project-list aria-label="Workspace projects"></nav>
+          <button id="project-new" type="button" hidden>New multi-project task</button>
+          <div id="project-history"></div>
         </section>
 
         <button id="new-request" type="button">New task</button>

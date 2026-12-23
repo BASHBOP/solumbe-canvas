@@ -138,6 +138,230 @@ async function post(url, body, method = "POST") {
   return result;
 }
 
+function setupProjectTasks() {
+  const desktop = byId("desktop-projects"),
+    status = byId("project-status"),
+    dialog = byId("project-dialog"),
+    body = byId("project-body"),
+    history = byId("project-history"),
+    start = byId("project-new"),
+    error = byId("project-error");
+  let projects = [],
+    tasks = [],
+    selected = null,
+    signature = "",
+    loading = false,
+    pending = false;
+  const permissions = { read: "Read only", edit: "Edit only", commit: "Edit + local commit" };
+  const send = (action, values = {}) => post("/tasks/projects", { scope: desktop.dataset.scope, action, ...values });
+  function open(id) {
+    selected = id;
+    detailKey = "";
+    error.textContent = "";
+    if (id) review();
+    else compose();
+    if (!dialog.open) dialog.showModal();
+  }
+  async function act(node, action, values) {
+    if (pending) return;
+    pending = true;
+    node.disabled = true;
+    error.textContent = "";
+    try {
+      const result = await send(action, values);
+      selected = result.taskId;
+      body.replaceChildren(el("p", null, "Updating projects…"));
+      signature = "";
+    } catch (e) {
+      error.textContent = shown(e.message);
+      node.disabled = false;
+    } finally {
+      pending = false;
+      void refresh();
+    }
+  }
+  async function compose() {
+    body.replaceChildren(el("p", null, "Reading current branches…"));
+    const scope = desktop.dataset.scope;
+    let locations;
+    try {
+      ({ locations } = await send("locations"));
+    } catch (e) {
+      error.textContent = shown(e.message);
+      return;
+    }
+    if (scope !== desktop.dataset.scope || selected) return;
+    const request = el("textarea");
+    request.placeholder = "Describe the shared change";
+    request.setAttribute("aria-label", "Task request");
+    request.maxLength = 16000;
+    body.replaceChildren(
+      request,
+      el(
+        "p",
+        null,
+        "Select the open project and at least one other. Each starts on a new branch from its current commit. The existing folder stays on that new branch unless you choose a separate worktree. Checks run on every selection before any local commit.",
+      ),
+    );
+    const choices = projects.map((p) => {
+      const row = el("fieldset"),
+        label = el("label"),
+        use = el("input");
+      use.type = "checkbox";
+      label.append(use, " " + shown(p.name) + (p.active ? " (open)" : ""));
+      row.append(label);
+      function select(title, items) {
+        const field = el("select");
+        field.setAttribute("aria-label", shown(p.name) + " " + title);
+        for (const [value, text] of Object.entries(items)) field.add(new window.Option(text, value));
+        row.append(field);
+        return field;
+      }
+      const info = locations.find((item) => item.id === p.id);
+      if (!info) {
+        use.disabled = true;
+        body.append(row);
+        return () => null;
+      }
+      const location = select("location", { checkout: "New branch in current checkout", worktree: "Separate worktree" });
+      row.append(
+        el("small", null, shown([info.path, info.branch || "Detached HEAD", info.dirty ? "Dirty · choose a separate worktree" : "Clean"].join(" · "))),
+      );
+      if (info.dirty || !info.branch) {
+        location.options[0].disabled = true;
+        location.value = "worktree";
+      }
+      const permission = select("permission", permissions),
+        agent = select("agent", { codex: "Codex", claude: "Claude" });
+      body.append(row);
+      return () =>
+        use.checked ? { id: p.id, location: location.value, head: info.head, branch: info.branch, permission: permission.value, agent: agent.value } : null;
+    });
+    const launch = button(
+      "Start projects",
+      () => act(launch, "start", { request: request.value, projects: choices.map((read) => read()).filter(Boolean) }),
+      "primary",
+    );
+    body.append(launch);
+  }
+  let detailKey = "";
+  async function review() {
+    const summary = tasks.find((t) => t.id === selected);
+    const key = JSON.stringify([desktop.dataset.scope, selected, summary?.version, summary?.busy, summary?.owner]);
+    if (key === detailKey && body.querySelector("details")) return;
+    detailKey = key;
+    let task;
+    try {
+      task = summary?.busy ? summary : (await send("detail", { taskId: selected })).task;
+    } catch (e) {
+      error.textContent = shown(e.message);
+      detailKey = "";
+      return;
+    }
+    if (key !== detailKey || task?.id !== selected) return;
+    if (!task) {
+      body.replaceChildren(el("p", null, "Task unavailable"));
+      return;
+    }
+    const saved = body.querySelector("details[open]")?.dataset.id;
+    body.replaceChildren(el("strong", null, shown(task.request)));
+    for (const p of task.projects) {
+      const section = el("details");
+      section.dataset.id = p.id;
+      section.open = p.id === saved;
+      section.append(el("summary", null, shown(p.name) + " · " + p.state + " · " + p.agent + " · " + permissions[p.permission]));
+      section.append(
+        el(
+          "pre",
+          null,
+          shown(
+            [
+              p.branch,
+              p.location === "checkout" ? "Current checkout" : "Separate worktree",
+              p.worktree,
+              p.report,
+              p.changes,
+              ...(p.results ?? []).map((r) => r.command.join(" ") + " · " + r.status + "\n" + r.output),
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          ),
+        ),
+      );
+      body.append(section);
+      if (p.error) body.append(el("p", null, shown(p.name) + " · " + shown(p.error)));
+      if (p.commit) body.append(el("code", null, shown(p.name) + " · " + p.commit));
+    }
+    if (!task.owner) {
+      body.append(el("p", null, "Return to " + shown(task.home) + " to manage this task."));
+      return;
+    }
+    if (task.projects.every((p) => p.state === "done") || task.busy || !task.projects.every((p) => p.finished && !p.commit)) return;
+    function action(label, key) {
+      const control = button(label, () => act(control, key, { taskId: task.id, version: task.version }), "primary");
+      body.append(control);
+    }
+    action("Check all projects", "check");
+    if (task.projects.every((p) => p.state === "passed")) {
+      const names = task.projects.filter((p) => p.permission === "commit").map((p) => shown(p.name));
+      if (names.length) action("Commit locally · " + names.join(", "), "commit");
+    }
+  }
+  async function refresh() {
+    const scope = desktop.dataset.scope;
+    if (!scope) {
+      start.hidden = status.hidden = true;
+      history.replaceChildren();
+      signature = "";
+      return;
+    }
+    if (loading) return;
+    loading = true;
+    try {
+      const result = await send("list");
+      if (scope !== desktop.dataset.scope) return;
+      const key = JSON.stringify([scope, result.projects, result.tasks.map((t) => [t.id, t.version, t.owner, t.busy, t.projects.map((p) => p.state)])]);
+      if (signature === key) return;
+      signature = key;
+      projects = result.projects;
+      tasks = result.tasks;
+      start.hidden = status.hidden = projects.length < 2;
+      history.replaceChildren(...tasks.map((t) => button(shown(t.request), () => open(t.id), "subtle")));
+      status.replaceChildren(
+        ...projects.map((p) => {
+          const task =
+            tasks.find((t) => t.busy && t.projects.some((row) => row.id === p.id)) ??
+            tasks.find((t) => t.id === selected && t.projects.some((row) => row.id === p.id)) ??
+            tasks.find((t) => t.projects.some((row) => row.id === p.id));
+          const row = task?.projects.find((row) => row.id === p.id);
+          const item = button(shown(p.name) + " · " + (row?.state ?? p.activity?.state ?? "idle"), () => open(task?.id), "subtle");
+          item.dataset.state = row?.state ?? p.activity?.state;
+          if (row && p.activity) item.append(el("span", null, "Other task · " + p.activity.state));
+          item.title = shown([task?.request, p.activity?.title].filter(Boolean).join("\n"));
+          return item;
+        }),
+      );
+      if (dialog.open && selected && !pending) review();
+    } catch (e) {
+      signature = "";
+      status.hidden = false;
+      status.textContent = "Project status unavailable";
+      if (dialog.open) error.textContent = shown(e.message);
+    } finally {
+      loading = false;
+    }
+  }
+  window.addEventListener("canvas:presentation", () => {
+    signature = detailKey = "";
+    void refresh();
+  });
+  start.onclick = () => open(null);
+  window.addEventListener("workspace-projects", refresh);
+  void refresh();
+  window.setInterval(refresh, 1500);
+}
+setupProjectTasks();
+
 function root(run = currentRun()) {
   if (run?.task) {
     const execution = [...run.detail.runs].reverse().find((item) => item.purpose === "execution" && item.outcome?.worktree);

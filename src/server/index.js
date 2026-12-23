@@ -127,6 +127,8 @@ export function createCanvasServer(options = {}) {
   const analysisKey = () => sessionKeys.get("typesafe") ?? options.apiKey ?? process.env.TYPESAFE_API_KEY;
   const tasks = createTaskService({
     repo,
+    desktop: options.app && options.agents,
+    sessionKey: (agent) => sessionKeys.get(agent),
     dataDir: options.dataDir,
     bus,
     agents: () => agents,
@@ -414,7 +416,8 @@ export function createCanvasServer(options = {}) {
       }
       const handle = async (/** @type {any} */ body = {}) => {
         let result;
-        if (url.pathname === "/tasks" && req.method === "GET")
+        if (url.pathname === "/tasks/projects" && req.method === "POST") result = await tasks.projectTask(body);
+        else if (url.pathname === "/tasks" && req.method === "GET")
           result = await tasks.call("listTasks", {
             archived: url.searchParams.get("archived") === "true",
             limit: url.searchParams.get("limit"),
@@ -516,6 +519,7 @@ export function createCanvasServer(options = {}) {
           branch,
           // True when the desktop app started this server, so a hook can retarget the app instead of restarting it.
           app: options.app === true,
+          projectDataDir: options.app && options.agents ? options.dataDir : undefined,
           // Whether the router may call a model. The flag is the operator's; the
           // key is not reported, only whether a run could use one.
           online: tasks.online(),

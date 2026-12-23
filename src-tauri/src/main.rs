@@ -99,6 +99,7 @@ struct WindowState {
     active: Option<PathBuf>,
     port: Option<u16>,
     action_key: uuid::Uuid,
+    task_key: uuid::Uuid,
 }
 impl Default for WindowState {
     fn default() -> Self {
@@ -109,6 +110,7 @@ impl Default for WindowState {
             active: None,
             port: None,
             action_key: uuid::Uuid::new_v4(),
+            task_key: uuid::Uuid::new_v4(),
         }
     }
 }
@@ -306,8 +308,17 @@ fn name_of(repo: &str) -> String {
         .unwrap_or_else(|| repo.to_string())
 }
 
-fn serves_repo(status: &serde_json::Value, repo: &Path) -> bool {
+fn serves_repo(app: &AppHandle, status: &serde_json::Value, repo: &Path) -> bool {
+    let expected = std::env::var_os("SOLUMBE_CANVAS_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| app.path().app_data_dir().ok())
+        .and_then(|dir| fs::canonicalize(dir).ok());
     compatible_server(status)
+        && expected.is_some()
+        && status["projectDataDir"]
+            .as_str()
+            .and_then(|dir| fs::canonicalize(dir).ok())
+            == expected
         && status["repo"]
             .as_str()
             .and_then(|root| fs::canonicalize(root).ok())
@@ -317,7 +328,7 @@ fn serves_repo(status: &serde_json::Value, repo: &Path) -> bool {
 
 fn start_server(app: &AppHandle, repo: &Path) -> Result<Server, String> {
     let primary = port();
-    if health(primary).is_some_and(|status| serves_repo(&status, repo)) {
+    if health(primary).is_some_and(|status| serves_repo(app, &status, repo)) {
         return Ok(Server {
             port: primary,
             child: None,
@@ -356,7 +367,7 @@ fn start_server(app: &AppHandle, repo: &Path) -> Result<Server, String> {
         if matches!(child.try_wait(), Ok(Some(_))) {
             break;
         }
-        if health(port).is_some_and(|status| serves_repo(&status, repo)) {
+        if health(port).is_some_and(|status| serves_repo(app, &status, repo)) {
             return Ok(Server {
                 port,
                 child: Some(child),
@@ -409,9 +420,8 @@ fn open_repo(app: &AppHandle, label: String, repo: PathBuf) {
                     let server = entry.get_mut();
                     let running = match &mut server.child {
                         Some(child) => child.try_wait().map_err(|err| err.to_string())?.is_none(),
-                        None => {
-                            health(server.port).is_some_and(|status| serves_repo(&status, &repo))
-                        }
+                        None => health(server.port)
+                            .is_some_and(|status| serves_repo(&app, &status, &repo)),
                     };
                     if !running {
                         let mut replacement = start_server(&app, &repo)?;
@@ -1009,7 +1019,11 @@ fn main() {
                     }
                 }
                 tauri::WindowEvent::Destroyed => {
-                    state.0.lock().unwrap().windows.remove(label);
+                    if let Some(view) = state.0.lock().unwrap().windows.remove(label) {
+                        if let Some(file) = projects::scope_file(app, &view) {
+                            let _ = std::fs::remove_file(file);
+                        }
+                    }
                     let handle = app.clone();
                     let label = label.to_string();
                     thread::spawn(move || {

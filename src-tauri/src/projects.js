@@ -14,6 +14,8 @@ function renderProjects(model) {
     sidebar.prepend(container);
   }
   const list = container.querySelector("[data-project-list]");
+  container.dataset.scope = model.scope || "";
+  window.dispatchEvent(new Event("workspace-projects"));
   const add = container.querySelector("[data-project-add]");
   function activate(event, action) {
     if (event.isTrusted) location.assign(model.action + action);

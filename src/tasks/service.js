@@ -14,11 +14,16 @@ import { liveSteeringText, steeringSection } from "./steering.js";
 import { fingerprint } from "./fingerprint.js";
 import { runCheck } from "./checks.js";
 import { createTaskStore } from "./store.js";
+import { createProjectRuns } from "./project-runs.js";
 
 /**
- * @param {{ repo: string, dataDir?: string|null, bus: import('../bus.js').EventBus, agents: () => ReturnType<import('../agents.js').createAgentManager>|null, offline?: boolean, apiKey?: string }} options
+ * @param {{ repo: string, dataDir?: string|null, desktop?: boolean, sessionKey?: (agent:string)=>string|undefined, bus: import('../bus.js').EventBus, agents: () => ReturnType<import('../agents.js').createAgentManager>|null, offline?: boolean, apiKey?: string }} options
  */
 export function createTaskService(options) {
+  const projects =
+    options.desktop && options.dataDir
+      ? createProjectRuns({ repo: options.repo, dataDir: options.dataDir, sessionKey: options.sessionKey, activity: (ids) => call("projectActivity", { ids }) })
+      : null;
   /** @type {Map<string, Awaited<ReturnType<typeof startAttemptDiff>>>} */
   const captures = new Map();
   const storePromise = createTaskStore(options);
@@ -544,6 +549,10 @@ export function createTaskService(options) {
     ready,
     call,
     contextWorktree: (/** @type {string} */ id) => contextTrees.get(id) ?? null,
+    async projectTask(/** @type {any} */ input) {
+      if (!projects || !options.agents() || stopping) throw Object.assign(new Error("Desktop agents unavailable"), { status: 403 });
+      return projects.handle(input);
+    },
     async removeFromActive(/** @type {any} */ body) {
       if (checking.has(body.taskId) || publishing.has(body.taskId))
         throw Object.assign(new Error("Wait for the checks or PR handoff to finish."), { status: 409 });
@@ -748,6 +757,7 @@ export function createTaskService(options) {
     },
     async close() {
       stopping = true;
+      await projects?.close();
       await Promise.allSettled([...jobs, ...Array.from(publishing.values(), (pending) => pending.result)]);
       await Promise.allSettled([...writes.values()]);
       await Promise.allSettled([...answering]);
