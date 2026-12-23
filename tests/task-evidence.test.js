@@ -192,6 +192,27 @@ test("failed commands expose assertion text and preserve unstructured runner out
   assert.equal(failureMessage({}), "No diagnostic output recorded.");
 });
 
+test("failure messages preserve retained failure headings and diagnostic excerpts", () => {
+  const output = [
+    "Failure headings (bounded):",
+    "not ok 1 - image inputs",
+    "not ok 2 - reference text",
+    "not ok 3 - session transcript",
+    "",
+    "Diagnostic excerpts (bounded):",
+    "not ok 1 - image inputs",
+    "  error: 'missing image'",
+    "not ok 2 - reference text",
+    "  error: 'missing references'",
+    "not ok 3 - session transcript",
+    "  error: 'wrong input'",
+    "",
+    "[Output truncated; excerpts may be incomplete. Remaining output tail follows.]",
+    "# fail 3",
+  ].join("\n");
+  assert.equal(failureMessage({ output }), output);
+});
+
 test("review guidance separates verified checks, reported gaps, and release work", () => {
   const task = { state: "done" };
   const checks = { passed: true, rows: [{ command: "npm test", status: "Passed" }] };

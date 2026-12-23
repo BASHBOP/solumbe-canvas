@@ -133,6 +133,68 @@ test("check provenance survives reload and older attempt completions cannot anno
   }
 });
 
+test("project check output preserves early failure diagnostics and masks secrets before truncation", async () => {
+  const output = [
+    "not ok 1 - early failure",
+    "  ---",
+    "  location: 'tests/example.test.js:12:3'",
+    "  error: 'expected true'",
+    "  API_KEY=fixture-sensitive-value",
+    "  ...",
+    "ok 2 - passing test\n".repeat(2000),
+    "# tests 2\n# fail 1",
+  ].join("\n");
+  const result = await runCheck(os.tmpdir(), [process.execPath, "-e", "process.stdout.write(" + JSON.stringify(output) + "); process.exitCode = 1"]);
+  assert.equal(result.status, "failed");
+  assert.ok(result.output.length <= 16000);
+  assert.match(result.output, /not ok 1 - early failure/);
+  assert.match(result.output, /tests\/example.test.js:12:3/);
+  assert.match(result.output, /expected true/);
+  assert.match(result.output, /# fail 1/);
+  assert.match(result.output, /truncated/i);
+  assert.ok(!result.output.includes("fixture-sensitive-value"));
+});
+
+test("project check output retains multiple reporter failures despite oversized diagnostics", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-check-output-"));
+  try {
+    const script = path.join(directory, "report.cjs");
+    const PK = ["PRIVATE", "KEY"].join(" ");
+    const output = [
+      "not ok 1 - first failure",
+      "  error: " + "large assertion ".repeat(2000),
+      "not ok 2 - second failure",
+      "  location: 'tests/second.test.js:4:2'",
+      "✖ third failure (12ms)",
+      "  AssertionError: third reason",
+      `-----BEGIN ${PK}-----\nprivate material\n-----END ${PK}-----`,
+      "ok 4 - later success\n".repeat(2000),
+      "# fail 3",
+    ].join("\n");
+    await fs.writeFile(script, "process.stdout.write(" + JSON.stringify(output) + "); process.exitCode = 1;");
+    const result = await runCheck(directory, [process.execPath, script]);
+    for (const name of ["first failure", "second failure", "third failure"]) assert.ok(result.output.includes(name));
+    assert.match(result.output, /tests\/second.test.js:4:2/);
+    assert.match(result.output, /third reason/);
+    assert.match(result.output, /# fail 3/);
+    assert.ok(!result.output.includes("private material"));
+    assert.ok(result.output.length <= 16000);
+    assert.equal(result.status, "failed");
+    await fs.writeFile(script, "process.stdout.write('short report');");
+    const short = await runCheck(directory, [process.execPath, script]);
+    assert.equal(short.output, "short report");
+    assert.equal(short.status, "passed");
+    await fs.writeFile(script, "process.stdout.write('ordinary output '.repeat(2000) + 'END');");
+    const long = await runCheck(directory, [process.execPath, script]);
+    assert.match(long.output, /Output truncated/);
+    assert.ok(long.output.endsWith("END"));
+    assert.equal(long.output.length, 16000);
+    assert.equal(long.status, "passed");
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("tasks, conversation and settings survive reopening; retries are idempotent and conflicting updates roll back", async () => {
   const context = await fixture();
   let store = await createTaskStore(context);

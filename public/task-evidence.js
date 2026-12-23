@@ -133,6 +133,7 @@ export function currentFailedCheck(detail) {
 export function failureMessage(result) {
   if (result.error) return result.error;
   const output = result.output?.trim() ?? "";
+  if (output.startsWith("Failure headings (bounded):\n")) return output;
   if (!/^\s*not ok \d+\b/m.test(output)) return output || "No diagnostic output recorded.";
   const field = /^([ \t]*)error:[ \t]*(.+)$/m.exec(output);
   if (!field) return output;
