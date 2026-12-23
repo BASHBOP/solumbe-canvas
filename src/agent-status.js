@@ -101,7 +101,7 @@ async function signIn(agent, bin, run) {
  * What a launched agent may do, read from the command line agents.js builds.
  * @param {AgentName} agent
  * @param {CursorFlavor} [flavor] which Cursor CLI is installed
- * @returns {{ edits: boolean, commands: string[]|null, sandbox: string|null }}
+ * @returns {{ edits: boolean, commands: string[]|null, sandbox: string|null, approvalPolicy?: string, capabilities?: string }}
  *   commands: the shell commands it may run, or null when the agent decides
  *   sandbox: what limits the commands the agent decides on
  */
@@ -120,7 +120,13 @@ export function agentAccess(agent, flavor = "cursor-agent") {
   if (agent === "cursor" && flavor === "grok") return { edits: args.includes("--always-approve"), commands: null, sandbox: "Grok Build's own sandbox" };
   if (agent === "cursor") return { edits: args.includes("--force"), commands: null, sandbox: args.includes("--sandbox") ? "Cursor's sandbox" : null };
   const mode = args[args.indexOf("--sandbox") + 1] ?? null;
-  return { edits: mode === "workspace-write", commands: null, sandbox: mode ? `Codex's ${mode} sandbox` : null };
+  return {
+    edits: mode === "workspace-write",
+    commands: null,
+    sandbox: mode ? `Codex's ${mode} sandbox` : null,
+    approvalPolicy: args.includes('approval_policy="never"') ? "never" : "unknown",
+    capabilities: "unverified",
+  };
 }
 
 /**

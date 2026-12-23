@@ -35,9 +35,9 @@ test(
         await overview.waitFor();
         assert.deepEqual(await overview.locator("dt").allTextContents(), ["Changed", "Tested", "Next"]);
         assert.match(await overview.locator("#review-change").innerText(), /Agent.*uncropped photos/);
-        assert.match(await overview.locator("#review-verified").innerText(), /npm test passed on this worktree/);
+        assert.match(await overview.locator("#review-verified").innerText(), /could not be verified/);
         assert.match(await overview.locator("#review-reported-gap").innerText(), /Browser check missing.*agent report/);
-        assert.match(await overview.locator("#review-next").innerText(), /Before release.*browser flow/);
+        assert.match(await overview.locator("#review-next").innerText(), /Run project checks/);
         assert.ok(await page.locator("#phases").isVisible(), "the review follows the work it is about");
         assert.ok(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth));
 
@@ -57,7 +57,8 @@ test(
         assert.deepEqual(await checks.locator("#review-statuses dd").allTextContents(), ["Accepted", "Merged", "Unverified"]);
         await checks.getByRole("link", { name: "gallery-api · Preserve mixed gallery uploads" }).waitFor();
         assert.ok(await checks.getByText(/Agent reported ·.*Jest suite passed/).isVisible());
-        await checks.getByText("Project checks · passed").waitFor();
+        await checks.getByText("Project checks · Unverified snapshot").waitFor();
+        await checks.getByText(/Unknown legacy provenance/).waitFor();
         await page.getByRole("button", { name: "Message the agent about check npm test" }).click();
         await page.locator("#steering-anchor").waitFor();
         assert.ok(await page.locator("#steering-text").evaluate((node) => node === node.ownerDocument.activeElement));

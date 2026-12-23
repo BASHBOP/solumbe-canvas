@@ -386,6 +386,43 @@ test("a task can be launched with Copilot or Cursor, and only a read-only agent 
   }
 });
 
+test("a successful command that changes the checked tree produces stale evidence", async () => {
+  const checkout = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-check-mutation-"));
+  git(checkout, "init", "-q");
+  git(checkout, "commit", "--allow-empty", "-qm", "base");
+  const server = createCanvasServer({ repo: checkout, agentManager: { worktree: () => checkout, stopAll() {}, status: () => ({ enabled: true }) } });
+  try {
+    let detail = await server.tasks.call("createTask", { request: "Check changing tree", mutationId: "create" });
+    const taskId = detail.task.id;
+    detail = await server.tasks.call("updateTask", { taskId, version: detail.task.version, criteria: ["Check current tree"], mutationId: "scope" });
+    await server.tasks.call("beginRun", { taskId, version: detail.task.version, runId: "context", purpose: "context", input: {}, mutationId: "context" });
+    const commands = [[process.execPath, "-e", "require('node:fs').writeFileSync('changed.txt', 'changed')"]];
+    const context = { snapshot: await fingerprint(checkout), commands };
+    detail = await server.tasks.call("finishContext", { taskId, runId: "context", context });
+    await server.tasks.call("beginRun", {
+      taskId,
+      version: detail.task.version,
+      runId: "execution",
+      purpose: "execution",
+      input: { context },
+      mutationId: "execute",
+    });
+    await server.tasks.call("recordStage", { eventId: "done", stage: { id: "execution", stage: "agent", data: { phase: "done", worktree: checkout } } });
+    detail = await server.tasks.call("getTask", { taskId });
+    detail = await server.tasks.validate({ taskId, version: detail.task.version, mutationId: "validate" });
+    const check = detail.checks.at(-1);
+    assert.equal(check.evidence.results[0].passed, true);
+    assert.notEqual(check.evidence.provenance.snapshot, check.evidence.snapshotAfter);
+    assert.equal(check.verdict, "stale");
+    assert.equal(detail.checkFreshness, "stale");
+    const events = (await server.tasks.call("events", {})).events;
+    assert.equal(events.filter((event) => event.type === "checks-finished").at(-1).data.verdict, "stale");
+  } finally {
+    await server.close();
+    await fs.rm(checkout, { recursive: true, force: true });
+  }
+});
+
 test("acceptance requires a real passing check on the current task content and records the human decision", async () => {
   const checkout = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-checks-"));
   const git = (...args) => execFileSync("git", args, { cwd: checkout });
@@ -451,7 +488,15 @@ test("acceptance requires a real passing check on the current task content and r
     assert.deepEqual(detail.criterionLinks, { 0: 0 });
     assert.equal(detail.checks.at(-1).verdict, "passed");
     assert.equal(detail.checks.at(-1).evidence.results[0].output, "verified");
+    const recorded = detail.checks.at(-1).evidence;
+    assert.equal(recorded.provenance.source, "host-project");
+    assert.equal(recorded.provenance.runId, "run_gatefixture");
+    assert.equal(recorded.provenance.worktree, checkout);
+    assert.equal(recorded.provenance.snapshot, recorded.snapshotAfter);
+    assert.deepEqual(recorded.results[0].invocation, commands[0]);
+    assert.ok(Date.parse(recorded.provenance.endedAt) >= Date.parse(recorded.provenance.startedAt));
     await fs.writeFile(path.join(checkout, "notes.txt"), "a");
+    assert.equal((await (await fetch(url + endpoint)).json()).checkFreshness, "stale");
     assert.equal((await action("accept", "stale")).status, 409);
     const dirty = await fingerprint(checkout);
     await fs.writeFile(path.join(checkout, "notes.txt"), "b");

@@ -73,7 +73,27 @@ test("agentArgs: Claude skips user settings (the hooks that re-pin the canvas) a
   assert.deepEqual(args.slice(-2), ["--model", "sonnet"]);
 
   const codex = agentArgs("codex", { prompt: "p", model: null, cwd: "/w" });
-  assert.deepEqual(codex, ["exec", "--json", "--sandbox", "workspace-write", "-C", "/w", "p"]);
+  assert.deepEqual(codex, ["exec", "--json", "-c", 'approval_policy="never"', "--sandbox", "workspace-write", "-C", "/w", "p"]);
+  const readOnly = agentArgs("codex", { prompt: "p", model: null, cwd: "/w", readOnly: true });
+  assert.equal(readOnly[readOnly.indexOf("--sandbox") + 1], "read-only");
+  assert.ok(readOnly.includes('approval_policy="never"'));
+});
+
+test("Codex reports explicit policy refusals as blocked without hiding product failures", () => {
+  const command = (output, exitCode = 1, field = "aggregated_output") =>
+    parseCodexLine({
+      type: "item.completed",
+      item: { id: "check", type: "command_execution", command: "npm test", exit_code: exitCode, [field]: output },
+    })[0];
+  for (const field of ["aggregated_output", "aggregatedOutput"]) {
+    assert.equal(command("command rejected by sandbox", 1, field).status, "blocked");
+    assert.equal(command("SandboxDenied", 1, field).status, "blocked");
+    assert.equal(command("approval required but unavailable", 1, field).status, "blocked");
+  }
+  assert.equal(command("AssertionError: expected 2, got 1").status, "error");
+  assert.equal(command("AssertionError: expected SandboxDenied").status, "error");
+  assert.equal(command("EPERM: operation not permitted").status, "error", "an OS error alone does not establish a sandbox refusal");
+  assert.equal(command("SandboxDenied regression test passed", 0).status, "ok");
 });
 
 test("buildAgentPrompt sends paths and the branch, never file contents", () => {

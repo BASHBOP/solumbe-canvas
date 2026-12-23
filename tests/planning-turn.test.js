@@ -305,6 +305,10 @@ test("Codex through the app-server: a start line says the first turn is the plan
   assert.equal(start.type, "start");
   assert.equal(start.planning, true);
   assert.ok(start.input[0].text.includes(PLANNING_INSTRUCTION));
+  assert.match(start.input[0].text, /Execution policy configured for this launch: workspace-write sandbox/);
+  assert.match(start.input[0].text, /Approval policy: never/);
+  assert.match(start.input[0].text, /not verified capabilities/);
+  assert.match(start.input[0].text, /blocked and unverified, not as a failing product test/);
   assert.ok(!start.input[0].text.includes("apply_patch"), "what is about editing waits for the edit turn");
   const answers = [];
   const delivery = agents.deliver("run_pt_11", { id: "cm1", text: "hello", onAnswered: (reply) => answers.push(reply) });
@@ -348,7 +352,11 @@ let turns = 0, total = { inputTokens: 0, outputTokens: 0 };
 readline.createInterface({ input: process.stdin }).on("line", (raw) => {
   const m = JSON.parse(raw);
   if (m.method === "initialize") out({ id: m.id, result: {} });
-  else if (m.method === "thread/start") out({ id: m.id, result: { thread: { id: "t1" }, model: "fake" } });
+  else if (m.method === "thread/start") {
+    if (m.params.approvalPolicy !== "never" || m.params.sandbox !== "workspace-write")
+      return out({ id: m.id, error: { code: -1, message: "wrong execution policy" } });
+    out({ id: m.id, result: { thread: { id: "t1" }, model: "fake" } });
+  }
   else if (m.method === "turn/start") {
     turns += 1;
     const id = "turn-" + turns;

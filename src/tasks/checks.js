@@ -79,6 +79,17 @@ export async function runCheck(cwd, command, signal) {
     execFile(bin, args, { cwd, signal, timeout: 300000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       resolve({
         command,
+        invocation: [bin, ...args],
+        source: "host-project",
+        startedAt: new Date(started).toISOString(),
+        endedAt: new Date().toISOString(),
+        status: !error
+          ? "passed"
+          : ["EPERM", "EACCES", "ENOENT"].includes(String(error.code))
+            ? "blocked"
+            : error.killed || signal?.aborted
+              ? "incomplete"
+              : "failed",
         cwd,
         exitCode: error ? (error.code ?? null) : 0,
         passed: !error,

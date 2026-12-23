@@ -103,6 +103,12 @@ export const AGENT_NAMES = /** @type {AgentName[]} */ (Object.keys(AGENTS));
 /** Agents with a read-only mode the canvas trusts: Codex's read-only sandbox, and Copilot allowed only its read tool. */
 export const READ_ONLY_AGENTS = /** @type {AgentName[]} */ (["codex", "copilot"]);
 
+export const CODEX_EXECUTION_GUIDANCE =
+  "Approval policy: never. Interactive approval is unavailable. These are configured restrictions, not verified capabilities. " +
+  "Command execution, network and loopback access (including databases and browsers), and git metadata writes are unverified and may be blocked. " +
+  "Report a policy-blocked check as blocked and unverified, not as a failing product test. Do not bypass restrictions. " +
+  "If blocked, report the exact command and refusal so the user can run it in an authorized environment and return the result.";
+
 export const DEFAULT_AGENT_TIMEOUT_MS = 30 * 60_000;
 export const DEFAULT_MAX_AGENTS = 2;
 /** A launch that streams more steps than this keeps running, but stops publishing each one. */
@@ -490,6 +496,8 @@ export function agentArgs(
   return [
     "exec",
     "--json",
+    "-c",
+    'approval_policy="never"',
     "--sandbox",
     readOnly ? "read-only" : "workspace-write",
     "-C",
@@ -819,7 +827,13 @@ export function parseCodexLine(line) {
       const item = line.item;
       const done = line.type === "item.completed";
       // A declined item is an approval the agent did not get: it did not happen, which is not the same as failing.
-      const blocked = item.status === "declined";
+      const blocked =
+        item.status === "declined" ||
+        (item.type === "command_execution" &&
+          (item.status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0)) &&
+          /^(?:SandboxDenied\b|sandbox denied\b|command rejected by sandbox\b|approval required.{0,80}(?:never|unavailable))/im.test(
+            item.aggregated_output ?? item.aggregatedOutput ?? "",
+          ));
       const failed = ["failed", "cancelled"].includes(item.status) || (!blocked && typeof item.exit_code === "number" && item.exit_code !== 0);
       const status = done ? (blocked ? "blocked" : failed ? "error" : "ok") : "running";
       switch (item.type) {
@@ -1274,6 +1288,8 @@ export function createAgentManager(options) {
       planningTurn,
     });
     const siblings = agent === "claude" ? (options.siblings?.() ?? []) : [];
+    if (agent === "codex")
+      prompt += `\n\nExecution policy configured for this launch: ${readOnly ? "read-only" : "workspace-write"} sandbox. ${CODEX_EXECUTION_GUIDANCE}`;
     if (siblings.length) prompt += "\n\nOther projects in this workspace, to read and not to change (use git -C <folder> for git):\n" + siblings.join("\n");
     const images = input.images ?? [];
     const hasReferences = Boolean(input.references?.length);

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import vm from "node:vm";
 
 import { agentAccess, checkAgent, checkAgents } from "../src/agent-status.js";
 import { agentArgs } from "../src/agents.js";
@@ -107,10 +109,65 @@ test("what a launch may do is read from the launch's own command line", () => {
   assert.equal(claude.edits, true);
   assert.ok(claude.commands?.includes("git diff"));
   for (const command of claude.commands ?? []) assert.ok(agentArgs("claude", { prompt: "", model: null, cwd: "." }).includes(`Bash(${command}:*)`));
-  assert.deepEqual(agentAccess("codex"), { edits: true, commands: null, sandbox: "Codex's workspace-write sandbox" });
+  assert.deepEqual(agentAccess("codex"), {
+    edits: true,
+    commands: null,
+    sandbox: "Codex's workspace-write sandbox",
+    approvalPolicy: "never",
+    capabilities: "unverified",
+  });
   assert.deepEqual(agentAccess("cursor"), { edits: true, commands: null, sandbox: "Cursor's sandbox" });
   assert.equal(agentAccess("cursor", "grok").edits, true);
   assert.ok(agentAccess("copilot").commands?.includes("npm test"));
+});
+
+test("settings describe configured Codex access without claiming verified command capabilities", () => {
+  const source = fs.readFileSync(new URL("../public/workspace.js", import.meta.url), "utf8");
+  const body = source.match(/function describeAccess\(access\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(body);
+  const describe = vm.runInNewContext(`(${body})`);
+  const text = describe(agentAccess("codex"));
+  assert.match(text, /Configured: Codex's workspace-write sandbox/);
+  assert.match(text, /Approval policy: never; interactive approval is unavailable/);
+  assert.match(text, /network and loopback access .*git metadata writes are unverified/);
+  assert.match(text, /authorized environment and return the result/);
+  assert.doesNotMatch(text, /Can edit files and run commands/);
+  assert.equal(describe(null), "");
+});
+
+test("blocked notices describe actions accurately for file edits and commands", () => {
+  const source = fs.readFileSync(new URL("../public/workspace.js", import.meta.url), "utf8");
+  const body = source.match(/function runNotices\(run\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(body);
+  for (const type of ["file", "command"]) {
+    const notices = [];
+    const runNotices = vm.runInNewContext(`(${body})`, {
+      watchedLive: new Set(),
+      noticed: new Set(),
+      noticeAttempt: null,
+      byId: () => ({ hidden: false }),
+      shown: (text) => text,
+      buildPhases: () => ({ blocked: [{ type, status: "blocked" }] }),
+      notice: (text) => notices.push(text),
+    });
+    runNotices({
+      id: "run_blocked",
+      task: { title: "Update label" },
+      agent: { phase: "running" },
+      detail: { runs: [{ id: "run_blocked", purpose: "execution", input: { mode: "agent" } }] },
+    });
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /an action was blocked/);
+    assert.match(notices[0], /reported edit or command/);
+    assert.doesNotMatch(notices[0], /The check is unverified|step did not happen/);
+    runNotices({
+      id: "run_old",
+      task: { title: "Update label" },
+      agent: { phase: "running" },
+      detail: { runs: [{ id: "run_new", purpose: "execution", input: { mode: "agent" } }] },
+    });
+    assert.equal(notices.length, 1, "an old attempt cannot emit a current notice");
+  }
 });
 
 test("every agent is checked, with the time the check was made", async () => {

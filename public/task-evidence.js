@@ -1,3 +1,5 @@
+import { verifiedCheck } from "./check-provenance.js";
+
 // Agent prose can describe a limitation or a change, but cannot certify a check.
 export function reportEvidence(report = "") {
   const handoff = /^Started ([^\n]+) task (task_[\w-]+)\.\s*/.exec(report);
@@ -30,6 +32,11 @@ export function reportEvidence(report = "") {
   };
 }
 
+export function isCurrentTaskDetail(incoming, current) {
+  if (!current || incoming.task.id !== current.task.id) return true;
+  return incoming.task.version >= current.task.version && (incoming.runs.at(-1)?.attempt ?? 0) >= (current.runs.at(-1)?.attempt ?? 0);
+}
+
 export function checkEvidence(detail) {
   const run = detail.runs.at(-1);
   const check = detail.checks?.at(-1);
@@ -41,9 +48,11 @@ export function checkEvidence(detail) {
     const matches = JSON.stringify(result?.command) === JSON.stringify(command);
     let status = "Not run";
     if (stale) status = "Stale evidence";
+    else if (matches && result.status === "blocked") status = "Blocked";
+    else if (matches && result.status === "incomplete") status = "Incomplete";
     else if (matches && result.passed === false) status = "Failed";
     else if (matches && result.passed === true && result.exitCode === 0)
-      status = detail.checkFreshness === "current" && ["failed", "passed"].includes(check.verdict) ? "Passed" : "Unverified snapshot";
+      status = detail.checkFreshness === "current" && check.verdict === "passed" && verifiedCheck(check) ? "Passed" : "Unverified snapshot";
     else if (check?.verdict === "unknown") status = "Awaiting result";
     return { command: command.join(" "), status };
   });
@@ -73,6 +82,8 @@ export function reviewGuidance({ task, checks, report, linkedDependencies = [], 
   else if (validating) verified = "Project checks are running.";
   else if (statuses.includes("Stale evidence")) verified = "Project checks are stale for this worktree.";
   else if (statuses.includes("Failed")) verified = "A project check failed.";
+  else if (statuses.includes("Blocked")) verified = "A project check was blocked. Its tests were not verified.";
+  else if (statuses.includes("Incomplete")) verified = "Project checks did not complete.";
   else if (checks.passed)
     verified =
       statuses.length === 1 ? `${checks.rows[0].command} passed on this worktree.` : `${passed} of ${statuses.length} project checks passed on this worktree.`;

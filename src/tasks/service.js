@@ -391,27 +391,42 @@ export function createTaskService(options) {
         throw Object.assign(new Error("Define project checks in .solumbe/canvas-checks.json and prepare context again."), { status: 409 });
       const workspace = taskWorkspace(detail);
       if (!workspace.workspaceId) throw Object.assign(new Error("Cannot find the completed agent worktree"), { status: 409 });
-      const { digest } = await fingerprint(workspace.repo);
+      const { digest, head } = await fingerprint(workspace.repo);
       const id = runId(body, "checks");
-      const started = await call("beginChecks", { ...body, id, runId: run.id, digest, commands });
+      const provenance = {
+        version: 1,
+        source: "host-project",
+        taskId: body.taskId,
+        runId: run.id,
+        attempt: run.attempt,
+        worktree: workspace.repo,
+        revision: detail.task.revision,
+        snapshot: digest,
+        head,
+        startedAt: new Date().toISOString(),
+      };
+      const started = await call("beginChecks", { ...body, id, runId: run.id, digest, commands, provenance });
       if (started.replayed) return call("getTask", body);
       const results = [];
       let verdict = "passed";
+      let snapshotAfter = null;
       try {
         for (const command of commands) {
           const result = await runCheck(workspace.repo, command);
           results.push(result);
           if (!result.passed) {
-            verdict = "failed";
+            verdict = result.status;
             break;
           }
         }
-        if ((await fingerprint(workspace.repo)).digest !== digest) verdict = "stale";
+        snapshotAfter = (await fingerprint(workspace.repo)).digest;
+        if (snapshotAfter !== digest) verdict = "stale";
       } catch (error) {
-        verdict = "failed";
-        results.push({ error: String(error) });
+        verdict = "incomplete";
+        results.push({ error: String(error), status: "incomplete", passed: false });
       }
-      return await call("finishChecks", { taskId: body.taskId, id, runId: run.id, verdict, evidence: { commands, results, revision: detail.task.revision } });
+      await call("finishChecks", { taskId: body.taskId, id, runId: run.id, verdict, evidence: { results, snapshotAfter } });
+      return baseTaskDetail(body);
     } finally {
       checking.delete(body.taskId);
     }
@@ -501,7 +516,23 @@ export function createTaskService(options) {
         ...detail,
         gateCurrent: Boolean(detail.gate && detail.gate.fingerprint === snapshot.digest),
         draftCurrent: Boolean(detail.draftPr && detail.draftPr.fingerprint === snapshot.digest),
-        checkFreshness: check?.run_id === execution.id && check.fingerprint === snapshot.digest ? "current" : "stale",
+        checkFreshness:
+          check?.run_id !== execution.id ||
+          check.fingerprint !== snapshot.digest ||
+          check.evidence.revision !== detail.task.revision ||
+          check.verdict === "stale"
+            ? "stale"
+            : check.evidence.provenance?.version === 1 &&
+                check.evidence.provenance.source === "host-project" &&
+                check.evidence.provenance.taskId === detail.task.id &&
+                check.evidence.provenance.snapshot === snapshot.digest &&
+                check.evidence.provenance.head === snapshot.head &&
+                check.evidence.provenance.revision === detail.task.revision &&
+                check.evidence.provenance.worktree === workspace.repo &&
+                check.evidence.provenance.attempt === execution.attempt &&
+                check.evidence.provenance.runId === execution.id
+              ? "current"
+              : "unavailable",
       };
     } catch {
       return { ...detail, checkFreshness: "unavailable" };

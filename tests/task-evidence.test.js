@@ -2,8 +2,80 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { failureMessage, activityRunSummary, checkEvidence, stageTab, reportEvidence, reviewGuidance } from "../public/task-evidence.js";
+import { failureMessage, activityRunSummary, checkEvidence, stageTab, reportEvidence, reviewGuidance, isCurrentTaskDetail } from "../public/task-evidence.js";
 import { galleryWorkspace, report } from "../fixtures/vendor-gallery/workspace.js";
+
+test("late task responses cannot replace a newer attempt or completion", () => {
+  const current = { task: { id: "task", version: 5 }, runs: [{ attempt: 3 }] };
+  assert.equal(isCurrentTaskDetail({ task: { id: "task", version: 4 }, runs: [{ attempt: 2 }] }, current), false);
+  assert.equal(isCurrentTaskDetail({ task: { id: "task", version: 5 }, runs: [{ attempt: 2 }] }, current), false);
+  assert.equal(isCurrentTaskDetail({ task: { id: "task", version: 6 }, runs: [{ attempt: 3 }] }, current), true);
+  assert.equal(isCurrentTaskDetail({ task: { id: "task", version: 6 }, runs: [{ attempt: 4, purpose: "context" }] }, current), true);
+  const draft = { task: { id: "task", version: 1 }, runs: [] };
+  assert.equal(isCurrentTaskDetail({ task: { id: "task", version: 2 }, runs: [] }, draft), true, "a settings save without an attempt is current");
+  assert.equal(isCurrentTaskDetail({ task: { id: "task", version: 3 }, runs: [{ attempt: 1, purpose: "context" }] }, draft), true);
+});
+
+test("only complete host evidence for the current attempt and snapshot can pass", () => {
+  const command = ["npm", "test"];
+  const time = "2026-12-23T00:00:00.000Z";
+  const check = {
+    task_id: "task",
+    run_id: "run",
+    fingerprint: "snapshot",
+    verdict: "passed",
+    evidence: {
+      revision: 1,
+      commands: [command],
+      snapshotAfter: "snapshot",
+      provenance: {
+        version: 1,
+        source: "host-project",
+        taskId: "task",
+        runId: "run",
+        attempt: 1,
+        worktree: "/fixture",
+        revision: 1,
+        snapshot: "snapshot",
+        head: "head",
+        startedAt: time,
+        endedAt: time,
+      },
+      results: [
+        {
+          command,
+          invocation: command,
+          cwd: "/fixture",
+          source: "host-project",
+          startedAt: time,
+          endedAt: time,
+          status: "passed",
+          passed: true,
+          exitCode: 0,
+        },
+      ],
+    },
+  };
+  const detail = { task: { revision: 1 }, runs: [{ id: "run", input: { context: { commands: [command] } } }], checkFreshness: "current" };
+  const evaluate = (value) => checkEvidence({ ...detail, checks: [value] });
+  assert.equal(evaluate(check).passed, true);
+  for (const changes of [
+    { provenance: null },
+    { provenance: { ...check.evidence.provenance, source: "external-report" } },
+    { provenance: { ...check.evidence.provenance, endedAt: null } },
+    { snapshotAfter: "changed" },
+    { results: [] },
+    { commands: [command, ["npm", "run", "lint"]] },
+    { results: [{ ...check.evidence.results[0], cwd: "/other" }] },
+    { results: [{ ...check.evidence.results[0], status: "blocked", passed: false }] },
+    { results: [{ ...check.evidence.results[0], status: "incomplete" }] },
+    { results: [{ ...check.evidence.results[0], exitCode: 1 }] },
+  ])
+    assert.equal(evaluate({ ...check, evidence: { ...check.evidence, ...changes } }).passed, false);
+  for (const verdict of ["failed", "blocked", "unknown", "stale"]) assert.equal(evaluate({ ...check, verdict }).passed, false);
+  assert.equal(evaluate({ ...check, run_id: "older" }).rows[0].status, "Stale evidence");
+  assert.equal(checkEvidence({ ...detail, checks: [check], checkFreshness: "stale" }).passed, false);
+});
 
 test("a task opens on the evidence its stage needs, and a deliberate choice wins", () => {
   const wide = { wide: true };
@@ -41,7 +113,8 @@ test("gallery review keeps merge, check freshness, reported gaps and the exact s
   assert.equal(detail.task.state, "done");
   assert.ok(detail.mergedAt);
   assert.equal(detail.linkedPr.state, "MERGED");
-  assert.equal(checkEvidence(detail).passed, true);
+  assert.equal(checkEvidence(detail).passed, false, "legacy records lack verified execution provenance");
+  assert.equal(checkEvidence(detail).rows[0].status, "Unverified snapshot");
   assert.deepEqual(
     detail.dependencies.map((d) => [d.project, d.title, d.state, d.id]),
     [["gallery-api", "Preserve mixed gallery uploads", "review", fixture.childId]],
@@ -98,7 +171,7 @@ test("Activity times only the finished execution and uses the current worktree c
   const summary = (changes = {}) => activityRunSummary({ ...detail, ...changes }, "Codex");
   assert.equal(summary(), prefix + "not run");
   const check = { run_id: execution.id, verdict: "passed", evidence: { revision: 2, results: [{ command, passed: true, exitCode: 0 }] } };
-  assert.equal(summary({ checks: [check] }), prefix + "passed");
+  assert.equal(summary({ checks: [check] }), prefix + "unverified");
   assert.equal(summary({ checks: [{ ...check, verdict: "failed" }] }), prefix + "failed");
   assert.equal(summary({ checks: [check], checkFreshness: "stale" }), prefix + "stale");
   assert.equal(summary({ checks: [check], checkFreshness: "unavailable" }), prefix + "unverified");
